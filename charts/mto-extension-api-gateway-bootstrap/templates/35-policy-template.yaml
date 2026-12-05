@@ -1,0 +1,118 @@
+# The child Template of version 1.0.0 (ADR-0013, ADR-0015): one per version
+# the release ships, named api-gateway-policy-v<version>. The parent makes one
+# TemplateInstance of it per tenant with a gateway, in this namespace only; it
+# renders the tenant's token check, header filter, API rules and status into
+# the tenant's gateway namespace. The platform's values are disableOverride
+# defaults; the parent gives only the tenant's own data.
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: {{ include "mto-extension-api-gateway-bootstrap.policyTemplate" "1.0.0" }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - {{ .Release.Namespace }}
+  sync:
+    mode: strict
+  parameters:
+    - name: tenant
+      required: true
+    - name: gatewayNamespace
+      required: true
+    # From the parent, as JSON text: an instance's value is always text. The
+    # empty defaults keep Template Operator's dry run of this Template valid.
+    - name: issuers
+      value: "[]"
+    - name: issuerNames
+      value: "[]"
+    - name: apis
+      value: "[]"
+    - name: refused
+      value: "{}"
+    # The owner request's valid team settings, and the refused ones with the
+    # reason (ADR-0012), checked by the parent.
+    - name: settings
+      value: "{}"
+    - name: refusedSettings
+      value: "{}"
+    # The tenant's namespaces, and those outside the mesh (story G.3), from
+    # the parent.
+    - name: namespaces
+      value: "[]"
+    - name: outsideMesh
+      value: "[]"
+    # Per namespace of the tenant: its labels istio.io/dataplane-mode,
+    # istio.io/use-waypoint and istio.io/use-waypoint-namespace (story G.4).
+    - name: meshLabels
+      value: "{}"
+    # The requests the parent refused whose backend keeps the lock, from the
+    # parent (story G.4).
+    - name: lockOnly
+      value: "[]"
+    # The tenant's HTTPRoutes and Services. The parent's instance reads them
+    # with a namespaceSelector on the tenant label (ADR-0013, T7).
+    - name: routes
+      type: array
+      value: []
+    - name: services
+      type: array
+      value: []
+    - name: tenantLabelKey
+      value: {{ .Values.tenantLabelKey | quote }}
+      disableOverride: true
+    # The backend lock (story G.4, ADR-0007): the open paths, the waypoint's
+    # scaling, the namespaces with a waypoint of their own, the STRICT
+    # tenants, and the gateway's identity's trust domain.
+    - name: backendLock
+      type: object
+      value: {{ dict "publicPaths" .Values.backendLock.publicPaths "waypoint" .Values.backendLock.waypoint "existingWaypoints" .Values.backendLock.existingWaypoints "strictMtlsTenants" .Values.backendLock.strictMtlsTenants "trustDomain" .Values.istio.trustDomain | toJson }}
+      disableOverride: true
+    - name: rulePrefix
+      value: {{ .Values.api.rulePrefix | quote }}
+      disableOverride: true
+    - name: claims
+      type: object
+      value: {{ .Values.auth.claims | toJson }}
+      disableOverride: true
+    - name: headers
+      type: object
+      value: {{ .Values.auth.headers | toJson }}
+      disableOverride: true
+    - name: tiers
+      type: array
+      value: {{ $names := list }}{{ range .Values.rateLimit.tiers }}{{ $names = append $names .name }}{{ end }}{{ $names | toJson }}
+      disableOverride: true
+    # The rate limit filter (story G.5): on with rateLimit.enabled; the rate
+    # limit service's address; the failure mode and the timeout.
+    - name: rateLimit
+      type: object
+      value: {{ dict "enabled" .Values.rateLimit.enabled "failureModeAllow" .Values.rateLimit.failureModeAllow "timeout" .Values.rateLimit.timeout "cluster" (printf "outbound|8081||ratelimit.%s.svc.%s" .Release.Namespace .Values.api.clusterDomain) "namespace" .Release.Namespace "instance" .Release.Name | toJson }}
+      disableOverride: true
+    - name: removedHeaders
+      type: array
+      value: {{ .Values.headers.removed | default list | toJson }}
+      disableOverride: true
+    - name: correlationHeader
+      value: {{ .Values.correlationId.header | quote }}
+      disableOverride: true
+    - name: tracing
+      type: object
+      value: {{ .Values.telemetry.tracing | toJson }}
+      disableOverride: true
+    - name: passthroughRoutes
+      value: {{ .Values.entryPoint.passthroughRoutes | toString | quote }}
+      disableOverride: true
+    - name: targetPort
+      value: {{ .Values.entryPoint.targetPort | toString | quote }}
+      disableOverride: true
+    # A PodMonitor per gateway (story G.6).
+    - name: podMonitor
+      type: object
+      value: {{ .Values.monitoring.podMonitor | toJson }}
+      disableOverride: true
+  gotemplate: |
+{{ .Files.Get "files/policy-gotemplate.tpl" | indent 4 }}

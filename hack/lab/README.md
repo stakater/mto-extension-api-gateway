@@ -32,6 +32,18 @@ checks are skipped and the run says so.
 `LAB_OFFLINE=1` skips the one check that needs internet (an external backend at
 a public echo host).
 
+`make lab-test` writes the shapes of design §3 by hand, so it runs on a new
+lab, before the chart and the Multi-Tenant Operator are installed. On a lab
+with them, their admission refuses those objects and namespaces, and the run
+stops at once and says so. Then run `hack/lab/lab.sh chart-test`.
+
+On an arm64 machine (Apple silicon), the Multi-Tenant Operator image is amd64
+and runs emulated. Its pods then crash now and then ("fatal error: fault",
+"concurrent map writes") and restart, and its webhook refuses a Tenant change
+for a moment. The checks that change the Tenant try again for 3 minutes. A
+check that still fails on the Tenant webhook is the lab, not the chart: run it
+again with `hack/lab/lab.sh chart-test --only <check>`.
+
 ## The fixture
 
 The names of [`acceptance.md`](../../docs/acceptance.md):

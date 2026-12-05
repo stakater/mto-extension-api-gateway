@@ -1,0 +1,243 @@
+{{- /* The rate limit service (ADR-0003, design §3.1, story G.5), with
+       rateLimit.enabled: Envoy's rate limit API, which every tenant gateway
+       calls once per call to an API with a limit.
+         - ConfigMap ratelimit-config-<hash>: the tiers, immutable. Its name
+           carries a hash of its content, so a change of the limits makes a
+           new ConfigMap and rolls the pods, one at a time;
+         - Deployment ratelimit, as the ServiceAccount ratelimit, in the
+           ambient mesh; health probes that fail without Redis;
+         - Service ratelimit: the gRPC port only (appProtocol grpc), never the
+           debug port;
+         - AuthorizationPolicy ratelimit: allows nothing by itself. Each
+           tenant's policy (the child) adds an ALLOW for its own gateway's
+           identity, so no other pod can use up a tenant's counters, also a
+           pod that runs as a service account of the gateway's name in
+           another namespace. A pod that runs as the gateway's own account,
+           in the gateway's namespace, passes: admission refuses that pod
+           with story G.8;
+         - the autoscaler, and the disruption budget when it runs more than
+           one pod. */ -}}
+{{- if .Values.rateLimit.enabled }}
+{{- $rl := .Values.rateLimit }}
+{{- $s := $rl.service }}
+{{- $r := $rl.redis }}
+{{- $config := include "mto-extension-api-gateway-bootstrap.rateLimitConfig" . }}
+{{- $cm := printf "ratelimit-config-%s" (sha256sum $config | trunc 10) }}
+{{- $min := int $s.replicas }}
+{{- if $s.autoscaling.enabled }}{{ $min = int $s.autoscaling.minReplicas }}{{ end }}
+{{- $selector := dict "app.kubernetes.io/name" "ratelimit" "app.kubernetes.io/instance" .Release.Name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ratelimit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $cm }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+immutable: true
+data:
+  config.yaml: |
+    {{- $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ratelimit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  {{- if not $s.autoscaling.enabled }}
+  replicas: {{ $s.replicas }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- toYaml $selector | nindent 8 }}
+        # In the ambient mesh, so the AuthorizationPolicy below holds, whatever
+        # the namespace's own label.
+        istio.io/dataplane-mode: ambient
+      annotations:
+        api-gateway.stakater.com/redis-password-revision: {{ $r.passwordRevision | quote }}
+    spec:
+      serviceAccountName: ratelimit
+      terminationGracePeriodSeconds: 40
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- toYaml $selector | nindent 20 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- toYaml $selector | nindent 14 }}
+      containers:
+        - name: ratelimit
+          image: {{ $s.image | quote }}
+          command: ["/bin/ratelimit"]
+          env:
+            - { name: LOG_LEVEL, value: {{ $s.logLevel | quote }} }
+            - { name: USE_STATSD, value: "false" }
+            - { name: REDIS_SOCKET_TYPE, value: tcp }
+            {{- if eq $r.type "sentinel" }}
+            - { name: REDIS_TYPE, value: SENTINEL }
+            - { name: REDIS_URL, value: {{ printf "%s,%s" $r.sentinel.masterSet (join "," $r.sentinel.addresses) | quote }} }
+            {{- else }}
+            - { name: REDIS_TYPE, value: SINGLE }
+            - { name: REDIS_URL, value: {{ $r.address | quote }} }
+            {{- end }}
+            - { name: REDIS_TLS, value: {{ $r.tls | toString | quote }} }
+            {{- if $r.passwordSecret }}
+            - name: REDIS_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $r.passwordSecret | quote }}
+                  key: {{ $r.passwordKey | quote }}
+            {{- end }}
+            - { name: REDIS_HEALTH_CHECK_ACTIVE_CONNECTION, value: {{ $s.redisHealthCheck | toString | quote }} }
+            - { name: REDIS_POOL_SIZE, value: {{ $s.redisPoolSize | toString | quote }} }
+            - { name: LOCAL_CACHE_SIZE_IN_BYTES, value: {{ $s.localCacheSizeBytes | int64 | toString | quote }} }
+            - { name: RUNTIME_ROOT, value: /data }
+            - { name: RUNTIME_SUBDIRECTORY, value: ratelimit }
+            # The configuration is read once, at start: a change is a new
+            # ConfigMap and a rollout.
+            - { name: RUNTIME_WATCH_ROOT, value: "false" }
+            - { name: RUNTIME_IGNOREDOTFILES, value: "true" }
+            - { name: GRPC_PORT, value: "8081" }
+            - { name: DEBUG_PORT, value: "6070" }
+          ports:
+            - { name: grpc, containerPort: 8081 }
+            - { name: debug, containerPort: 6070 }
+          # /healthcheck answers 200 only when the service is up and its Redis
+          # connection is live.
+          # The gateways send calls to a pod until they learn that it is
+          # going. The pod waits before it stops, so no call reaches a stopped
+          # pod (with failureModeAllow false, such a call fails with 500).
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 10
+          startupProbe:
+            httpGet: { path: /healthcheck, port: debug }
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /healthcheck, port: debug }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthcheck, port: debug }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - { name: config, mountPath: /data/ratelimit/config, readOnly: true }
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $cm }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ratelimit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  selector:
+    {{- toYaml $selector | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 8081
+      targetPort: grpc
+      appProtocol: grpc
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: ratelimit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  # No rules: this ALLOW matches no call, so until a tenant's policy adds
+  # its gateway, every call is refused.
+  action: ALLOW
+{{- if $s.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ratelimit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ratelimit
+  minReplicas: {{ $s.autoscaling.minReplicas }}
+  maxReplicas: {{ $s.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $s.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- if gt $min 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ratelimit
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $selector | nindent 4 }}
+spec:
+  minAvailable: {{ $s.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+{{- end }}
+{{- end }}

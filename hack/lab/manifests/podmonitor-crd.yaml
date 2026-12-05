@@ -1,0 +1,24 @@
+# The PodMonitor API only, as the Prometheus Operator defines its name and
+# version, with no Prometheus: the chart needs the API (monitoring.podMonitor),
+# and the lab checks that each tenant gateway gets its PodMonitor. The schema
+# keeps every field; the real CRD checks more.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: podmonitors.monitoring.coreos.com
+spec:
+  group: monitoring.coreos.com
+  scope: Namespaced
+  names:
+    kind: PodMonitor
+    listKind: PodMonitorList
+    plural: podmonitors
+    singular: podmonitor
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true

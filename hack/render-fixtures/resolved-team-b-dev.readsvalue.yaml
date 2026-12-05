@@ -1,0 +1,5 @@
+# What Template Operator would read for the valueFrom parameter of the api
+# request team-b-dev/readsvalue (parent-params.yaml): text from another
+# namespace. The tests check that it never shows in what the request renders.
+parameters:
+  host: Secret-Text-From-Another-Namespace

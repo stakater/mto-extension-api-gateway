@@ -41,8 +41,8 @@ def delete_instance(namespace, name):
 
 def live(namespace, kind, name):
     """(uid, taken over by Template Operator?, data owner or listener hosts) or None."""
-    out = kc("get", kind, name, "-n", namespace, "-o", "json", check=False)
-    if not out:
+    out = kc("get", kind, name, "-n", namespace, "--ignore-not-found", "-o", "json")  # only NotFound is None
+    if not out.strip():
         return None
     o = json.loads(out)
     labels = o["metadata"].get("labels") or {}
@@ -69,18 +69,21 @@ def check_to_takeover_control():
     """T4: the hazard, without the admission policy (the red control)."""
     setup()
     kc("delete", "-f", NOADOPT, check=False)
-    time.sleep(3)
-    n = "lab-to-control"
-    ns(n)
-    handmade(n)
-    before = live(n, "gateway", "mto-api-gateway")
-    instance(n, "req", "lab-api-gateway")
-    after = live(n, "gateway", "mto-api-gateway")
-    expect("T4", "without the policy, the request takes over the live Gateway (same UID, our label, our listener added)",
-           (after[0] == before[0], after[1], "*.lab.example.com" in after[2]), (True, True, True), f"got {after}")
-    delete_instance(n, "req")
-    expect("T4", "without the policy, deleting the request deletes the live Gateway and ConfigMap",
-           (live(n, "gateway", "mto-api-gateway"), live(n, "configmap", "mto-api-gateway-infra")), (None, None))
+    try:
+        time.sleep(3)
+        n = "lab-to-control"
+        ns(n)
+        handmade(n)
+        before = live(n, "gateway", "mto-api-gateway")
+        instance(n, "req", "lab-api-gateway")
+        after = live(n, "gateway", "mto-api-gateway")
+        expect("T4", "without the policy, the request takes over the live Gateway (same UID, our label, our listener added)",
+               (after[0] == before[0], after[1], "*.lab.example.com" in after[2]), (True, True, True), f"got {after}")
+        delete_instance(n, "req")
+        expect("T4", "without the policy, deleting the request deletes the live Gateway and ConfigMap",
+               (live(n, "gateway", "mto-api-gateway"), live(n, "configmap", "mto-api-gateway-infra")), (None, None))
+    finally:
+        kc("apply", "-f", NOADOPT)  # the checks after this one test with the policy
 
 
 def check_to_takeover_guarded():
@@ -111,6 +114,7 @@ def check_to_takeover_guarded():
 
 def check_to_own_objects():
     """T10: our own objects are created, updated and deleted as usual, with the policy."""
+    kc("apply", "-f", NOADOPT)  # with the policy, also when run alone (--only)
     n = "lab-to-fresh"
     ns(n)
     instance(n, "req", "lab-api-gateway")
@@ -128,6 +132,7 @@ def check_to_own_objects():
 
 def check_to_other_extension():
     """T10: another extension's takeover, with no label of ours, still works."""
+    kc("apply", "-f", NOADOPT)  # with the policy, also when run alone (--only)
     n = "lab-to-other"
     ns(n)
     kc("apply", "--server-side", "--field-manager=old-controller", "-f", "-", stdin=json.dumps(
@@ -141,6 +146,7 @@ def check_to_other_extension():
 
 def check_to_request_name():
     """ADR-0002: a request named like a live gateway gets mto-api-gateway; the live one is untouched."""
+    kc("apply", "-f", NOADOPT)  # with the policy, also when run alone (--only)
     n = "lab-to-name"
     ns(n)
     handmade(n, gateway="orders-gateway", configmap=False)
@@ -172,25 +178,28 @@ def routes_param(namespace, json_path=".items"):
 def check_to_list():
     """T7: what a LIST parameter gives the template, with one object and with none, for two JSONPaths."""
     kc("delete", "-f", NOADOPT, check=False)  # the probes are new objects; keep this check independent of the policy
-    for n, with_route in [("lab-to-list", True), ("lab-to-empty", False)]:
-        ns(n)
-        if with_route:
-            apply(json.dumps({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
-                              "metadata": {"name": "plain", "namespace": n},
-                              "spec": {"parentRefs": [{"name": "nowhere"}], "rules": [{"backendRefs": []}]}}))
-        for probe, path in [("items", ".items"), ("names", ".items[*].metadata.name")]:
-            instance(n, probe, "lab-list", [routes_param(n, path)])
-            c = conditions(n, probe)
-            d = json.loads(kc("get", "configmap", f"mto-api-gateway-list-probe.{probe}", "-n", n, "-o", "json", check=False) or '{"data": {}}')["data"]
-            what = "one route" if with_route else "no route"
-            record("NOTE", "T7", f"LIST of {what}, jsonPath {path}: Ready={c.get('Ready', ('?',))[0]}",
-                   f"{d.get('routesType')} len={d.get('routesLen')} {d.get('routesJson', '')[:60]}; "
-                   f"ParametersValid={c.get('ParametersValid', ('?', ''))[1][:100]}")
-            if not with_route:
-                want = "True" if probe == "items" else "False"
-                expect("T7", f"a LIST of no objects, jsonPath {path}: Ready={want}", c.get("Ready", ("?",))[0], want,
-                       f"{c.get('ParametersValid', ('?', ''))[1][:100]}")
-    kc("apply", "-f", NOADOPT)
+    try:
+        for n, with_route in [("lab-to-list", True), ("lab-to-empty", False)]:
+            ns(n)
+            if with_route:
+                apply(json.dumps({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+                                  "metadata": {"name": "plain", "namespace": n},
+                                  "spec": {"parentRefs": [{"name": "nowhere"}], "rules": [{"backendRefs": []}]}}))
+            for probe, path in [("items", ".items"), ("names", ".items[*].metadata.name")]:
+                instance(n, probe, "lab-list", [routes_param(n, path)])
+                c = conditions(n, probe)
+                d = json.loads(kc("get", "configmap", f"mto-api-gateway-list-probe.{probe}", "-n", n, "-o", "json", check=False) or '{"data": {}}')["data"]
+                what = "one route" if with_route else "no route"
+                record("NOTE", "T7", f"LIST of {what}, jsonPath {path}: Ready={c.get('Ready', ('?',))[0]}",
+                       f"{d.get('routesType')} len={d.get('routesLen')} {d.get('routesJson', '')[:60]}; "
+                       f"ParametersValid={c.get('ParametersValid', ('?', ''))[1][:100]}")
+                # A [*] path on no objects fails before Template Operator 0213e7d and gives an empty list
+                # after it; the chart never uses one (invariant T6, T7), so that case stays a NOTE.
+                if not with_route and probe == "items":
+                    expect("T7", f"a LIST of no objects, jsonPath {path}: Ready=True", c.get("Ready", ("?",))[0], "True",
+                           f"{c.get('ParametersValid', ('?', ''))[1][:100]}")
+    finally:
+        kc("apply", "-f", NOADOPT)
 
 
 def check_to_missing_key():
