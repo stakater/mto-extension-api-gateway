@@ -144,8 +144,69 @@ The Multi-Tenant Operator also installs its own Template Operator. A cluster
 runs one: the lab's own Template Operator is for clusters without the
 Multi-Tenant Operator.
 
+## Migration: today's lock and the new lock side by side (2026-11-30)
+
+The question: must step 3.d of the migration turn off every old gateway's
+lock before the new lock comes, and must the new lock list every old gateway
+(`migration.oldGateways`)? The check `migration` in `hack/lab/lib/checks.py`
+adds an old per-API gateway next to the backend, with today's lock: an `ALLOW`
+on the backend Service for the open paths and for the old gateway's identity
+only. 25 of 25 checks passed on Istio 1.27.9 and on 1.30.8 (with `baseline`
+and `lock`).
+
+| Locks on the backend Service | Old gateway | New gateway | Mesh pod on the API's path |
+| --- | --- | --- | --- |
+| The new lock only | `200` | `200` | `403` |
+| Both locks | `200` | `200` | `403` |
+| Today's lock only | — | `200` | `403` |
+| Control: the Service has `istio.io/ingress-use-waypoint=true`, the new lock only | `403` | `200` | — |
+| Control: the same label, both locks | `403` | `403` | — |
+
+**Answer:** a gateway's traffic skips the backend's waypoint, so no lock on
+the waypoint stops a gateway. Both locks can stay while the old and new
+gateways run side by side; each still stops mesh callers. Step 3.d needs no
+switch-off of old locks first, and the new lock needs no list of old
+gateways. The controls show the one exception: a Service with
+`istio.io/ingress-use-waypoint=true` sends gateway traffic through the
+waypoint, and then each lock refuses the other gateway. **VERIFY** on Service
+Mesh in G.0.
+
+**Lab note:** after the Docker machine restarts, the lab's mesh certificates
+can be expired and pods can be out of the mesh (a mesh pod reached a locked
+backend). Restart `istio-cni-node`, `istiod` and `ztunnel`, then every lab
+Deployment, and re-create the `intruder` and `outsider` pods. The probes of
+`orders` now wait 5 seconds, because a busy node made them time out.
+
+## Drop 1 on the lab (2026-12-04): the chart, end to end
+
+`lab.sh chart` installs the bootstrap chart with Helm, a tenant, a backend, a
+gateway request and two APIs. `lab.sh chart-test` (`hack/lab/lib/chart_checks.py`)
+calls them with real tokens through the real gateway. Istio 1.30.8, Template
+Operator main.
+
+What the run showed, beyond the design:
+
+- **A TemplateInstance's parameter value is text.** The API server refuses an
+  array or an object (`expected string`). The parent gives the tenant's child
+  its lists as JSON text, and the child reads them with `mustFromJson`. A
+  Template's default can be an array or an object.
+- **A token with a wrong audience gets 403, not 401.** Envoy answers
+  `Audiences in Jwt are not allowed` with 403. A bad signature or an expired
+  token gets 401; no token gets 403 from the token floor.
+- **The roles header is base64 JSON.** For a list claim, Envoy's
+  `outputClaimToHeaders` writes the list as base64-encoded JSON, not as text.
+  Today's gateways do the same, so backends already read it.
+- **Helm installs the admission policies after the parent.** Helm sorts kinds
+  it does not know by name, so the `ValidatingAdmissionPolicy` comes after the
+  `TemplateInstance`. For a short time at the first install, the no-takeover
+  policy is not there yet. Only a team request that exists before the install
+  can render in that time, so the risk is small; a Helm hook would close it.
+
 ## Still to check
 
+- Today's lock and the new lock side by side (the `migration` check) on
+  Service Mesh, and whether any old Service has
+  `istio.io/ingress-use-waypoint` (G.0).
 - Everything OpenShift-only (G.0: R1–R5, M22, the expression descriptor in
   Service Mesh's proxy, the `entry` listener behind a reencrypt `Route`).
 - A rolling restart of the rate limit service under load, with a new

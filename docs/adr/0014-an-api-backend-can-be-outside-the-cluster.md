@@ -1,7 +1,8 @@
 # ADR-0014: An API's backend can be outside the cluster, as in today's chart
 
 - **Status:** Proposed
-- **Date:** 2026-11-25
+- **Date:** 2026-11-25 (on 2026-12-05: the shared-host rule, `exportTo`, and
+  the Secret right for `MUTUAL`, from the build and the kind lab)
 
 ## Context
 
@@ -37,7 +38,7 @@ must move with nothing broken (docs/migration.md).
 
 | Parameter | Required | Default | Checks |
 |---|---|---|---|
-| `externalHost` | instead of `service` | — | a lowercase host name, no wildcard, not in the cluster's own domain |
+| `externalHost` | instead of `service` | — | a lowercase host name of at least two labels, no wildcard, no IP address, not in the cluster's own domain (`api.clusterDomain`) and not a `.svc` name |
 | `port` | yes | — | 1 to 65535 |
 | `rewrite` | no | no rewrite | the path the host expects (ADR-0005) |
 | `tls` | no | `SIMPLE` | `SIMPLE`, `MUTUAL` or `DISABLE` |
@@ -50,7 +51,20 @@ must move with nothing broken (docs/migration.md).
        header to `externalHost`;
     1. by the tenant's child, in the gateway's namespace, where the gateway
        calls from: the `ServiceEntry` and the `DestinationRule`
-       `api.<api>.external`.
+       `api.<api>.external`, both with `exportTo: ["."]`, so no other proxy
+       of the mesh sees them.
+- **One TLS setting per external host in a gateway.** Istio uses one
+  `DestinationRule` per host, so two APIs of a tenant with the same
+  `externalHost` must have the same `tls`, `tlsSni` and `tlsSecret`. If they
+  differ, neither is served, and both statuses say why.
+- **The Secret.** For `SIMPLE`, a Secret with only `ca.crt` needs nothing
+  more: istiod gives a CA to the gateway without a check. For `MUTUAL`,
+  istiod gives the client key to the gateway only when the gateway's
+  ServiceAccount (`mto-api-gateway-istio`) may `list` Secrets in the gateway's
+  namespace (a SubjectAccessReview in Istio's credentials controller). The
+  team grants that with a Role and a RoleBinding in its namespace. The
+  extension does not: Template Operator would need the right to read Secrets
+  in every tenant namespace to grant it.
 - **Everything else is as for any API:** the token check, the API rule on host
   and path, the issuers, the rate limit and the team settings.
 - **No backend lock and no token forwarding,** as today. The status lists the
@@ -71,6 +85,9 @@ must move with nothing broken (docs/migration.md).
 - With `DISABLE`, the call leaves the cluster in plain text, as today.
 - The CA and client certificate Secret must be in the gateway's namespace,
   where the gateway reads it.
+- For `MUTUAL`, the gateway's identity may read every Secret in the gateway's
+  namespace. Keep only the gateway's own Secrets there. A tenant user could
+  already read them, so no one gains access across tenants.
 
 ## Alternatives
 
