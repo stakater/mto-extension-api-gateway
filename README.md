@@ -13,9 +13,11 @@ check, the API rule and the header replacement have no switch to get wrong; a
 team can turn off only its API's rate limit and backend lock, and the platform
 can stop that.
 
-> **Status: design.** The requirements, ADRs and roadmap are proposed; the
-> first chart (story G.1) is built on its own code branch (pull request #14),
-> render-tested only and not released. Start with
+> **Status: drop 1 for a pilot.** The requirements, ADRs and roadmap are
+> proposed. Drop 1 (the gateway, the token check, the API request, the API
+> rule and a simple entry point) is built on a code branch, render-tested and
+> checked on the kind lab, and not released. To try it on a test cluster:
+> [docs/test-cluster.md](docs/test-cluster.md). Start with
 > [docs/vision.md](docs/vision.md), then [docs/design.md](docs/design.md).
 > Tested versions: [docs/support-matrix.md](docs/support-matrix.md).
 > Feature by feature against today's charts: [docs/parity.md](docs/parity.md).
@@ -47,6 +49,7 @@ part that makes it safe,
 |---|---|
 | [Vision](docs/vision.md) | why, for whom, value, non-goals |
 | [Concepts](docs/concepts.md) | terms, the running example, before and after |
+| [Team guide](docs/team-guide.md) | for an API team: ask for the gateway, publish and call an API, read the status, step by step with pictures |
 | [Roadmap](docs/roadmap.md) | phases and user stories |
 | [Acceptance](docs/acceptance.md) | the security contract as testable scenarios |
 | [Design](docs/design.md) | what is rendered, the baseline, the allowed-API rule, limits |

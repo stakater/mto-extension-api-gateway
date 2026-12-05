@@ -1,0 +1,29 @@
+# The bootstrap chart's values in the kind lab (lab.sh chart). __JWKS_A__ and
+# __JWKS_B__ are replaced with the lab issuers' key sets at install time.
+templateOperator:
+  serviceAccountName: template-operator-v2-controller-manager
+  namespace: template-operator-v2-system
+# The lab's tenant owner (dave) makes requests with the chart's role.
+teamAccess:
+  templateInstances: true
+gateway:
+  baseDomain: apis.example.com
+  autoscaling: { minReplicas: 2, maxReplicas: 3 }   # the lab node is small
+  tls:
+    certManager:
+      issuerRef: { kind: ClusterIssuer, name: lab-selfsigned }
+auth:
+  issuers:
+    a: { url: "https://idp-a.lab/realms/apis", audiences: [apis], jwks: '__JWKS_A__' }
+    # run for team-y: only an API of team-y that names it trusts it
+    b: { url: "https://idp-b.lab/realms/apis", audiences: [apis], jwks: '__JWKS_B__', tenant: team-y }
+  defaultIssuers: [a]
+migration:
+  legacyRoles:
+    team-y.orders: api-orders-consumer
+# Team settings (G.25): Istio's built-in "envoy" access log provider, and one
+# header the filter removes from every caller beside the claim headers.
+telemetry:
+  accessLogProviders: [envoy]
+headers:
+  removed: [x-old-client]

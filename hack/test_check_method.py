@@ -72,6 +72,11 @@ class RepoChecks(unittest.TestCase):
             "unknown status",
         ),
         (
+            "a story line in another form",
+            {"docs/roadmap.md": ROADMAP_HEAD + "**Story C.0 - Title** 📝 *Draft*\n\nDone: x\n"},
+            "not in the form",
+        ),
+        (
             "marker does not match status",
             {"docs/roadmap.md": ROADMAP_HEAD + "**Story C.0 — Title** ✅ *Draft*\n\nDone: x\n"},
             "marker",

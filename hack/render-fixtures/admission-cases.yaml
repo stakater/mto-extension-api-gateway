@@ -1,0 +1,571 @@
+# Admission requests and the outcome each must have, for the chart's
+# ValidatingAdmissionPolicies (templates/20-admission.yaml). hack/vap-eval runs
+# them offline with the API server's CEL code; hack/chart-render-tests.sh
+# (admission) runs it on the default render. The lab's check_admission runs a
+# part of them on a live cluster.
+#
+# A case: user (a name below, "template-operator", or a literal user name),
+# operation, object and/or oldObject, optional namespace and allow (what the
+# authorizer grants: "<verb> <group>/<resource>[/<subresource>]"), and want:
+# allowed, or refused with a part of the message.
+users:
+  team: team-a-editor
+  admin: platform-admin
+  istiod: system:serviceaccount:istio-system:istiod
+cases:
+  # --- mto-api-gateway-requests (ADR-0005, ADR-0015, T9) ---------------------
+  - name: a gateway request without a version is refused
+    user: team
+    operation: CREATE
+    object: &gw
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways } }
+    want: refused
+    message: needs the parameter version
+  - name: a gateway request with version 9.9.9 is refused
+    user: team
+    operation: CREATE
+    object: &gw-old-version
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "9.9.9" }] }
+    want: refused
+    message: needs the parameter version
+  - name: a gateway request with version 1.0.0 is allowed
+    user: team
+    operation: CREATE
+    object: &gw-ok
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: allowed
+  - name: a gateway request with a second parameter is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: baseDomain, value: evil.example }] }
+    want: refused
+    message: "a gateway request sets only these parameters: version, claimHeaders"
+  - name: a gateway request with the four team settings is allowed
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec:
+        templateRef: { name: api-gateway, namespace: mto-api-gateways }
+        parameters:
+          - { name: version, value: "1.0.0" }
+          - { name: claimHeaders, value: "client_id=x-client" }
+          - { name: correlationId, value: "on" }
+          - { name: accessLog, value: envoy }
+          - { name: traceHeaders, value: x-client }
+    want: allowed
+  - name: a gateway request with replicas is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: replicas, value: "9" }] }
+    want: refused
+    message: sets only these parameters
+  - name: a gateway request that reads claimHeaders with valueFrom is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec:
+        templateRef: { name: api-gateway, namespace: mto-api-gateways }
+        parameters:
+          - { name: version, value: "1.0.0" }
+          - { name: claimHeaders, valueFrom: { objectFieldRef: { apiVersion: v1, kind: Secret, name: s, fieldPath: data.x } } }
+    want: refused
+    message: valueFrom is not allowed
+  - name: a gateway request named with 64 characters is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: refused
+    message: DNS label of at most 63
+  - name: an api request with valueFrom is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: orders, namespace: team-a-dev }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: host, valueFrom: { secretKeyRef: { name: s, key: k } } }] }
+    want: refused
+    message: valueFrom is not allowed
+  - name: an api request with a parameter the Template does not offer is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: orders, namespace: team-a-dev }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }, { name: tenantOf, value: "{}" }] }
+    want: refused
+    message: sets only these parameters
+  - name: an api request with an empty value is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: orders, namespace: team-a-dev }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }, { name: host, value: "" }] }
+    want: refused
+    message: 1 to 4096 characters
+  - name: an api request named with 47 characters is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, namespace: team-a-dev }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }] }
+    want: refused
+    message: at most 46
+  - name: an api request named with 46 characters is allowed
+    user: team
+    operation: CREATE
+    object: &api-ok
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }] }
+    want: allowed
+  - name: an api request with a dot in its name is refused
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: a.b, namespace: team-a-dev }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }] }
+    want: refused
+    message: DNS label
+  - name: Template Operator removes its finalizer from a request whose version was dropped
+    user: template-operator
+    operation: UPDATE
+    oldObject: *gw-old-version
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "9.9.9" }] }
+    want: allowed
+  - name: a team changes its request to version 9.9.9 and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object: *gw-old-version
+    want: refused
+    message: needs the parameter version
+  - name: another product's request with valueFrom is not this extension's concern
+    user: team
+    operation: CREATE
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev }
+      spec: { templateRef: { name: database, namespace: other-product }, parameters: [{ name: password, valueFrom: { secretKeyRef: { name: s, key: k } } }] }
+    want: allowed
+
+  # --- mto-api-gateway-request-finalizer (HIGH 1 of the drop 1 review) --------
+  - name: a team removes the finalizer from its gateway request and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object: &gw-no-finalizer
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: refused
+    message: only Template Operator removes its finalizer
+  - name: a team removes the finalizer from an api request and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *api-ok
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, namespace: team-a-dev, finalizers: [] }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }] }
+    want: refused
+    message: only Template Operator removes its finalizer
+  - name: a team drops the finalizer and moves the templateRef in one update and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object: &gw-moved
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: elsewhere }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: refused
+    message: only Template Operator removes its finalizer
+  - name: a team moves the templateRef of its gateway request and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api-gateway, namespace: elsewhere }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: refused
+    message: the templateRef of a gateway or api request can't change
+  - name: a team points another product's request at the api Template and is refused
+    user: team
+    operation: UPDATE
+    oldObject:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: database, namespace: other-product }, parameters: [{ name: path, value: /x }] }
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }] }
+    want: refused
+    message: the templateRef of a gateway or api request can't change
+  - name: Template Operator removes its finalizer
+    user: template-operator
+    operation: UPDATE
+    oldObject: *gw-ok
+    object: *gw-no-finalizer
+    want: allowed
+  - name: a cluster admin with the finalizers right removes it
+    user: admin
+    allow: ["update templates.v2.stakater.com/templateinstances/finalizers"]
+    operation: UPDATE
+    oldObject: *gw-ok
+    object: *gw-no-finalizer
+    want: allowed
+  - name: a team keeps the finalizer and adds a label
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev, labels: { owner: team-a }, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: allowed
+  - name: a team removes the finalizer from another product's request
+    user: team
+    operation: UPDATE
+    oldObject:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: database, namespace: other-product } }
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev }
+      spec: { templateRef: { name: database, namespace: other-product } }
+    want: allowed
+
+  # --- mto-api-gateway-no-adoption (HIGH 2 of the drop 1 review) --------------
+  - name: a team gives an unlabelled ConfigMap the label with value false and is refused
+    user: team
+    operation: UPDATE
+    oldObject: &cm-plain
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-infra, namespace: team-a-dev }
+      data: { service: "spec:\n  type: LoadBalancer" }
+    object: &cm-false
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-infra, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "false" } }
+      data: { service: "spec:\n  type: LoadBalancer" }
+    want: refused
+    message: only Template Operator adds, changes or removes the label
+  - name: Template Operator would take over a ConfigMap labelled false and is refused
+    user: template-operator
+    operation: UPDATE
+    oldObject: *cm-false
+    object: &cm-true
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-infra, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }
+      data: { service: "spec:\n  type: LoadBalancer" }
+    want: refused
+    message: is never taken over
+  - name: Template Operator would take over an unlabelled ConfigMap and is refused
+    user: template-operator
+    operation: UPDATE
+    oldObject: *cm-plain
+    object: *cm-true
+    want: refused
+    message: is never taken over
+  - name: Template Operator updates a ConfigMap it rendered
+    user: template-operator
+    operation: UPDATE
+    oldObject: *cm-true
+    object:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-infra, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }
+      data: { deployment: "{}" }
+    want: allowed
+  - name: a team removes the label from a rendered ConfigMap and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *cm-true
+    object: *cm-plain
+    want: refused
+    message: only Template Operator adds, changes or removes the label
+  - name: a team edits its own unlabelled ConfigMap
+    user: team
+    operation: UPDATE
+    oldObject: *cm-plain
+    object:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-infra, namespace: team-a-dev }
+      data: { other: x }
+    want: allowed
+  - name: Istio updates the gateway's Service and keeps the label
+    user: istiod
+    operation: UPDATE
+    oldObject: &svc
+      apiVersion: v1
+      kind: Service
+      metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }
+      spec: { type: ClusterIP }
+    object:
+      apiVersion: v1
+      kind: Service
+      metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }
+      spec: { type: ClusterIP, ports: [{ port: 443 }] }
+    want: allowed
+
+  # --- mto-api-gateway-rendered-only -----------------------------------------
+  - name: an admin creates a ConfigMap with the label and is refused
+    user: admin
+    operation: CREATE
+    object: *cm-true
+    want: refused
+    message: only Template Operator creates an object with the label
+  - name: a team creates a ConfigMap with the label set to false and is refused
+    user: team
+    operation: CREATE
+    object: *cm-false
+    want: refused
+    message: only Template Operator creates an object with the label
+  - name: Template Operator creates a ConfigMap with the label
+    user: template-operator
+    operation: CREATE
+    object: *cm-true
+    want: allowed
+  - name: Istio creates the gateway's Service with the label (Services are not covered)
+    user: istiod
+    operation: CREATE
+    object: *svc
+    want: allowed
+  - name: Helm creates the root policies with the label
+    user: admin
+    operation: CREATE
+    object: &root-ap
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: mto-api-gateway-default-deny, namespace: istio-system, labels: { api-gateway.stakater.com/managed: "true" } }
+      spec: { selector: { matchLabels: { api-gateway.stakater.com/gateway: "true" } }, action: ALLOW }
+    want: allowed
+
+  # --- mto-api-gateway-reserved-names (drop 2 review) ------------------------
+  - name: a team creates the gateway's infrastructure ConfigMap in advance, without the label, and is refused
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: &cm-infra-unlabelled
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-infra, namespace: team-a-dev }
+      data: { deployment: "spec:\n  template:\n    spec:\n      serviceAccountName: x" }
+    want: refused
+    message: reserved for the API gateway extension
+  - name: a team creates a waypoint's infrastructure ConfigMap in advance and is refused
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: mto-api-gateway-waypoint-infra, namespace: team-a-test }
+      data: { deployment: "spec:\n  template:\n    spec:\n      serviceAccountName: mto-api-gateway-istio" }
+    want: refused
+    message: reserved for the API gateway extension
+  - name: a team creates a route api.orders in advance, without the label, and is refused
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: HTTPRoute
+      metadata: { name: api.orders, namespace: team-a-dev }
+      spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] }
+    want: refused
+    message: reserved for the API gateway extension
+  - name: a team creates a lock policy's name in advance and is refused
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: mto-api-gateway-lock-orders, namespace: team-a-dev }
+      spec: { action: ALLOW, rules: [{}] }
+    want: refused
+    message: reserved for the API gateway extension
+  - name: an admin creates a reserved name in a tenant namespace and is refused
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: *cm-infra-unlabelled
+    want: refused
+    message: reserved for the API gateway extension
+  - name: a team creates a ServiceEntry api.orders.external in advance and is refused
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: networking.istio.io/v1
+      kind: ServiceEntry
+      metadata: { name: api.orders.external, namespace: team-a-test }
+      spec: { hosts: [partner.example.net], resolution: DNS, ports: [{ number: 443, name: tls, protocol: TLS }] }
+    want: refused
+    message: reserved for the API gateway extension
+  - name: a team creates its own Certificate api.example.com, which is not one of the extension's names
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      metadata: { name: api.example.com, namespace: team-a-dev }
+      spec: { secretName: api-example-com, dnsNames: [api.example.com], issuerRef: { name: ca, kind: ClusterIssuer } }
+    want: allowed
+  - name: a team creates a ConfigMap api.example.com
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: api.example.com, namespace: team-a-dev }
+    want: allowed
+  - name: Template Operator creates the infrastructure ConfigMap
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: *cm-true
+    want: allowed
+  - name: a team creates its own ConfigMap and AuthorizationPolicy with other names
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: allow-monitoring, namespace: team-a-dev }
+      spec: { action: ALLOW, rules: [{}] }
+    want: allowed
+  - name: another product's ConfigMap api.properties outside the tenant namespaces is allowed
+    user: admin
+    operation: CREATE
+    object:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: api.properties, namespace: other-product }
+      data: { a: b }
+    want: allowed
+  - name: Istio creates the waypoint's Service in a tenant namespace (Services are not covered)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object:
+      apiVersion: v1
+      kind: Service
+      metadata: { name: mto-api-gateway-waypoint, namespace: team-a-dev, labels: { stakater.com/tenant: team-a } }
+      spec: { ports: [{ name: mesh, port: 15008 }] }
+    want: allowed
+
+  # --- mto-api-gateway-not-root (MEDIUM 3 of the drop 1 review) ---------------
+  - name: Template Operator creates the extension's ALLOW in the Istio root namespace and is refused
+    user: template-operator
+    operation: CREATE
+    object:
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: probe-mesh-wide, namespace: istio-system, labels: { api-gateway.stakater.com/managed: "true" } }
+      spec: { action: ALLOW, rules: [{}] }
+    want: refused
+    message: root namespace
+  - name: Template Operator changes a root policy of the chart and is refused
+    user: template-operator
+    operation: UPDATE
+    oldObject: *root-ap
+    object:
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: mto-api-gateway-default-deny, namespace: istio-system, labels: { api-gateway.stakater.com/managed: "true" } }
+      spec: { action: ALLOW, rules: [{}] }
+    want: refused
+    message: root namespace
+  - name: Template Operator only removes a finalizer from one (the spec is unchanged)
+    user: template-operator
+    operation: UPDATE
+    oldObject:
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: mto-api-gateway-default-deny, namespace: istio-system, labels: { api-gateway.stakater.com/managed: "true" }, finalizers: [templates.v2.stakater.com/template-instance-resource] }
+      spec: { selector: { matchLabels: { api-gateway.stakater.com/gateway: "true" } }, action: ALLOW }
+    object: *root-ap
+    want: allowed
+  - name: Template Operator deletes one
+    user: template-operator
+    operation: DELETE
+    oldObject: *root-ap
+    want: allowed
+  - name: Template Operator writes another product's mesh-wide policy
+    user: template-operator
+    operation: CREATE
+    object:
+      apiVersion: security.istio.io/v1
+      kind: PeerAuthentication
+      metadata: { name: default, namespace: istio-system }
+      spec: { mtls: { mode: STRICT } }
+    want: allowed
+  - name: Template Operator writes the extension's ALLOW in a gateway namespace
+    user: template-operator
+    operation: CREATE
+    object:
+      apiVersion: security.istio.io/v1
+      kind: AuthorizationPolicy
+      metadata: { name: api.orders, namespace: team-a-test, labels: { api-gateway.stakater.com/managed: "true" } }
+      spec: { action: ALLOW, rules: [{}] }
+    want: allowed

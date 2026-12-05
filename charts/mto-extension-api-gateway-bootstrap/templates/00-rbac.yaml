@@ -1,0 +1,137 @@
+{{- include "mto-extension-api-gateway-bootstrap.validate" . }}
+# RBAC granted to the Template Operator v2 ServiceAccount so it can:
+#   - LIST/WATCH Tenants, Namespaces and TemplateInstances (the parent's
+#     objectFieldRef sources; a team's request is a TemplateInstance)
+#   - write the api-gateway Template and the skipped-tenants ConfigMap in the
+#     platform namespace (the parent's render)
+#   - write the api Template and the tenants' child TemplateInstances in the
+#     platform namespace
+#   - write, in tenant namespaces: Gateways, ConfigMaps and Certificates (a
+#     gateway request), HTTPRoutes (an api request), and the tenant's token
+#     check, header filter, API rules, team settings (correlation ID,
+#     Telemetry), passthrough Routes, PodMonitors, and in backend namespaces
+#     the backend lock: waypoints, AuthorizationPolicies and
+#     PeerAuthentications (the child).
+#     Tenant namespaces come and go, so this is a ClusterRole. It also gives
+#     Template Operator's orphan discovery the cluster-wide `list` it needs.
+# hack/chart-render-tests.sh (rbaccover) fails when a rendered kind is missing.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mto-extension-api-gateway-reader
+rules:
+  - apiGroups: ["tenantoperator.stakater.com"]
+    resources: ["tenants"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templateinstances"]
+    verbs: ["get", "list", "watch"]
+  # Each tenant's child reads the tenant's routes and Services (story G.3).
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mto-extension-api-gateway-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mto-extension-api-gateway-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.templateOperator.serviceAccountName }}
+    namespace: {{ .Values.templateOperator.namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mto-extension-api-gateway-manager
+rules:
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways", "httproutes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["security.istio.io"]
+    resources: ["requestauthentications", "authorizationpolicies", "peerauthentications"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The header filters; the ServiceEntry and DestinationRule of an API whose
+  # backend is outside the cluster (ADR-0014).
+  - apiGroups: ["networking.istio.io"]
+    resources: ["envoyfilters", "serviceentries", "destinationrules"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # A tenant's access log and traces (team settings, ADR-0012).
+  - apiGroups: ["telemetry.istio.io"]
+    resources: ["telemetries"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Granted whether or not passthrough Routes are on, so turning them off can
+  # still reap the Routes already rendered.
+  - apiGroups: ["route.openshift.io"]
+    resources: ["routes", "routes/custom-host"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The status ConfigMaps; the ExternalName Service of an API whose backend
+  # is outside the cluster (ADR-0014).
+  - apiGroups: [""]
+    resources: ["configmaps", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Granted whether or not cert-manager is on, so turning it off can still reap
+  # the Certificates already rendered.
+  # A PodMonitor per tenant gateway (story G.6).
+  - apiGroups: ["monitoring.coreos.com"]
+    resources: ["podmonitors"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templates", "templateinstances"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mto-extension-api-gateway-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mto-extension-api-gateway-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.templateOperator.serviceAccountName }}
+    namespace: {{ .Values.templateOperator.namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mto-extension-api-gateway-manager
+  namespace: {{ .Release.Namespace }}
+rules:
+  # The api-gateway and api Templates that teams instantiate, and the
+  # tenants' child TemplateInstances, are rendered by the parent.
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templates", "templateinstances"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mto-extension-api-gateway-manager
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mto-extension-api-gateway-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.templateOperator.serviceAccountName }}
+    namespace: {{ .Values.templateOperator.namespace }}

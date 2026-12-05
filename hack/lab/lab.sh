@@ -3,6 +3,9 @@
 #
 #   lab.sh up      kind cluster, Gateway API, Istio (ambient), the fixture; with TO_SRC, Template Operator
 #   lab.sh test    every check; results in hack/lab/.state/results-<ISTIO_VERSION>.md
+#   lab.sh chart   install the bootstrap chart and the drop-1 fixture (tenant team-y); needs Template
+#                  Operator and the Multi-Tenant Operator in the cluster
+#   lab.sh chart-test   the drop-1 checks; results in hack/lab/.state/results-<ISTIO_VERSION>-drop1.md
 #   lab.sh down    delete the cluster
 #
 # Settings (environment): ISTIO_VERSION (1.30.8), CLUSTER (api-gw-lab), TO_SRC (a Template Operator source
@@ -77,9 +80,42 @@ template_operator() {
   kubectl apply -f "$HERE/to/rbac.yaml" >/dev/null
 }
 
+chart() {
+  say "the bootstrap chart and the drop-1 fixture"
+  python3 "$HERE/lib/tokens.py" keys
+  local repo; repo=$(cd "$HERE/../.." && pwd)
+  # The lab's hand-written copies of the chart's cluster-wide objects make way for the chart's.
+  for o in "authorizationpolicy/mto-api-gateway-token-floor -n istio-system" \
+           "authorizationpolicy/mto-api-gateway-default-deny -n istio-system" \
+           "validatingadmissionpolicybinding/mto-api-gateway-no-adoption" \
+           "validatingadmissionpolicy/mto-api-gateway-no-adoption" \
+           "clusterrole/mto-api-gateway-templateinstance-edit"; do
+    # shellcheck disable=SC2086
+    [ "$(kubectl get $o -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null)" = Helm ] \
+      || kubectl delete $o --ignore-not-found >/dev/null
+  done
+  kubectl get crd podmonitors.monitoring.coreos.com >/dev/null 2>&1 \
+    || kubectl apply -f "$HERE/manifests/podmonitor-crd.yaml" >/dev/null
+  sed -e "s|__JWKS_A__|$(python3 "$HERE/lib/tokens.py" jwks a)|" -e "s|__JWKS_B__|$(python3 "$HERE/lib/tokens.py" jwks b)|" \
+    "$HERE/chart/values.yaml" > "$STATE/chart-values.yaml"
+  helm upgrade --install mto-api-gateway "$repo/charts/mto-extension-api-gateway-bootstrap" -n mto-api-gateways \
+    -f "$STATE/chart-values.yaml" --wait >/dev/null
+  kubectl apply -f "$HERE/chart/fixture.yaml" >/dev/null
+  say "waiting for the Multi-Tenant Operator to make team-y-gw and team-y-api"
+  for ns in team-y-gw team-y-api; do
+    for _ in $(seq 60); do kubectl get ns "$ns" >/dev/null 2>&1 && break; sleep 5; done
+  done
+  kubectl apply -f "$HERE/chart/backend.yaml" -f "$HERE/chart/requests.yaml" >/dev/null
+  say "waiting for the gateway"
+  for _ in $(seq 60); do kubectl get gateway mto-api-gateway -n team-y-gw >/dev/null 2>&1 && break; sleep 5; done
+  kubectl wait --for=condition=Programmed gateway/mto-api-gateway -n team-y-gw --timeout=300s
+  kubectl rollout status deploy -n team-y-api --timeout=300s >/dev/null
+  say "ready: hack/lab/lab.sh chart-test"
+}
+
 up() {
   mkdir -p "$STATE"
-  if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+  if ! grep -qx "$CLUSTER" <<< "$(kind get clusters 2>/dev/null)"; then
     say "kind cluster $CLUSTER ($NODE_IMAGE)"
     kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
   fi
@@ -95,6 +131,8 @@ up() {
 case "${1:-}" in
   up) up ;;
   test) python3 "$HERE/lib/checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  chart) chart ;;
+  chart-test) python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
   down) kind delete cluster --name "$CLUSTER" ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

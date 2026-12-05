@@ -1,0 +1,264 @@
+{{- $vap := .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+{{- if and (not $vap) .Values.admission.required }}
+{{- fail "the cluster has no ValidatingAdmissionPolicy API (admissionregistration.k8s.io/v1, Kubernetes 1.30, OpenShift 4.17): the chart needs it for its admission policies. With helm template, add --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy. admission.required=false renders without them, only for a render outside a cluster" }}
+{{- end }}
+{{- if $vap }}
+{{- $to := printf "system:serviceaccount:%s:%s" .Values.templateOperator.namespace .Values.templateOperator.serviceAccountName }}
+{{- $label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }}
+{{- $apiParams := list "host" "path" "rewrite" "service" "port" "operations" "issuers" "internalHost" "externalHost" "tls" "tlsSni" "tlsSecret" "rateLimit" "backendLock" }}
+# Six admission policies (ADR-0001, ADR-0005, ADR-0008, ADR-0015):
+#   - mto-api-gateway-no-adoption: Template Operator never takes over a live
+#     object. An update that gives the extension's label to an object that
+#     did not have it as "true" is refused, so a rendered name that matches an
+#     existing object applies nothing and the instance's status names the
+#     object. Only Template Operator adds, changes or removes the label.
+#   - mto-api-gateway-rendered-only: only Template Operator creates an object
+#     with the extension's label, so no one can make one in advance for
+#     Template Operator to take over. Not Services: Istio creates the
+#     gateway's Service with the label (infrastructure.labels).
+#   - mto-api-gateway-reserved-names: in a tenant namespace, only Template
+#     Operator creates an object of those kinds whose name starts with
+#     mto-api-, or a ConfigMap, route, AuthorizationPolicy, ServiceEntry or
+#     DestinationRule named api.<api> or api.<api>.external: the names the
+#     extension renders. An object made in
+#     advance without the label is never taken over (no-adoption), so it would
+#     stay in the extension's place: an infrastructure ConfigMap that changes
+#     the gateway's or a waypoint's Deployment, a route api.<api> taken for the
+#     API's own, a lock policy that never locks. Tenant namespaces only, so
+#     other products' names are not affected.
+#   - mto-api-gateway-not-root: Template Operator never writes the
+#     extension's Istio policy in the Istio root namespace, where a policy
+#     applies to the whole mesh. Only this chart puts policy there. Other
+#     products that share Template Operator are not affected.
+#   - mto-api-gateway-requests: a team's request names a version the platform
+#     allows, sets only the parameters its Template offers to teams (a
+#     gateway request: version and the four team settings), each with a value
+#     of 1 to 4096 characters, and never with valueFrom, which would read
+#     objects with Template Operator's rights (T9). Its name is a DNS label.
+#     Checked when the request is made or its spec changes, never when only
+#     its metadata changes: Template Operator must always be able to remove
+#     its finalizer, also from a request made before a version was dropped.
+#   - mto-api-gateway-request-finalizer: only Template Operator removes its
+#     finalizer from a request. Without the finalizer, a deleted request
+#     leaves its Gateway and routes behind, and Template Operator no longer
+#     guards them, so the team could edit them (for example drop the gateway
+#     label the token floor selects). A cluster admin may still remove it.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-no-adoption
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["", "gateway.networking.k8s.io", "security.istio.io", "networking.istio.io", "telemetry.istio.io", "monitoring.coreos.com", "route.openshift.io", "cert-manager.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["configmaps", "services", "gateways", "httproutes", "authorizationpolicies", "requestauthentications", "peerauthentications", "envoyfilters", "serviceentries", "destinationrules", "telemetries", "podmonitors", "routes", "certificates"]
+  matchConditions:
+    - name: our-label-before-or-after
+      expression: >-
+        (has(object.metadata.labels) && 'api-gateway.stakater.com/managed' in object.metadata.labels) ||
+        (has(oldObject.metadata.labels) && 'api-gateway.stakater.com/managed' in oldObject.metadata.labels)
+  variables:
+    - name: newValue
+      expression: "has(object.metadata.labels) ? object.metadata.labels[?'api-gateway.stakater.com/managed'].orValue('<none>') : '<none>'"
+    - name: oldValue
+      expression: "has(oldObject.metadata.labels) ? oldObject.metadata.labels[?'api-gateway.stakater.com/managed'].orValue('<none>') : '<none>'"
+  validations:
+    - expression: "variables.newValue == variables.oldValue || request.userInfo.username == '{{ $to }}'"
+      messageExpression: "'only Template Operator adds, changes or removes the label api-gateway.stakater.com/managed; ' + request.userInfo.username + ' may not'"
+    - expression: "variables.newValue == '<none>' || variables.oldValue == 'true'"
+      messageExpression: "object.kind + ' ' + object.metadata.namespace + '/' + object.metadata.name + ' exists and was not rendered by the API gateway extension; it is never taken over'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-no-adoption
+spec:
+  policyName: mto-api-gateway-no-adoption
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-requests
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["templates.v2.stakater.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["templateinstances"]
+  matchConditions:
+    # Before or after the change, so a request can't leave the policy by
+    # pointing its templateRef elsewhere in the same update.
+    - name: a-team-request
+      expression: >-
+        (object.spec.templateRef.namespace == '{{ .Release.Namespace }}' && object.spec.templateRef.name in ['api-gateway', 'api']) ||
+        (request.operation == 'UPDATE' && oldObject.spec.templateRef.namespace == '{{ .Release.Namespace }}' && oldObject.spec.templateRef.name in ['api-gateway', 'api'])
+    - name: spec-changes
+      expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
+  validations:
+    - expression: "request.operation == 'CREATE' || object.spec.templateRef == oldObject.spec.templateRef"
+      message: "the templateRef of a gateway or api request can't change: delete the request and make a new one"
+    - expression: "!has(object.spec.parameters) || object.spec.parameters.all(p, !has(p.valueFrom))"
+      message: "a gateway or api request sets every parameter with value; valueFrom is not allowed"
+    - expression: "!has(object.spec.parameters) || object.spec.parameters.all(p, has(p.value) && size(p.value) >= 1 && size(p.value) <= 4096)"
+      message: "every parameter of a gateway or api request has a value of 1 to 4096 characters; leave out a parameter you don't set"
+    - expression: "object.spec.templateRef.name != 'api-gateway' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in ['version', 'claimHeaders', 'correlationId', 'accessLog', 'traceHeaders'])"
+      message: "a gateway request sets only these parameters: version, claimHeaders, correlationId, accessLog, traceHeaders"
+    - expression: "object.spec.templateRef.name != 'api' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in [{{ range $i, $k := $apiParams }}{{ if $i }}, {{ end }}'{{ $k }}'{{ end }}])"
+      message: "an api request sets only these parameters: {{ join ", " $apiParams }}"
+    - expression: "object.metadata.name.matches('{{ $label }}') && size(object.metadata.name) <= (object.spec.templateRef.name == 'api' ? 46 : 63)"
+      message: "the name of a gateway request is a DNS label of at most 63 characters, and of an api request (the API name) at most 46: lowercase letters, digits and hyphens"
+    - expression: >-
+        object.spec.templateRef.name != 'api-gateway' ||
+        (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in {{ .Values.versions.allowed | toJson }}))
+      message: "the gateway request needs the parameter version, set to one of the versions the platform allows: {{ join ", " .Values.versions.allowed }}"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-requests
+spec:
+  policyName: mto-api-gateway-requests
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-rendered-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["", "gateway.networking.k8s.io", "security.istio.io", "networking.istio.io", "telemetry.istio.io", "monitoring.coreos.com", "route.openshift.io", "cert-manager.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["configmaps", "gateways", "httproutes", "authorizationpolicies", "requestauthentications", "peerauthentications", "envoyfilters", "serviceentries", "destinationrules", "telemetries", "podmonitors", "routes", "certificates"]
+  matchConditions:
+    - name: carries-our-label
+      expression: "has(object.metadata.labels) && 'api-gateway.stakater.com/managed' in object.metadata.labels"
+    - name: not-the-root-namespace
+      expression: "request.namespace != '{{ .Values.istio.rootNamespace }}'"
+  validations:
+    - expression: "request.userInfo.username == '{{ $to }}'"
+      messageExpression: "'only Template Operator creates an object with the label api-gateway.stakater.com/managed; ' + request.userInfo.username + ' may not'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-rendered-only
+spec:
+  policyName: mto-api-gateway-rendered-only
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-reserved-names
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ .Values.tenantLabelKey | quote }}, operator: Exists }
+    resourceRules:
+      - apiGroups: ["", "gateway.networking.k8s.io", "security.istio.io", "networking.istio.io", "telemetry.istio.io", "monitoring.coreos.com", "route.openshift.io", "cert-manager.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["configmaps", "gateways", "httproutes", "authorizationpolicies", "requestauthentications", "peerauthentications", "envoyfilters", "serviceentries", "destinationrules", "telemetries", "podmonitors", "routes", "certificates"]
+  matchConditions:
+    # mto-api-<anything> for every kind listed; api.<api> and
+    # api.<api>.external only for the kinds the extension names that way, so a
+    # team's own Certificate or ConfigMap api.example.com stays free.
+    - name: a-reserved-name
+      expression: >-
+        object.metadata.name.startsWith('mto-api-') ||
+        (object.kind in ['ConfigMap', 'HTTPRoute', 'AuthorizationPolicy', 'ServiceEntry', 'DestinationRule'] &&
+        object.metadata.name.matches(r'^api\.[a-z0-9-]+(\.external)?$'))
+  validations:
+    - expression: "request.userInfo.username == '{{ $to }}'"
+      messageExpression: "'in a tenant namespace, the name ' + object.metadata.name + ' is reserved for the API gateway extension: only Template Operator creates it; ' + request.userInfo.username + ' may not'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-reserved-names
+spec:
+  policyName: mto-api-gateway-reserved-names
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-not-root
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Values.istio.rootNamespace | quote }}
+    resourceRules:
+      - apiGroups: ["security.istio.io", "networking.istio.io", "telemetry.istio.io", "extensions.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["*"]
+  matchConditions:
+    - name: template-operator
+      expression: "request.userInfo.username == '{{ $to }}'"
+    - name: our-object
+      expression: >-
+        (has(object.metadata.labels) && 'api-gateway.stakater.com/managed' in object.metadata.labels) ||
+        (request.operation == 'UPDATE' && has(oldObject.metadata.labels) && 'api-gateway.stakater.com/managed' in oldObject.metadata.labels)
+  validations:
+    # An update that keeps the spec may pass, so Template Operator can still
+    # remove its finalizer from an object it made before this policy existed.
+    # It may also delete such an object (DELETE is not matched).
+    - expression: "request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec)"
+      message: "Template Operator never writes the API gateway extension's Istio policy in the Istio root namespace {{ .Values.istio.rootNamespace }}: a policy there applies to the whole mesh"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-not-root
+spec:
+  policyName: mto-api-gateway-not-root
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-request-finalizer
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["templates.v2.stakater.com"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["templateinstances"]
+  matchConditions:
+    - name: a-request-of-this-extension
+      expression: "object.spec.templateRef.namespace == '{{ .Release.Namespace }}' || oldObject.spec.templateRef.namespace == '{{ .Release.Namespace }}'"
+    - name: drops-the-finalizer
+      expression: >-
+        has(oldObject.metadata.finalizers) && 'templates.v2.stakater.com/template-instance' in oldObject.metadata.finalizers &&
+        !(has(object.metadata.finalizers) && 'templates.v2.stakater.com/template-instance' in object.metadata.finalizers)
+  validations:
+    - expression: >-
+        request.userInfo.username == '{{ $to }}' ||
+        authorizer.group('templates.v2.stakater.com').resource('templateinstances').subresource('finalizers').namespace(object.metadata.namespace).name(object.metadata.name).check('update').allowed()
+      messageExpression: "'only Template Operator removes its finalizer from ' + object.metadata.namespace + '/' + object.metadata.name + ': delete the request instead, and Template Operator removes what it made'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-request-finalizer
+spec:
+  policyName: mto-api-gateway-request-finalizer
+  validationActions: [Deny]
+{{- end }}

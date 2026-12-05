@@ -39,11 +39,14 @@ overrides: an extra `ALLOW` policy adds access, and an extra
        tenant's Service or pod, which would skip the backend lock (ADR-0007);
        and a tenant's OpenShift `Route` for a host under the base domain, for a
        shared host or for a granted internal host (ADR-0009). The policy
-       matches requests from tenant users only. It lets through Template
-       Operator, which renders the gateway and its policies in the tenant's
-       namespace (ADR-0002), and Argo CD and other platform service accounts:
-       today's per-API releases, which Argo CD syncs, keep their `Route`s while
-       an API moves, so the move can be undone (docs/migration.md).
+       lets through only Template Operator, which renders the gateway and its
+       policies in the tenant's namespace (ADR-0002). It checks every other
+       user, also a service account: a team's Argo CD applies what the team
+       puts in Git, so the policy treats it like the team. During a move,
+       today's per-API releases keep their `Route`s, so the move can be undone
+       (docs/migration.md): the `Route` rule lets through one more service
+       account, which a platform value names, only to update or delete an
+       existing `Route` of such a release (story G.23).
        When the Service Mesh extension is
        installed, its policies cover the shared kinds and this extension adds
        only its own.

@@ -1,0 +1,146 @@
+# Parent Template (gotemplate): the platform's side of the self-service
+# request. The parent TemplateInstance feeds it every Tenant, every Namespace and
+# every TemplateInstance; it renders, in the platform namespace:
+#   - the team-facing "api-gateway" Template, whose every parameter is a
+#     disableOverride default set here: which tenant owns each namespace, which
+#     request owns each tenant's one gateway, the granted extra host names, and
+#     the platform's gateway settings
+#   - the team-facing "api" Template, with each tenant's gateway namespace,
+#     host names and issuers, and the APIs the parent refuses
+#   - one child TemplateInstance per tenant with a gateway (ADR-0013), with
+#     the tenant's APIs and the valid team settings of its gateway request
+#     (ADR-0012, files/settings-check.tpl)
+#   - a ConfigMap listing the tenants, host names and requests it skipped, and why
+#
+# The gotemplate bodies live in files/ (read with .Files.Get, so Template
+# Operator's actions stay out of helm's engine). The team and api bodies reach
+# the parent as the teamGotemplate and apiGotemplate parameters: the parent
+# prints them as data, never executes them. files/api-check.tpl, the checks of
+# an api request, is in both the parent and the api Template, so the API rule
+# and the route always agree.
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: mto-extension-api-gateway-parent
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - {{ .Release.Namespace }}
+  {{- include "mto-extension-api-gateway-bootstrap.templateSync" . | nindent 2 }}
+  parameters:
+    - name: tenants
+      type: array
+    - name: tenantNamespaces
+      type: array
+    - name: templateInstances
+      type: array
+    - name: gatewayNamespace
+      value: {{ .Release.Namespace | quote }}
+      disableOverride: true
+    - name: teamTemplateName
+      value: api-gateway
+      disableOverride: true
+    - name: teamGotemplate
+      value: {{ .Files.Get "files/team-gotemplate.tpl" | toJson }}
+      disableOverride: true
+    - name: apiTemplateName
+      value: api
+      disableOverride: true
+    - name: apiGotemplate
+      value: {{ printf "%s%s" (.Files.Get "files/api-check.tpl") (.Files.Get "files/api-gotemplate.tpl") | toJson }}
+      disableOverride: true
+    - name: policyTemplatePrefix
+      value: api-gateway-policy-v
+      disableOverride: true
+    - name: versionsAllowed
+      type: array
+      value: {{ .Values.versions.allowed | toJson }}
+      disableOverride: true
+    - name: issuers
+      type: object
+      value: {{ include "mto-extension-api-gateway-bootstrap.issuers" . }}
+      disableOverride: true
+    - name: defaultIssuers
+      type: array
+      value: {{ .Values.auth.defaultIssuers | default list | toJson }}
+      disableOverride: true
+    - name: tenantIssuers
+      type: object
+      value: {{ .Values.auth.tenantIssuers | default dict | toJson }}
+      disableOverride: true
+    - name: legacyRoles
+      type: object
+      value: {{ .Values.migration.legacyRoles | default dict | toJson }}
+      disableOverride: true
+    - name: rulePrefix
+      value: {{ .Values.api.rulePrefix | quote }}
+      disableOverride: true
+    - name: tenantLabelKey
+      value: {{ .Values.tenantLabelKey | quote }}
+      disableOverride: true
+    - name: tenantsMode
+      value: {{ .Values.tenants.mode | quote }}
+      disableOverride: true
+    - name: tenantList
+      type: array
+      value: {{ .Values.tenants.list | default list | toJson }}
+      disableOverride: true
+    - name: baseDomain
+      value: {{ .Values.gateway.baseDomain | quote }}
+      disableOverride: true
+    - name: clusterDomain
+      value: {{ .Values.api.clusterDomain | quote }}
+      disableOverride: true
+    # Which APIs have a rate limit (story G.5): the platform's switch, and the
+    # tenants and APIs it exempts or locks.
+    - name: rateLimitPolicy
+      type: object
+      value: {{ dict "enabled" .Values.rateLimit.enabled "lockedTenants" .Values.rateLimit.lockedTenants "unlimitedTenants" .Values.rateLimit.unlimitedTenants "unlimitedApis" .Values.rateLimit.unlimitedApis | toJson }}
+      disableOverride: true
+    # Whose teams may not turn the backend lock off (story G.4).
+    - name: backendLockPolicy
+      type: object
+      value: {{ dict "lockedTenants" .Values.backendLock.lockedTenants | toJson }}
+      disableOverride: true
+    - name: port
+      value: {{ .Values.gateway.port | quote }}
+      disableOverride: true
+    - name: extraHostnames
+      type: object
+      value: {{ .Values.gateway.extraHostnames | default dict | toJson }}
+      disableOverride: true
+    - name: minReplicas
+      value: {{ .Values.gateway.autoscaling.minReplicas | quote }}
+      disableOverride: true
+    - name: maxReplicas
+      value: {{ .Values.gateway.autoscaling.maxReplicas | quote }}
+      disableOverride: true
+    - name: targetCPUUtilizationPercentage
+      value: {{ .Values.gateway.autoscaling.targetCPUUtilizationPercentage | quote }}
+      disableOverride: true
+    - name: pdbMinAvailable
+      value: {{ .Values.gateway.podDisruptionBudget.minAvailable | quote }}
+      disableOverride: true
+    - name: certManagerIssuerKind
+      value: {{ .Values.gateway.tls.certManager.issuerRef.kind | default "ClusterIssuer" | quote }}
+      disableOverride: true
+    - name: certManagerIssuerName
+      value: {{ .Values.gateway.tls.certManager.issuerRef.name | default "" | quote }}
+      disableOverride: true
+    # The mesh's discovery selectors (story G.3): the parent tells each child
+    # which of its tenant's namespaces are outside the mesh.
+    - name: discoverySelectors
+      type: array
+      value: {{ .Values.istio.discoverySelectors | default list | toJson }}
+      disableOverride: true
+    # What files/settings-check.tpl checks a team's settings against (ADR-0012).
+    - name: teamSettings
+      type: object
+      value: {{ dict "refused" .Values.headers.refusedTargets "reserved" (list .Values.auth.headers.caller .Values.auth.headers.roles) "correlation" .Values.correlationId.header "providers" .Values.telemetry.accessLogProviders "tracing" .Values.telemetry.tracing.enabled | toJson }}
+      disableOverride: true
+  gotemplate: |
+{{ printf "%s%s%s" (.Files.Get "files/api-check.tpl") (.Files.Get "files/settings-check.tpl") (.Files.Get "files/parent-gotemplate.tpl") | indent 4 }}

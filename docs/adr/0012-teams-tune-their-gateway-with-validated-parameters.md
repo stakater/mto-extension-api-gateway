@@ -2,7 +2,8 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-17 (changed from annotations to parameters on
-  2026-11-26, so that both requests use one style)
+  2026-11-26, so that both requests use one style; on 2026-12-05 the parent,
+  not the child, checks the values)
 
 ## Context
 
@@ -41,11 +42,17 @@ Template Operator facts (T6, T8, T9):
   parameters on its `api` request: one style for both requests. Beside them,
   the request has only the required `version` (ADR-0015); every other
   parameter of `api-gateway` stays a `disableOverride` default (ADR-0002).
-- **The tenant's child `TemplateInstance` reads them** from the owner
-  request's `spec.parameters` (it lists the tenant's `TemplateInstance`s,
-  ADR-0013), validates each value, and uses only the valid ones. Each refused
-  value is listed, with the reason, in the tenant's status ConfigMap; the
-  gateway keeps working with the default.
+- **The parent checks them, and the tenant's child applies them.** The parent
+  already lists every request and picks the tenant's owner request
+  (ADR-0013). It reads the four values from that request's `spec.parameters`,
+  checks each one, and gives the tenant's child only the valid values, with
+  the refused ones and the reasons. The child applies the valid values and
+  lists each refused one, with the reason, in the tenant's status ConfigMap
+  (`refusedSettings`); for a refused setting the gateway keeps the default.
+  Settings on a request that is not the owner have no effect.
+- **A value read with `valueFrom` is never used.** Admission refuses
+  `valueFrom` on a gateway request (ADR-0008); if one gets through, the parent
+  refuses that setting and never reads its value.
 - **A misspelt parameter name fails the request in Template Operator.**
   Nothing new is applied and nothing is deleted, so the running gateway keeps
   working; no change reaches it until the team fixes the name.
@@ -53,8 +60,8 @@ Template Operator facts (T6, T8, T9):
 
 | Parameter | Value | Default | Checks |
 |---|---|---|---|
-| `claimHeaders` | `claim=header,…`, at most 5 | none | header names lowercase letters, digits and `-`; not a name in the platform's `headers.refusedTargets` (default `authorization`, `host`, `cookie`, `x-sub`, `x-roles`, `x-request-id`, `x-forwarded-*`, `x-envoy-*`, tracing headers, `content-*`); claim names letters, digits, `_`, `.`, `-` |
-| `correlationId` | `on` or `off` | `off` | the header name is a platform value |
+| `claimHeaders` | `claim=header,…`, at most 5 | none | header names lowercase letters, digits and `-`, each once; not a name in the platform's `headers.refusedTargets` (default `authorization`, `host`, `cookie`, `x-request-id`, `x-forwarded-*`, `x-envoy-*`, tracing headers, `content-*` and more), not the caller and roles headers (`x-sub`, `x-roles`), not the correlation header; claim names letters, digits, `_`, `.`, `-` |
+| `correlationId` | `on` or `off` | `off` | the header name is a platform value; the gateway sets it from its request id when the caller sent none, and keeps the caller's value |
 | `accessLog` | a provider name, or `off` | `off` | the name is in the platform's list of access log providers |
 | `traceHeaders` | `header,…`, at most 5 | none | header names as above; only when the platform configures tracing |
 
@@ -97,7 +104,8 @@ Template Operator facts (T6, T8, T9):
   they wait for a second gateway per tenant (G.12) or keep their old gateway.
 - When a team removes a header mapping, the header filter stops removing that
   name. A backend that still trusts the old header must stop first; the
-  platform can keep the name in its reserved list.
+  platform can keep the name in `headers.removed`, so the filter goes on
+  removing it from every caller.
 
 ## Alternatives
 

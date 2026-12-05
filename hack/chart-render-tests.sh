@@ -1,0 +1,1773 @@
+#!/usr/bin/env bash
+# Render tests for the mto-extension-api-gateway charts.
+#
+# There is no controller in this repo to catch a mistake downstream: these
+# checks are the quality gate. Rules every check follows (as in
+# mto-extension-vault-enterprise):
+#   - A check that can pass on its own failure is worse than no check. Render on
+#     its own line, check the status, then assert on the output.
+#   - Every guard has a positive control, so a guard that rejects everything
+#     cannot pass; the key guards are also mutation-tested here, on a render
+#     broken on purpose.
+#
+# The chain is rendered as Template Operator renders it, from the real objects:
+# the bootstrap chart (values: hack/render-fixtures/values.yaml) renders the
+# parent Template and its TemplateInstance; hack/render (Template Operator's
+# engine and parameter merge) renders the parent with the objects of
+# parent-params.yaml; then each team request through the published api-gateway
+# Template, each API request through the published api Template, and each
+# tenant's child TemplateInstance (made by the parent) through the child
+# Template api-gateway-policy-v1-0-0.
+#
+#   1. structure   — the bootstrap renders the parent Template and instance, the
+#                    child Template and the two root policies; every gotemplate
+#                    the chain carries equals its files/, byte for byte.
+#   2. params      — every parameter a gotemplate reads is declared; a team sets
+#                    only version and the four team settings on api-gateway and
+#                    only the API's own settings on api; the child takes only
+#                    the tenant's data.
+#   3. sync        — the parent syncs revert or strict; the three team-facing or
+#                    tenant Templates sync strict.
+#   4. golden      — the bootstrap's own objects (but RBAC and gotemplates) and
+#                    the parent, team, api and child renders equal the golden.
+#   5. emission    — the parent publishes api-gateway and api, open only to
+#                    tenant namespaces, with the right maps; one owner request
+#                    per tenant (oldest valid, ties by name; a version not allowed
+#                    is refused); one child per tenant with a gateway; every
+#                    skip listed; list mode limits the maps.
+#   6. requests    — the owner request renders mto-api-gateway in its own
+#                    namespace; every other request renders only its status.
+#   7. trust       — a request can't change its tenant (forged labels, another
+#                    tenant's namespace), can't set a platform value, and must
+#                    give a version.
+#   8. listener    — AC-R-5: every listener takes routes only from its tenant's
+#                    namespaces, kind HTTPRoute only. Mutation-tested.
+#   9. extrahosts  — ADR-0009: granted host names get a listener; conflicts and
+#                    invalid ones are refused for both sides and listed.
+#  10. filters     — no WasmPlugin or TrafficExtension anywhere; the only
+#                    EnvoyFilters are the child's header strip (the caller,
+#                    roles and team claim headers and headers.removed, in both
+#                    spellings, never authorization, host, the request id or the
+#                    correlation header) and the correlation ID filter (adds
+#                    the header only when absent). Mutation-tested.
+#  11. namespace   — each render stays in its namespace: the parent in the
+#                    platform namespace, a request in its own, a child in its
+#                    tenant's gateway namespace.
+#  12. certs       — with a cert-manager issuer, one Certificate per listener.
+#  13. schema      — bad values fail the install, each with its own error.
+#  14. rbaccover   — every kind the chain renders is writable where it goes;
+#                    every source the parent lists is listable; tenant owners
+#                    and editors may create TemplateInstances (T11).
+#  15. crd         — every custom resource validates against the vendored CRDs
+#                    (hack/crds), with an exact object count.
+#  16. apis        — each API request renders its route or its refusal, as
+#                    listed; the routes and the child's rules name the same APIs.
+#  17. token       — ADR-0004: the child's RequestAuthentication reads the token
+#                    only from Authorization, trusts the tenant's issuers only,
+#                    and sets the caller and roles headers, then the team's
+#                    valid claim headers. Mutation-tested.
+#  18. rules       — ADR-0006: every API rule is a closed ALLOW: its host and
+#                    path, its issuers, the API's rule values, a caller claim.
+#                    Mutation-tested.
+#  19. root        — the token floor denies a call without a token of a
+#                    registered issuer, the default deny allows nothing, Helm
+#                    keeps both on uninstall, and every gateway carries the
+#                    label both select. Mutation-tested.
+#  20. routes      — with passthroughRoutes, one passthrough Route per API host;
+#                    without, none.
+#  21. admission   — the five admission policies render only where the API
+#                    server serves ValidatingAdmissionPolicy v1, pin the
+#                    versions, check requests only when their spec changes,
+#                    and name Template Operator's account as the chart binds it.
+#  22. settings    — ADR-0012: the team settings rules (settings-cases.yaml),
+#                    and the fixtures through the parent: the owner request's
+#                    valid settings reach the child, refused ones are listed,
+#                    values read with valueFrom are never used. Mutation-tested.
+#  23. external    — ADR-0014: an API's backend outside the cluster gets the
+#                    extension's ExternalName Service and a Host rewrite; the
+#                    ServiceEntry and DestinationRule only for the gateway's
+#                    namespace, TLS as asked, never unchecked. Mutation-tested.
+#  24. ratelimit   — story G.5: the rate limit service (only gateways may call
+#                    it, its gRPC port only, pinned, in the mesh, a new
+#                    ConfigMap per change of the limits), its tier
+#                    configuration, and the child's entries: one per API with a
+#                    limit, each with the API's own tier roles, highest first;
+#                    each API's status says why it has no limit.
+#                    Mutation-tested.
+#  25. tenantroutes — story G.3: each child reads its tenant's routes and
+#                    Services only; a route that no api instance made is
+#                    listed, and holds back an API on whose host and path it
+#                    is (by name, wildcard or no host names; prefix, exact or
+#                    regular expression); an ExternalName backend the
+#                    extension did not make holds its API back; a missing
+#                    Service or port, a route the gateway did not accept, and
+#                    a namespace outside the mesh are listed; the PodMonitor.
+#                    Mutation-tested.
+#  26. backendlock  — story G.4: a DENY on every backend Service of a request
+#                    with the lock on (also a refused one), for every caller
+#                    but the tenant gateway, on every path but the open ones;
+#                    a waypoint per backend namespace, kept while a label
+#                    names it; an API is held back when its namespace is not
+#                    ambient or does not name the waypoint (or its
+#                    existingWaypoints entry), or its Service has a waypoint
+#                    label of its own; STRICT mTLS; the team's "off" and the
+#                    platform's lockedTenants. Mutation-tested.
+#  27. reserved     — story G.29: in a tenant namespace, only Template Operator
+#                    makes an object with a name the extension renders
+#                    (mto-api-*, api.<api>, api.<api>.external).
+#                    Mutation-tested.
+#  28. alerts       — ADR-0007: the optional waypoint alert, only when it is on
+#                    and the cluster has the PrometheusRule API, on the
+#                    waypoints the extension makes; its unit test with promtool
+#                    when promtool is installed.
+#
+# Regenerate the golden after an INTENTIONAL change: make golden
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BOOTSTRAP="$REPO_ROOT/charts/mto-extension-api-gateway-bootstrap"
+FIXTURES="$REPO_ROOT/hack/render-fixtures"
+CRDS="$REPO_ROOT/hack/crds"
+HELM="${HELM:-helm}"
+YQ="${YQ:-yq}"
+GO="${GO:-go}"
+RELEASE=mto-extension-api-gateway
+NS=mto-api-gateways
+BASE=apis.example.com
+LABEL=stakater.com/tenant
+GWLABEL=api-gateway.stakater.com/gateway
+VAP=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
+PODMON=monitoring.coreos.com/v1/PodMonitor
+CHILD=api-gateway-policy-v1-0-0
+CHECK_TPL="$BOOTSTRAP/files/api-check.tpl"
+SETTINGS_TPL="$BOOTSTRAP/files/settings-check.tpl"
+PARENT_TPL="$BOOTSTRAP/files/parent-gotemplate.tpl"
+TEAM_TPL="$BOOTSTRAP/files/team-gotemplate.tpl"
+API_TPL="$BOOTSTRAP/files/api-gotemplate.tpl"
+POLICY_TPL="$BOOTSTRAP/files/policy-gotemplate.tpl"
+VALUES="$FIXTURES/values.yaml"
+PARAMS="$FIXTURES/parent-params.yaml"
+
+WORK="$(mktemp -d)"
+trap 'if [ -n "${KEEP_WORK:-}" ]; then echo "work kept: $WORK"; else rm -rf "$WORK"; fi' EXIT # KEEP_WORK=1 keeps the renders
+fails=0
+
+check() { # check <name> <status> [message]
+  if [ "$2" = 0 ]; then
+    printf 'ok   %s\n' "$1"
+  else
+    printf 'FAIL %s: %s\n' "$1" "${3:-}"
+    fails=$((fails + 1))
+  fi
+}
+first() { head -n 1 "$1" 2>/dev/null || true; }
+# per_doc <expr> <file...> — evaluate per document (yq e), one result per line,
+# sorted. Use it for any expression with "as $var": in eval-all mode a variable
+# binds across every document of the stream.
+per_doc() { local expr="$1"; shift; "$YQ" e "$expr" "$@" | { grep -v '^---$' || true; } | sed '/^$/d' | LC_ALL=C sort; }
+csv() { paste -sd, -; }
+count() { "$YQ" ea "[$1] | length" "${@:2}"; }
+sorted_docs() { # sorted_docs <file...> -> stable, key-sorted documents
+  "$YQ" ea -P '[.] | map(select(.kind != null)) | sort_by(.apiVersion + "|" + .kind + "|" + (.metadata.namespace // "") + "|" + .metadata.name) | .[] | sort_keys(..) | (... comments = "") | splitDoc' "$@"
+}
+trim() { sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$1"; }
+same() { diff -q <(trim "$1") <(trim "$2") > /dev/null; } # same <file> <file>, ignoring trailing blank lines
+
+for tool in "$HELM" "$YQ" "$GO"; do
+  command -v "$tool" > /dev/null || { echo "FAIL setup: $tool not found"; exit 1; }
+done
+for f in "$BOOTSTRAP/Chart.yaml" "$CHECK_TPL" "$SETTINGS_TPL" "$PARENT_TPL" "$TEAM_TPL" "$API_TPL" "$POLICY_TPL" "$VALUES" "$PARAMS" \
+    "$FIXTURES/team-instances.txt" "$FIXTURES/api-instances.txt"; do
+  [ -f "$f" ] || { echo "FAIL setup: missing $f"; exit 1; }
+done
+(cd "$REPO_ROOT" && "$GO" build -o "$WORK/render" ./hack/render) || { echo "FAIL setup: hack/render does not build"; exit 1; }
+(cd "$REPO_ROOT" && "$GO" build -o "$WORK/vap-eval" ./hack/vap-eval) || { echo "FAIL setup: hack/vap-eval does not build"; exit 1; }
+cat "$CHECK_TPL" "$SETTINGS_TPL" "$PARENT_TPL" > "$WORK/want-parent.tpl"
+cat "$CHECK_TPL" "$API_TPL" > "$WORK/want-api.tpl"
+
+# --- renders -----------------------------------------------------------------
+
+bootstrap() { # bootstrap <out> [helm args...]
+  local out="$1"; shift
+  if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" --api-versions "$PODMON" "$@" > "$out" 2> "$out.err"; then
+    echo "FAIL setup: the bootstrap chart does not render ($*): $(first "$out.err")"
+    exit 1
+  fi
+}
+bootstrap "$WORK/bootstrap.yaml" --api-versions "$VAP"
+bootstrap "$WORK/bootstrap-novap.yaml" --set admission.required=false
+bootstrap "$WORK/bootstrap-certs.yaml" --api-versions "$VAP" --set gateway.tls.certManager.issuerRef.name=platform-ca
+bootstrap "$WORK/bootstrap-list.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a}'
+bootstrap "$WORK/bootstrap-routes.yaml" --api-versions "$VAP" --set entryPoint.passthroughRoutes=true
+
+pick() { # pick <file> <kind> <name> -> the one object
+  K="$2" N="$3" "$YQ" e 'select(.kind == strenv(K) and .metadata.name == strenv(N))' "$1"
+}
+fixture_ti() { # fixture_ti <namespace> <name> <template> -> a TemplateInstance of parent-params.yaml
+  TNS="$1" TN="$2" TR="$3" "$YQ" e '.parameters.templateInstances[]
+    | select(.metadata.namespace == strenv(TNS) and .metadata.name == strenv(TN) and .spec.templateRef.name == strenv(TR))
+    | .apiVersion = "templates.v2.stakater.com/v2alpha1" | .kind = "TemplateInstance"' "$PARAMS"
+}
+"$YQ" e '.parameters.tenantNamespaces' "$PARAMS" > "$WORK/namespaces.yaml"
+render() { # render <Template file> <TemplateInstance file> <out> [-resolved file]
+  local t="$1" i="$2" out="$3"; shift 3
+  [ -s "$t" ] && [ -s "$i" ] || { echo "FAIL setup: nothing to render for $out (Template or instance missing)"; exit 1; }
+  local objects=()
+  [ -n "${OBJECTS:-}" ] && objects=(-objects "$OBJECTS")
+  if ! "$WORK/render" -template "$t" -instance "$i" -namespaces "$WORK/namespaces.yaml" ${objects[@]+"${objects[@]}"} "$@" > "$out" 2> "$out.err"; then
+    echo "FAIL setup: $(basename "$out") does not render: $(first "$out.err")"
+    exit 1
+  fi
+}
+refuses() { # refuses <Template> <instance> <text>: Template Operator refuses the instance, with this text
+  local rc=0
+  "$WORK/render" -template "$1" -instance "$2" -namespaces "$WORK/namespaces.yaml" > "$WORK/refuses.out" 2> "$WORK/refuses.err" || rc=$?
+  [ "$rc" = 1 ] && [ ! -s "$WORK/refuses.out" ] && grep -qF -- "$3" "$WORK/refuses.err"
+}
+render_or_deny() { # render_or_deny <want> <Template> <instance> <out> [-resolved file]
+  # want: ok or refused (it renders); notpermitted (it must not render at
+  # all); "torefuses: <text>" (Template Operator refuses it with this text).
+  case "$1" in
+    torefuses:*)
+      if ! refuses "$2" "$3" "${1#torefuses: }"; then
+        echo "FAIL setup: $(basename "$4") should be refused by Template Operator with [${1#torefuses: }]: $(first "$WORK/refuses.err")"
+        exit 1
+      fi
+      : > "$4"; return ;;
+    notpermitted) ;;
+    *) shift; render "$@"; return ;;
+  esac
+  local rc=0
+  "$WORK/render" -template "$2" -instance "$3" -namespaces "$WORK/namespaces.yaml" > "$4" 2> "$4.err" || rc=$?
+  if [ "$rc" != 3 ] || [ -s "$4" ]; then
+    echo "FAIL setup: $(basename "$4") should not be permitted (exit $rc, want 3): $(first "$4.err")"
+    exit 1
+  fi
+}
+render_parent() { # render_parent <bootstrap> <out>
+  pick "$1" Template "$RELEASE-parent" > "$2.tpl"
+  pick "$1" TemplateInstance "$RELEASE-parent" > "$2.ti"
+  render "$2.tpl" "$2.ti" "$2" -resolved "$PARAMS"
+}
+render_parent "$WORK/bootstrap.yaml" "$WORK/parent.yaml"
+render_parent "$WORK/bootstrap-certs.yaml" "$WORK/parent-certs.yaml"
+render_parent "$WORK/bootstrap-list.yaml" "$WORK/parent-list.yaml"
+pick "$WORK/parent.yaml" Template api-gateway > "$WORK/team.tpl"
+pick "$WORK/parent-certs.yaml" Template api-gateway > "$WORK/team-certs.tpl"
+pick "$WORK/parent.yaml" Template api > "$WORK/api.tpl"
+pick "$WORK/bootstrap.yaml" Template "$CHILD" > "$WORK/child.tpl"
+pick "$WORK/bootstrap-routes.yaml" Template "$CHILD" > "$WORK/child-routes.tpl"
+
+mkdir -p "$WORK/team" "$WORK/team-certs" "$WORK/api" "$WORK/child" "$WORK/child-routes"
+: > "$WORK/team.yaml"; : > "$WORK/team-certs.yaml"; : > "$WORK/api.yaml"; : > "$WORK/child.yaml"; : > "$WORK/child-routes.yaml"
+while read -r ns name want; do
+  case "$ns" in ''|'#'*) continue ;; esac
+  fixture_ti "$ns" "$name" api-gateway > "$WORK/team/$ns.$name.ti"
+  resolved=()
+  [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
+  render_or_deny "$want" "$WORK/team.tpl" "$WORK/team/$ns.$name.ti" "$WORK/team/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
+  render_or_deny "$want" "$WORK/team-certs.tpl" "$WORK/team/$ns.$name.ti" "$WORK/team-certs/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
+  cat "$WORK/team/$ns.$name.yaml" >> "$WORK/team.yaml"
+  cat "$WORK/team-certs/$ns.$name.yaml" >> "$WORK/team-certs.yaml"
+done < "$FIXTURES/team-instances.txt"
+while read -r ns name want; do
+  case "$ns" in ''|'#'*) continue ;; esac
+  fixture_ti "$ns" "$name" api > "$WORK/api/$ns.$name.ti"
+  resolved=()
+  [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
+  render_or_deny "$want" "$WORK/api.tpl" "$WORK/api/$ns.$name.ti" "$WORK/api/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
+  cat "$WORK/api/$ns.$name.yaml" >> "$WORK/api.yaml"
+done < "$FIXTURES/api-instances.txt"
+# The cluster's routes and Services, as each child's instance reads them by
+# the tenant label (story G.3): the api renders' own, and the fixture's.
+"$YQ" e 'select(.kind == "HTTPRoute" or .kind == "Service")' "$WORK/api.yaml" > "$WORK/objects.yaml"
+printf -- '---\n' >> "$WORK/objects.yaml"
+cat "$FIXTURES/cluster-objects.yaml" >> "$WORK/objects.yaml"
+OBJECTS="$WORK/objects.yaml"
+children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK/parent.yaml")
+for c in $children; do
+  pick "$WORK/parent.yaml" TemplateInstance "$c" > "$WORK/child/$c.ti"
+  render "$WORK/child.tpl" "$WORK/child/$c.ti" "$WORK/child/$c.yaml"
+  render "$WORK/child-routes.tpl" "$WORK/child/$c.ti" "$WORK/child-routes/$c.yaml"
+  cat "$WORK/child/$c.yaml" >> "$WORK/child.yaml"
+  cat "$WORK/child-routes/$c.yaml" >> "$WORK/child-routes.yaml"
+done
+
+# --- 1. structure -------------------------------------------------------------
+
+boot_kinds=$(per_doc 'select(.kind == "Template" or .kind == "TemplateInstance" or .kind == "AuthorizationPolicy") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
+want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
+"$YQ" e '.spec.gotemplate' "$WORK/parent.yaml.tpl" > "$WORK/embedded-parent.tpl"
+"$YQ" e '.spec.parameters[] | select(.name == "teamGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-team.tpl"
+"$YQ" e '.spec.parameters[] | select(.name == "apiGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-api.tpl"
+"$YQ" e '.spec.gotemplate' "$WORK/team.tpl" > "$WORK/published-team.tpl"
+"$YQ" e '.spec.gotemplate' "$WORK/api.tpl" > "$WORK/published-api.tpl"
+"$YQ" e '.spec.gotemplate' "$WORK/child.tpl" > "$WORK/embedded-child.tpl"
+differ=""
+for pair in embedded-parent:want-parent embedded-team:TEAM embedded-api:want-api published-team:TEAM published-api:want-api embedded-child:POLICY; do
+  got="$WORK/${pair%%:*}.tpl"
+  case "${pair#*:}" in TEAM) want="$TEAM_TPL" ;; POLICY) want="$POLICY_TPL" ;; *) want="$WORK/${pair#*:}.tpl" ;; esac
+  same "$got" "$want" || differ="$differ ${pair%%:*}"
+done
+# The parent and the child Templates take instances only from the platform
+# namespace: nothing else in targetNamespaces.
+own_ns=$(for f in parent.yaml.tpl child.tpl; do "$YQ" e -o=json -I=0 '.spec.targetNamespaces' "$WORK/$f"; done | csv)
+want_own="{\"explicit\":{\"allow\":{\"literal\":[\"$NS\"]}}},{\"explicit\":{\"allow\":{\"literal\":[\"$NS\"]}}}"
+if [ "$boot_kinds" = "$want_kinds" ] && [ -z "$differ" ] && [ "$own_ns" = "$want_own" ]; then
+  check structure 0
+else
+  check structure 1 "bootstrap objects [$boot_kinds] want [$want_kinds]; gotemplates that differ from files/:[$differ]; parent, child targetNamespaces [$own_ns]"
+fi
+
+# --- 2. params ----------------------------------------------------------------
+
+declared() { "$YQ" e '.spec.parameters[].name' "$1" | LC_ALL=C sort -u; }
+open_params() { "$YQ" e '.spec.parameters[] | select(.disableOverride != true) | .name' "$1" | LC_ALL=C sort | csv; }
+reads() { # reads <gotemplate file> -> the parameters it reads ($p. counts where $p is .parameters)
+  { grep -o '\.parameters\.[A-Za-z0-9]*' "$1" | sed 's/.*\.parameters\.//' || true
+    if grep -q '\$p := \.parameters *}}' "$1"; then grep -o '\$p\.[A-Za-z0-9]*' "$1" | sed 's/^\$p\.//' || true; fi
+  } | LC_ALL=C sort -u
+}
+params_msg=""
+for pair in "$PARENT_TPL:$WORK/parent.yaml.tpl" "$TEAM_TPL:$WORK/team.tpl" "$API_TPL:$WORK/api.tpl" "$POLICY_TPL:$WORK/child.tpl"; do
+  reads "${pair%%:*}" > "$WORK/used"
+  declared "${pair#*:}" > "$WORK/decl"
+  [ -s "$WORK/used" ] || params_msg="$params_msg $(basename "${pair%%:*}") reads nothing (the grep is broken);"
+  u=$(comm -23 "$WORK/used" "$WORK/decl" | csv)
+  [ -z "$u" ] || params_msg="$params_msg $(basename "${pair%%:*}") reads undeclared [$u];"
+done
+o_parent=$(open_params "$WORK/parent.yaml.tpl")
+o_team=$(open_params "$WORK/team.tpl")
+o_api=$(open_params "$WORK/api.tpl")
+o_child=$(open_params "$WORK/child.tpl")
+[ "$o_parent" = "templateInstances,tenantNamespaces,tenants" ] || params_msg="$params_msg parent open [$o_parent];"
+[ "$o_team" = "accessLog,claimHeaders,correlationId,traceHeaders,version" ] \
+  || params_msg="$params_msg api-gateway open [$o_team] (want version and the four team settings);"
+[ "$o_api" = "backendLock,externalHost,host,internalHost,issuers,operations,path,port,rateLimit,rewrite,service,tls,tlsSecret,tlsSni" ] \
+  || params_msg="$params_msg api open [$o_api];"
+[ "$o_child" = "apis,gatewayNamespace,issuerNames,issuers,lockOnly,meshLabels,namespaces,outsideMesh,refused,refusedSettings,routes,services,settings,tenant" ] || params_msg="$params_msg child open [$o_child];"
+# The requests policy lists the parameters a team may set: the same lists.
+adm_params() { # adm_params <template name> -> the names in the policy's "p.name in [...]" for it
+  T="$1" "$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression | select(test("templateRef.name != ." + strenv(T) + ". "))' "$WORK/bootstrap.yaml" \
+    | grep -o "p.name in \[[^]]*\]" | grep -o "'[A-Za-z]*'" | tr -d "'" | LC_ALL=C sort | csv
+}
+[ "$(adm_params api-gateway)" = "$o_team" ] || params_msg="$params_msg the requests policy lets a gateway request set [$(adm_params api-gateway)], the Template opens [$o_team];"
+[ "$(adm_params api)" = "$o_api" ] || params_msg="$params_msg the requests policy lets an api request set [$(adm_params api)], the Template opens [$o_api];"
+check params "$([ -z "$params_msg" ] && echo 0 || echo 1)" "$params_msg"
+
+# --- 3. sync ------------------------------------------------------------------
+
+modes=$(for f in parent.yaml.tpl team.tpl api.tpl child.tpl; do "$YQ" e '.spec.sync.mode' "$WORK/$f"; done | csv)
+case "$modes" in
+  revert,strict,strict,strict|strict,strict,strict,strict) check sync 0 ;;
+  *) check sync 1 "parent, api-gateway, api, child: [$modes] (want revert or strict, then strict)" ;;
+esac
+
+# --- 4. golden ----------------------------------------------------------------
+
+# The bootstrap's own objects too, except RBAC (check 14) and the gotemplates
+# (check 1 compares them with files/): the root policies, the admission
+# policies, the parent instance, the Templates' targetNamespaces and
+# platform values, and the rate limit service.
+"$YQ" e 'select(.kind == "AuthorizationPolicy" or .kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding"
+    or .kind == "Template" or .kind == "TemplateInstance" or .metadata.labels["app.kubernetes.io/name"] == "ratelimit")
+  | del(.spec.gotemplate)
+  | (select(.kind == "Template") | .spec.parameters[] | select(.name == "teamGotemplate" or .name == "apiGotemplate") | .value) |= "(the file in files/)"' \
+  "$WORK/bootstrap.yaml" > "$WORK/bootstrap-golden.yaml"
+sorted_docs "$WORK/bootstrap-golden.yaml" "$WORK/parent.yaml" "$WORK/team.yaml" "$WORK/api.yaml" "$WORK/child.yaml" > "$WORK/all.sorted.yaml"
+if [ "${UPDATE_GOLDEN:-}" = 1 ]; then
+  cp "$WORK/all.sorted.yaml" "$FIXTURES/golden.yaml"
+  echo "note golden regenerated: $FIXTURES/golden.yaml"
+fi
+if [ ! -f "$FIXTURES/golden.yaml" ]; then
+  check golden 1 "no committed golden; run make golden after checking the render"
+elif diff -u "$FIXTURES/golden.yaml" "$WORK/all.sorted.yaml" > "$WORK/golden.diff"; then
+  check golden 0
+else
+  check golden 1 "the render differs from the golden: $(sed -n 3,6p "$WORK/golden.diff" | tr '\n' ' ')"
+fi
+
+# --- 5. emission --------------------------------------------------------------
+
+tparam() { # tparam <Template file> <name> <yq expr on the value>
+  "$YQ" e ".spec.parameters[] | select(.name == \"$2\") | .value | $3" "$1"
+}
+n_tpl=$(count "select(.kind == \"Template\" and .metadata.namespace == \"$NS\")" "$WORK/parent.yaml")
+selectors=$(for f in team.tpl api.tpl; do "$YQ" e '.spec.targetNamespaces.selector.matchExpressions[] | .key + " " + .operator' "$WORK/$f"; done | csv)
+tenant_of=$(tparam "$WORK/team.tpl" tenantOf 'to_entries | .[] | .key + "=" + .value' | LC_ALL=C sort | csv)
+owners=$(tparam "$WORK/team.tpl" owner 'to_entries | .[] | .key + "=" + .value' | LC_ALL=C sort | csv)
+granted=$(tparam "$WORK/team.tpl" extraHostnames 'to_entries | .[] | .key + "=" + (.value | join(";"))' | csv)
+gateway_of=$(tparam "$WORK/api.tpl" gatewayOf 'to_entries | .[] | .key + "=" + .value' | LC_ALL=C sort | csv)
+refused_apis=$(tparam "$WORK/api.tpl" refusedApis 'keys | .[]' | LC_ALL=C sort | csv)
+skipped=$("$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data | keys | .[]" "$WORK/parent.yaml" | LC_ALL=C sort | csv)
+child_refs=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + .spec.templateRef.name' "$WORK/parent.yaml" | csv)
+child_text=$(count 'select(.kind == "TemplateInstance") | .spec.parameters[] | select(.name != "routes" and .name != "services") | select((.value | type) != "!!str")' "$WORK/parent.yaml")
+# Each child reads only its own tenant's routes and Services (story G.3): a
+# LIST with a namespaceSelector on exactly its tenant label, the JSONPath
+# .items, never a name or a namespace; nothing else is read with valueFrom.
+child_reads=$(LABEL="$LABEL" per_doc 'select(.kind == "TemplateInstance") | . as $ti | .spec.parameters[] | select(has("valueFrom"))
+  | $ti.metadata.labels[strenv(LABEL)] + ":" + .name + "=" + .valueFrom.objectFieldRef.apiVersion + "/" + .valueFrom.objectFieldRef.kind
+    + " " + (.valueFrom.objectFieldRef.namespaceSelector.matchLabels | to_entries | map(.key + "=" + .value) | join(";"))
+    + " " + .valueFrom.objectFieldRef.jsonPath + " " + ((.valueFrom.objectFieldRef.name // "") + (.valueFrom.objectFieldRef.namespace // "") + ((.valueFrom.objectFieldRef.namespaceSelector.matchExpressions // []) | length | tostring))
+    + " " + ((.valueFrom | keys) | join(";"))' "$WORK/parent.yaml" | LC_ALL=C sort | csv)
+want_reads=""
+for t in 1234 team team-a team-b; do
+  want_reads="$want_reads,$t:routes=gateway.networking.k8s.io/v1/HTTPRoute $LABEL=$t .items 0 objectFieldRef,$t:services=v1/Service $LABEL=$t .items 0 objectFieldRef"
+done
+want_reads=$(printf '%s\n' "${want_reads#,}" | tr ',' '\n' | LC_ALL=C sort | csv)
+[ "$child_reads" = "$want_reads" ] || emi_msg_reads="child reads [$child_reads] want [$want_reads];"
+list_owner=$(tparam "$(pick "$WORK/parent-list.yaml" Template api-gateway > "$WORK/team-list.tpl"; echo "$WORK/team-list.tpl")" owner 'keys | .[]' | csv)
+list_tenant_of=$(tparam "$WORK/team-list.tpl" tenantOf 'keys | .[]' | LC_ALL=C sort | csv)
+list_children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK/parent-list.yaml" | csv)
+want_tenant_of="idle-dev=idle,n1234=1234,team-a-dev=team-a,team-a-test=team-a,team-b-dev=team-b,team-core=team"
+want_owners="1234=n1234/a,team-a=team-a-test/edge,team-b=team-b-dev/api-gateway,team=team-core/gw"
+want_gateway_of="1234=n1234,team-a=team-a-test,team-b=team-b-dev,team=team-core"
+want_children="api-gateway-policy-1234=$CHILD,api-gateway-policy-team-a=$CHILD,api-gateway-policy-team-b=$CHILD,api-gateway-policy-team=$CHILD"
+want_skipped=$(printf '%s\n' Upper has.dot request.has-dot-ns.api-gateway request.n1234.b request.n1234.c request.team-a-dev.api-gateway \
+  request.team-b-dev.bad.name request.team-core.extraparam request.unlabelled.api-gateway request.1b6deea695c7 team-a.hostnames team-b.hostnames team.hostnames \
+  tenant-name-of-sixty-four-characters-which-is-one-over-the-cap-x | LC_ALL=C sort | csv)
+# Why: a gateway request with a parameter the Template does not offer is
+# refused only as a second request; a key over 253 characters is
+# hashed and its line names the request; an api instance that Template
+# Operator refuses (an unknown parameter, an empty value) gets no rule.
+skip_why() { K="$1" "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)]" "$WORK/parent.yaml"; }
+child_refused() { "$YQ" e '.spec.parameters[] | select(.name == "refused") | .value' "$WORK/child/api-gateway-policy-team-b.ti" | "$YQ" -p=json e ".[\"$1\"]" -; }
+why_extra=$(skip_why request.team-core.extraparam)
+why_long=$(skip_why request.1b6deea695c7)
+why_unknown=$(child_refused team-b-dev/unknownparam)
+why_empty=$(child_refused team-b-dev/emptyvalue)
+why_valuefrom=$(child_refused team-b-dev/readsvalue)
+api_valuefrom=$("$YQ" e 'select(.kind == "ConfigMap") | .data.reason' "$WORK/api/team-b-dev.readsvalue.yaml")
+emi_msg="${emi_msg_reads:-}"
+[ "$why_extra" = 'tenant team already has its API gateway, from TemplateInstance team-core/gw; a tenant has one' ] || emi_msg="$emi_msg extraparam [$why_extra];"
+case "$why_long" in "team-core/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.y: the TemplateInstance name must be a DNS label"*) ;; *) emi_msg="$emi_msg long key [$why_long];" ;; esac
+case "$why_unknown" in 'parameter "tenantOf" is not one an api request sets ('*) ;; *) emi_msg="$emi_msg unknownparam [$why_unknown];" ;; esac
+[ "$why_empty" = "parameter rewrite has no value: leave it out instead of setting it empty" ] || emi_msg="$emi_msg emptyvalue [$why_empty];"
+want_vf='parameter "host" is read with valueFrom: a request sets every parameter with value'
+[ "$why_valuefrom" = "$want_vf" ] && [ "$api_valuefrom" = "$want_vf" ] || emi_msg="$emi_msg readsvalue child [$why_valuefrom] api [$api_valuefrom];"
+! grep -rqi "secret-text-from-another-namespace" "$WORK/api" "$WORK/child" "$WORK/parent.yaml" || emi_msg="$emi_msg a value read with valueFrom shows in a render;"
+long_keys=$("$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data | keys | .[] | select(length > 253)" "$WORK/parent.yaml" | csv)
+[ -z "$long_keys" ] || emi_msg="$emi_msg keys over 253 characters [$long_keys];"
+if [ "$n_tpl" = 2 ] && [ "$selectors" = "$LABEL Exists,$LABEL Exists" ] && [ "$tenant_of" = "$want_tenant_of" ] \
+    && [ "$owners" = "$want_owners" ] && [ "$granted" = "team-a=;api.team-a.example.org" ] \
+    && [ "$gateway_of" = "$want_gateway_of" ] && [ "$refused_apis" = "team-a-dev/clash1,team-a-dev/clash2,team-a-dev/extclash1,team-a-dev/extclash2,team-a-test/orders,team-b-dev/readsvalue" ] \
+    && [ "$skipped" = "$want_skipped" ] && [ "$child_refs" = "$want_children" ] && [ "$child_text" = 0 ] \
+    && [ "$list_owner" = "team-a" ] && [ "$list_tenant_of" = "team-a-dev,team-a-test" ] && [ "$list_children" = "api-gateway-policy-team-a" ] \
+    && [ -z "$emi_msg" ]; then
+  check emission 0
+else
+  check emission 1 "$emi_msg templates=$n_tpl selectors=[$selectors]; tenantOf=[$tenant_of]; owner=[$owners]; granted=[$granted]; gatewayOf=[$gateway_of]; refusedApis=[$refused_apis]; skipped=[$skipped] want [$want_skipped]; children=[$child_refs]; child values not text=$child_text; list owner=[$list_owner] tenantOf=[$list_tenant_of] children=[$list_children]"
+fi
+
+# --- 6. requests --------------------------------------------------------------
+
+req_ok=0; req_msg=""; n_ok=0
+while read -r ns name want; do
+  case "$ns" in ''|'#'*) continue ;; esac
+  f="$WORK/team/$ns.$name.yaml"
+  cm="mto-api-gateway-status.$name"
+  status=$("$YQ" e "select(.kind == \"ConfigMap\" and .metadata.name == \"$cm\") | .data.status" "$f")
+  gws=$(per_doc 'select(.kind == "Gateway") | .metadata.namespace + "/" + .metadata.name' "$f" | csv)
+  others=$(per_doc "select(.kind != null and .metadata.name != \"$cm\") | .kind" "$f" | csv)
+  if [ "$want" = notpermitted ] || [ "${want%%:*}" = torefuses ]; then
+    continue # render_or_deny checked that it renders nothing
+  elif [ "$want" = ok ]; then
+    n_ok=$((n_ok + 1))
+    [ "$status" = ok ] && [ "$gws" = "$ns/mto-api-gateway" ] || { req_ok=1; req_msg="$req_msg $ns/$name: status=$status gateways=[$gws];"; }
+  else
+    reason=$("$YQ" e "select(.metadata.name == \"$cm\") | .data.reason" "$f")
+    [ "$status" = refused ] && [ -z "$others" ] && [ -n "$reason" ] || { req_ok=1; req_msg="$req_msg $ns/$name: status=$status others=[$others] reason=[$reason];"; }
+  fi
+done < "$FIXTURES/team-instances.txt"
+total_gw=$(count 'select(.kind == "Gateway")' "$WORK/team.yaml")
+[ "$total_gw" = "$n_ok" ] && [ "$n_ok" -gt 0 ] || { req_ok=1; req_msg="$req_msg gateways=$total_gw want $n_ok;"; }
+grep -q 'the version is not one the platform allows (1.0.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
+# No tenant gets a load balancer (M13): the annotation is on the Gateway itself.
+not_cip=$(per_doc 'select(.kind == "Gateway" and .metadata.annotations["networking.istio.io/service-type"] != "ClusterIP") | .metadata.namespace' "$WORK/team.yaml" "$WORK/team-certs.yaml" | csv)
+[ -z "$not_cip" ] || { req_ok=1; req_msg="$req_msg gateways without service-type ClusterIP: [$not_cip];"; }
+check requests "$req_ok" "$req_msg"
+
+# --- 7. trust -----------------------------------------------------------------
+
+"$YQ" e '.metadata.labels["stakater.com/tenant"] = "team-b"' "$WORK/team/team-a-test.edge.ti" > "$WORK/forged-labels.ti"
+render "$WORK/team.tpl" "$WORK/forged-labels.ti" "$WORK/forged-labels.yaml"
+"$YQ" e '.metadata.namespace = "team-b-dev"' "$WORK/team/team-a-test.edge.ti" > "$WORK/forged-ns.ti"
+render "$WORK/team.tpl" "$WORK/forged-ns.ti" "$WORK/forged-ns.yaml"
+forged_sel=$(per_doc "select(.kind == \"Gateway\") | .spec.listeners[] | .allowedRoutes.namespaces.selector.matchLabels[\"$LABEL\"] + \" \" + .hostname" "$WORK/forged-labels.yaml" | csv)
+forged_ns=$("$YQ" e 'select(.metadata.name == "mto-api-gateway-status.edge") | .data.status' "$WORK/forged-ns.yaml")
+forged_gw=$(count 'select(.kind == "Gateway")' "$WORK/forged-ns.yaml")
+"$YQ" e '.spec.parameters += [{"name": "baseDomain", "value": "evil.example.com"}]' "$WORK/team/team-a-test.edge.ti" > "$WORK/override.ti"
+"$YQ" e '.spec.parameters = []' "$WORK/team/team-a-test.edge.ti" > "$WORK/noversion.ti"
+"$YQ" e '.spec.parameters += [{"name": "refusedApis", "value": "{}"}]' "$WORK/api/team-a-test.orders.ti" > "$WORK/api-override.ti"
+trust_msg=""
+refuses "$WORK/team.tpl" "$WORK/override.ti" "parameter baseDomain: disableOverride" || trust_msg="$trust_msg a request set baseDomain [$(first "$WORK/refuses.err")];"
+refuses "$WORK/team.tpl" "$WORK/noversion.ti" "parameter version: required" || trust_msg="$trust_msg a request without version [$(first "$WORK/refuses.err")];"
+refuses "$WORK/api.tpl" "$WORK/api-override.ti" "parameter refusedApis: disableOverride" || trust_msg="$trust_msg an api request set refusedApis [$(first "$WORK/refuses.err")];"
+[ "$forged_sel" = "team-a *.team-a.$BASE,team-a api.team-a.example.org" ] || trust_msg="$trust_msg forged labels gave listeners [$forged_sel];"
+[ "$forged_ns" = refused ] && [ "$forged_gw" = 0 ] || trust_msg="$trust_msg team-b-dev/edge status=$forged_ns gateways=$forged_gw;"
+check trust "$([ -z "$trust_msg" ] && echo 0 || echo 1)" "$trust_msg"
+
+# --- 8. listener (mutation-tested) --------------------------------------------
+
+listener_violations() { # listener_violations <render> -> one line per bad listener
+  per_doc "select(.kind == \"Gateway\") | .metadata.labels[\"$LABEL\"] as \$t | .metadata.namespace as \$g | .spec.listeners[]
+    | select((\$t // \"\") == \"\"
+        or .allowedRoutes.namespaces.from != \"Selector\"
+        or .allowedRoutes.namespaces.selector.matchLabels[\"$LABEL\"] != \$t
+        or (.allowedRoutes.namespaces.selector.matchExpressions // [] | length) != 0
+        or (.allowedRoutes.kinds | length) != 1
+        or .allowedRoutes.kinds[0].kind != \"HTTPRoute\"
+        or (.hostname // \"\") == \"\"
+        or (.name == \"tenant\" and .hostname != \"*.\" + \$t + \".$BASE\"))
+    | \$g + \"/\" + .name" "$1"
+}
+bad=$(listener_violations "$WORK/team.yaml" | csv)
+n_listeners=$(count 'select(.kind == "Gateway") | .spec.listeners[]' "$WORK/team.yaml")
+n_tenant=$(count 'select(.kind == "Gateway") | .spec.listeners[] | select(.name == "tenant")' "$WORK/team.yaml")
+sed 's/from: Selector/from: All/' "$WORK/team.yaml" > "$WORK/mut-listener.yaml"
+mut=$(listener_violations "$WORK/mut-listener.yaml")
+if [ -z "$bad" ] && [ "$n_tenant" = "$n_ok" ] && [ "$n_listeners" -gt "$n_tenant" ] && [ -n "$mut" ]; then
+  check listener 0
+else
+  check listener 1 "violations=[$bad]; tenant listeners=$n_tenant (want $n_ok); listeners=$n_listeners; mutation caught=[${mut:+yes}]"
+fi
+
+# --- 9. extrahosts ------------------------------------------------------------
+
+extras=$(per_doc 'select(.kind == "Gateway") | .metadata.namespace as $g | .spec.listeners[] | select(.name != "tenant") | $g + "/" + .name + "=" + .hostname' "$WORK/team.yaml" | csv)
+reasons=$("$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data" "$WORK/parent.yaml")
+ok=0
+[ "$extras" = "team-a-test/extra-2=api.team-a.example.org" ] || ok=1
+for want in "Bad_Host.example.org" "shared.example.org" '\*.wild.example.org' "x.wild.example.org" "orders.apis.example.com"; do
+  echo "$reasons" | grep "$want" > /dev/null || { ok=1; extras="$extras; '$want' not listed"; }
+done
+for t in team-b team; do
+  line=$("$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[\"$t.hostnames\"]" "$WORK/parent.yaml")
+  echo "$line" | grep "shared.example.org" > /dev/null || { ok=1; extras="$extras; shared.example.org not refused for $t"; }
+done
+check extrahosts "$ok" "extra listeners=[$extras]"
+
+# --- 10. filters (mutation-tested) --------------------------------------------
+
+# filter_violations <file...> -> every Envoy extension that is not the child's
+# header strip, and every strip that touches more than the two headers.
+# The only EnvoyFilters: the header strip filter (base headers, the team's
+# claim headers and headers.removed, each with its underscore variant; never
+# authorization, host, the request id or the correlation header) and the
+# correlation ID filter (one header added from the request id, when absent),
+# and the rate limit filter (story G.5).
+CORR=$("$YQ" ea '. as $v ireduce ({}; . * $v) | .correlationId.header' "$BOOTSTRAP/values.yaml" "$VALUES")
+RLCLUSTER="outbound|8081||ratelimit.$NS.svc.$("$YQ" ea '. as $v ireduce ({}; . * $v) | .api.clusterDomain' "$BOOTSTRAP/values.yaml" "$VALUES")"
+export CORR RLCLUSTER LABEL
+filter_violations() {
+  per_doc 'select(.kind == "WasmPlugin" or .kind == "TrafficExtension") | .kind + "/" + .metadata.name' "$@"
+  per_doc 'select(.kind == "EnvoyFilter" and .metadata.name != "mto-api-gateway-strip-headers" and .metadata.name != "mto-api-gateway-correlation-id" and .metadata.name != "mto-api-gateway-ratelimit") | .kind + "/" + .metadata.name' "$@"
+  per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-strip-headers")
+    | [.spec.configPatches[0].patch.value.typed_config.mutations.request_mutations[].remove] as $r
+    | select((.spec.configPatches | length) != 1
+        or (.spec.workloadSelector.labels | to_entries | map(.key + "=" + .value) | join(",")) != "gateway.networking.k8s.io/gateway-name=mto-api-gateway"
+        or .spec.configPatches[0].applyTo != "HTTP_FILTER"
+        or .spec.configPatches[0].match.context != "GATEWAY"
+        or .spec.configPatches[0].patch.operation != "INSERT_BEFORE"
+        or .spec.configPatches[0].match.listener.filterChain.filter.name != "envoy.filters.network.http_connection_manager"
+        or .spec.configPatches[0].match.listener.filterChain.filter.subFilter.name != "envoy.filters.http.jwt_authn"
+        or .spec.configPatches[0].patch.value.typed_config["@type"] != "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation"
+        or ([.spec.configPatches[0].patch.value.typed_config.mutations.request_mutations[] | keys | join(",")] | unique | join(";")) != "remove"
+        or ($r | map(select(. == "x-roles" or . == "x-sub" or . == "x_roles" or . == "x_sub")) | length) != 4
+        or ($r | map(select(. == "authorization" or . == "host" or . == "x-request-id" or . == strenv(CORR) or . == (strenv(CORR) | sub("-"; "_")) or (test("^[a-z0-9_-]+$") | not))) | length) > 0
+        or ($r | unique | length) != ($r | length)
+        or ([$r[] | select(test("-")) | sub("-"; "_") | . as $u | select(($r | map(select(. == $u)) | length) == 0)] | length) > 0)
+    | .metadata.namespace + "/strip"' "$@"
+  per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-correlation-id")
+    | .spec.configPatches[0] as $c
+    | select((.spec.configPatches | length) != 1
+        or (.spec.workloadSelector.labels | to_entries | map(.key + "=" + .value) | join(",")) != "gateway.networking.k8s.io/gateway-name=mto-api-gateway"
+        or $c.applyTo != "ROUTE_CONFIGURATION"
+        or ($c.match | keys | join(",")) != "context"
+        or $c.match.context != "GATEWAY"
+        or $c.patch.operation != "MERGE"
+        or ($c.patch.value | keys | join(",")) != "request_headers_to_add"
+        or ($c.patch.value.request_headers_to_add | length) != 1
+        or $c.patch.value.request_headers_to_add[0].header.key != strenv(CORR)
+        or $c.patch.value.request_headers_to_add[0].header.value != "%REQ(X-REQUEST-ID)%"
+        or $c.patch.value.request_headers_to_add[0].append_action != "ADD_IF_ABSENT")
+    | .metadata.namespace + "/correlation"' "$@"
+  # The rate limit filter (story G.5): Envoy's rate limit filter before the
+  # router, the platform's service; then, when the tenant has an API with a
+  # limit, virtual-host entries with exactly the four descriptors, in order:
+  # the tenant (its own), the API (host in any case and path, both anchored),
+  # the tier, the caller claim.
+  per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit")
+    | .spec.configPatches[0] as $f
+    | select((.spec.configPatches | length) > 2
+        or (.spec.workloadSelector.labels | to_entries | map(.key + "=" + .value) | join(",")) != "gateway.networking.k8s.io/gateway-name=mto-api-gateway"
+        or $f.applyTo != "HTTP_FILTER"
+        or $f.match.context != "GATEWAY"
+        or $f.patch.operation != "INSERT_BEFORE"
+        or $f.match.listener.filterChain.filter.name != "envoy.filters.network.http_connection_manager"
+        or $f.match.listener.filterChain.filter.subFilter.name != "envoy.filters.http.router"
+        or $f.patch.value.name != "envoy.filters.http.ratelimit"
+        or $f.patch.value.typed_config["@type"] != "type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit"
+        or $f.patch.value.typed_config.domain != "mto-api-gateway"
+        or $f.patch.value.typed_config.rate_limit_service.grpc_service.envoy_grpc.cluster_name != strenv(RLCLUSTER))
+    | .metadata.namespace + "/ratelimit"' "$@"
+  per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit" and (.spec.configPatches | length) == 2)
+    | .spec.configPatches[1] as $v | .metadata.labels[strenv(LABEL)] as $t
+    | select($v.applyTo != "VIRTUAL_HOST"
+        or $v.match.context != "GATEWAY"
+        or $v.match.routeConfiguration.vhost.name != ""
+        or $v.patch.operation != "MERGE"
+        or ($v.patch.value | keys | join(",")) != "rate_limits"
+        or ($v.patch.value.rate_limits | length) == 0
+        or ([$v.patch.value.rate_limits[] | [.actions[] | keys | .[0]] | join(",")] | unique | join(";")) != "generic_key,header_value_match,extension,metadata"
+        or ([$v.patch.value.rate_limits[] | select(.actions[0].generic_key.descriptor_key != "tenant" or .actions[0].generic_key.descriptor_value != $t)] | length) > 0
+        or ([$v.patch.value.rate_limits[] | .actions[1].header_value_match | select(.descriptor_key != "api" or (.headers | length) != 2
+        or .headers[0].name != ":authority" or (.headers[0].string_match.safe_regex.regex | test("^\\^[(][?]i:[-a-z0-9.\\\\]+[)]\\\\[.][?][(]:\\[0-9\\][+][)][?][$]$") | not)
+        or .headers[1].name != ":path" or (.headers[1].string_match.safe_regex.regex | test("^\\^/.*[$]$") | not))] | length) > 0
+        or ([$v.patch.value.rate_limits[] | .actions[2].extension | select(.name != "envoy.rate_limit_descriptors.expr" or .typed_config.descriptor_key != "tier")] | length) > 0
+        or ([$v.patch.value.rate_limits[] | .actions[3].metadata | select(.descriptor_key != "azp" or .metadata_key.key != "envoy.filters.http.jwt_authn" or (.metadata_key.path | map(.key) | join(".")) != "payload.azp")] | length) > 0
+        or ([$v.patch.value.rate_limits[] | .actions[1].header_value_match.descriptor_value] | unique | length) != ($v.patch.value.rate_limits | length))
+    | .metadata.namespace + "/ratelimit"' "$@"
+}
+bad=$(filter_violations "$WORK/bootstrap.yaml" "$WORK/parent.yaml" "$WORK/parent-certs.yaml" "$WORK/team-certs.yaml" "$WORK/api.yaml" "$WORK/child-routes.yaml" | csv)
+n_strip=$(count 'select(.kind == "EnvoyFilter")' "$WORK/child.yaml")
+n_children=$(echo "$children" | wc -w | tr -d ' ')
+cp "$WORK/team.yaml" "$WORK/mut-filter.yaml"
+printf -- '---\napiVersion: networking.istio.io/v1alpha3\nkind: EnvoyFilter\nmetadata: { name: patch, namespace: team-a-test }\n' >> "$WORK/mut-filter.yaml"
+mut1=$(filter_violations "$WORK/mut-filter.yaml")
+sed 's/- remove: "x-roles"/- remove: "authorization"/' "$WORK/child.yaml" > "$WORK/mut-strip.yaml"
+mut2=$(filter_violations "$WORK/mut-strip.yaml")
+sed 's/context: GATEWAY/context: SIDECAR_INBOUND/' "$WORK/child.yaml" > "$WORK/mut-context.yaml"
+mut3=$(filter_violations "$WORK/mut-context.yaml")
+sed 's/ADD_IF_ABSENT/OVERWRITE_IF_EXISTS_OR_ADD/' "$WORK/child.yaml" > "$WORK/mut-corr.yaml"
+mut4=$(filter_violations "$WORK/mut-corr.yaml" | grep '/correlation$' || true)
+sed 's/- remove: "x_roles"/- remove: "x_roles"\n                - remove: "'"$CORR"'"/' "$WORK/child.yaml" > "$WORK/mut-strip-corr.yaml"
+mut5=$(filter_violations "$WORK/mut-strip-corr.yaml" | grep '/strip$' || true)
+n_corr=$(count 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-correlation-id")' "$WORK/child.yaml")
+n_rl=$(count 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit")' "$WORK/child.yaml")
+sed 's/regex: "^(?i:/regex: "(?i:/' "$WORK/child.yaml" > "$WORK/mut-rl-anchor.yaml"
+mut6=$(filter_violations "$WORK/mut-rl-anchor.yaml" | grep '/ratelimit$' || true)
+sed 's/- key: "azp"/- key: "sub"/' "$WORK/child.yaml" > "$WORK/mut-rl-caller.yaml"
+mut7=$(filter_violations "$WORK/mut-rl-caller.yaml" | grep '/ratelimit$' || true)
+if [ -z "$bad" ] && [ "$n_strip" = "$((n_children + n_corr + n_rl))" ] && [ "$n_corr" -gt 0 ] && [ "$n_rl" = "$n_children" ] \
+    && [ -n "$mut1" ] && [ -n "$mut2" ] && [ -n "$mut3" ] && [ -n "$mut4" ] && [ -n "$mut5" ] && [ -n "$mut6" ] && [ -n "$mut7" ]; then
+  check filters 0
+else
+  check filters 1 "violations=[$bad]; filters=$n_strip (want $n_children strip + $n_corr correlation + $n_children rate limit, at least one correlation; rate limit $n_rl); mutations caught=[${mut1:+extra filter}][${mut2:+strip authorization}][${mut3:+sidecar context}][${mut4:+overwrite the correlation id}][${mut5:+strip the correlation header}][${mut6:+unanchored host}][${mut7:+caller from sub}]"
+fi
+
+# --- 11. namespace ------------------------------------------------------------
+
+stray=$(per_doc "select(.kind != null and .metadata.namespace != \"$NS\") | .kind + \"/\" + .metadata.name" "$WORK/parent.yaml" "$WORK/parent-certs.yaml" | csv)
+for kind_dir in team team-certs api; do
+  for f in "$WORK/$kind_dir"/*.yaml; do
+    want_ns=$(basename "$f"); want_ns="${want_ns%%.*}" # <namespace>.<name>.yaml; a namespace has no dot
+    s=$(per_doc "select(.kind != null and .metadata.namespace != \"$want_ns\") | .kind + \"/\" + .metadata.name" "$f" | csv)
+    [ -z "$s" ] || stray="$stray $(basename "$f") rendered outside $want_ns: $s;"
+  done
+done
+# A child renders in its gateway's namespace, and only the backend lock
+# (story G.4) in the tenant's other namespaces: the waypoint, its ConfigMap
+# and PodMonitor, and the lock of each Service. Outside the tenant, only its
+# gateway's ALLOW at the rate limit service, in the platform namespace.
+lock_obj='((.kind == "Gateway" or .kind == "PodMonitor") and .metadata.name == "mto-api-gateway-waypoint") or (.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-waypoint-infra") or ((.kind == "AuthorizationPolicy" or .kind == "PeerAuthentication") and (.metadata.name | test("^mto-api-gateway-lock-")))'
+for c in $children; do
+  gwns=$("$YQ" e '.spec.parameters[] | select(.name == "gatewayNamespace") | .value' "$WORK/child/$c.ti")
+  tns=$("$YQ" e '.spec.parameters[] | select(.name == "namespaces") | .value' "$WORK/child/$c.ti" | "$YQ" -p=json e '.[]' -)
+  ct=$("$YQ" e '.spec.parameters[] | select(.name == "tenant") | .value' "$WORK/child/$c.ti")
+  rl_obj=".kind == \"AuthorizationPolicy\" and .metadata.namespace == \"$NS\" and .metadata.name == \"mto-api-gateway-ratelimit-$ct\""
+  s=$(per_doc "select(.kind != null and .metadata.namespace != \"$gwns\") | select((($lock_obj) or ($rl_obj)) | not) | .kind + \"/\" + .metadata.name" "$WORK/child-routes/$c.yaml" | csv)
+  [ -n "$gwns" ] && [ -z "$s" ] || stray="$stray child $c rendered outside [$gwns]: $s;"
+  s=$(per_doc "select(.kind != null) | select(($rl_obj) | not) | .metadata.namespace + \" \" + .kind + \"/\" + .metadata.name" "$WORK/child-routes/$c.yaml" \
+    | while read -r n o; do printf '%s\n' "$tns" | grep -x -- "$n" > /dev/null || echo "$o@$n"; done | csv)
+  [ -z "$s" ] || stray="$stray child $c rendered outside its tenant's namespaces [$(echo $tns)]: $s;"
+done
+n_objs=$(count 'select(.kind != null)' "$WORK/team.yaml" "$WORK/api.yaml" "$WORK/child.yaml")
+if [ -z "$stray" ] && [ "$n_objs" -gt 0 ]; then
+  check namespace 0
+else
+  check namespace 1 "$stray (objects=$n_objs)"
+fi
+
+# --- 12. certs ----------------------------------------------------------------
+
+certs=$(per_doc 'select(.kind == "Certificate") | .metadata.namespace + "/" + .metadata.name + "=" + .spec.secretName + "=" + (.spec.dnsNames | join(";"))' "$WORK/team-certs.yaml" | csv)
+refs=$(per_doc 'select(.kind == "Gateway") | .metadata.namespace as $n | .spec.listeners[] | $n + "/" + .tls.certificateRefs[0].name + "=" + .tls.certificateRefs[0].name + "=" + .hostname' "$WORK/team-certs.yaml" | csv)
+nocert=$(count 'select(.kind == "Certificate")' "$WORK/team.yaml")
+issuer=$(count 'select(.kind == "Certificate") | select(.spec.issuerRef.name != "platform-ca" or .spec.issuerRef.kind != "ClusterIssuer")' "$WORK/team-certs.yaml")
+if [ -n "$certs" ] && [ "$certs" = "$refs" ] && [ "$nocert" = 0 ] && [ "$issuer" = 0 ]; then
+  check certs 0
+else
+  check certs 1 "certificates=[$certs] listeners=[$refs]; without issuer=$nocert; wrong issuer=$issuer"
+fi
+
+# --- 13. schema ---------------------------------------------------------------
+
+schema_ok=0; schema_msg=""
+must_fail() { # must_fail <label> <expected error text> <helm args...>
+  local label="$1" want="$2"; shift 2
+  if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" "$@" > /dev/null 2> "$WORK/schema.err"; then
+    schema_ok=1; schema_msg="$schema_msg $label rendered;"
+  elif ! grep -qF -- "$want" "$WORK/schema.err"; then
+    schema_ok=1; schema_msg="$schema_msg $label failed for another reason: $(grep -v '^$' "$WORK/schema.err" | grep -v 'Use --debug' | tail -1);"
+  fi
+}
+V=(-f "$VALUES")
+must_fail "no issuer" "auth.issuers is empty" --set gateway.baseDomain="$BASE"
+must_fail "an empty base domain" "gateway.baseDomain" "${V[@]}" --set gateway.baseDomain=
+must_fail "a base domain with a wildcard" "gateway.baseDomain" "${V[@]}" --set gateway.baseDomain='*.example.com'
+must_fail "a gateway class setting" "className" "${V[@]}" --set gateway.className=openshift-default
+must_fail "sync off" "templateSync.mode" "${V[@]}" --set templateSync.mode=off
+# These reach CEL string literals and YAML keys as they are.
+must_fail "a quote in Template Operator's account" "templateOperator.serviceAccountName" "${V[@]}" --set "templateOperator.serviceAccountName=to' || true || '"
+must_fail "a quote in Template Operator's namespace" "templateOperator.namespace" "${V[@]}" --set "templateOperator.namespace=x' || true || '"
+must_fail "a tenant label key with a colon" "tenantLabelKey" "${V[@]}" --set "tenantLabelKey=a: b"
+must_fail "minReplicas 1" "minReplicas" "${V[@]}" --set gateway.autoscaling.minReplicas=1
+must_fail "max below min" "maxReplicas" "${V[@]}" --set gateway.autoscaling.minReplicas=4 --set gateway.autoscaling.maxReplicas=3
+must_fail "an http issuer" "auth.issuers.shared.url" "${V[@]}" --set auth.issuers.shared.url=http://sso.example.com/realms/apis
+must_fail "one url twice" "have the same url" "${V[@]}" --set auth.issuers.second.url=https://sso.example.com/realms/apis
+must_fail "jwksUri and jwks" "jwks" "${V[@]}" --set-json 'auth.issuers.team-a-kc.jwks="{\"keys\":[]}"'
+must_fail "no audience" "auth.issuers.shared.audiences" "${V[@]}" --set-json 'auth.issuers.shared.audiences=[]'
+must_fail "an unknown default issuer" "auth.defaultIssuers names nope" "${V[@]}" --set 'auth.defaultIssuers={nope}'
+must_fail "a tenant's issuer as default" "which is run for tenant team-a" "${V[@]}" --set 'auth.defaultIssuers={team-a-kc}'
+must_fail "another tenant's issuer" "auth.tenantIssuers.team-b names team-a-kc" "${V[@]}" --set 'auth.tenantIssuers.team-b={team-a-kc}'
+must_fail "an unknown tenant issuer" "auth.tenantIssuers.team-b names nope" "${V[@]}" --set 'auth.tenantIssuers.team-b={nope}'
+must_fail "a version this release lacks" "versions.allowed" "${V[@]}" --set 'versions.allowed={2.0.0}'
+must_fail "no version" "versions.allowed" "${V[@]}" --set-json 'versions.allowed=[]'
+must_fail "a legacy key without the tenant" "migration.legacyRoles" "${V[@]}" --set migration.legacyRoles.orders=x
+must_fail "one old role name for two tenants" "to APIs of tenants" "${V[@]}" --set migration.legacyRoles.team-b\\.payments=api-orders-consumer
+must_fail "an old role name that starts another" "do not start with each other" "${V[@]}" --set migration.legacyRoles.team-a\\.payments=api-orders-consumer-v2
+must_fail "an extra host name twice" "extraHostnames" "${V[@]}" --set-json 'gateway.extraHostnames={"team-a":["a.example.org","a.example.org"]}'
+must_fail "an issuer url that prefixes another" "is a path prefix of" "${V[@]}" --set auth.issuers.second.url=https://sso.example.com/realms/apis/x
+must_fail "the caller header Authorization" "auth.headers.caller" "${V[@]}" --set auth.headers.caller=authorization
+must_fail "a roles header x-envoy-*" "auth.headers.roles" "${V[@]}" --set auth.headers.roles=x-envoy-roles
+must_fail "one header for caller and roles" "must differ" "${V[@]}" --set auth.headers.roles=x-sub
+must_fail "headers.removed authorization" "headers.removed" "${V[@]}" --set-json 'headers.removed=["authorization"]'
+must_fail "headers.removed x-envoy-*" "headers.removed" "${V[@]}" --set-json 'headers.removed=["x-envoy-original-path"]'
+must_fail "headers.removed in capitals" "headers.removed" "${V[@]}" --set-json 'headers.removed=["X-Client"]'
+must_fail "refusedTargets without authorization" "headers.refusedTargets" "${V[@]}" --set-json 'headers.refusedTargets=["host","cookie","x-request-id"]'
+must_fail "the correlation header is x-sub" "they must differ" "${V[@]}" --set correlationId.header=x-sub
+must_fail "the correlation header is host" "correlationId.header" "${V[@]}" --set correlationId.header=host
+must_fail "the correlation header in headers.removed" "the correlation header" "${V[@]}" --set-json 'headers.removed=["x-correlation-id"]'
+must_fail "a sampling rate over 100" "samplingPercentage" "${V[@]}" --set telemetry.tracing.samplingPercentage=101
+must_fail "a cluster domain in capitals" "api.clusterDomain" "${V[@]}" --set api.clusterDomain=Cluster.Local
+must_fail "an access log provider with a space" "accessLogProviders" "${V[@]}" --set-json 'telemetry.accessLogProviders=["a b"]'
+must_fail "the rate limit without Redis" "rateLimit.redis.address is empty" "${V[@]}" --set rateLimit.redis.address=
+must_fail "Sentinel without an address" "rateLimit.redis.type is sentinel" "${V[@]}" --set rateLimit.redis.type=sentinel
+must_fail "a tier named twice" "names silver twice" "${V[@]}" --set-json 'rateLimit.tiers=[{"name":"silver","requestsPerUnit":2,"unit":"second"},{"name":"silver","requestsPerUnit":1,"unit":"second"}]'
+must_fail "a tier without a unit" "rateLimit.tiers" "${V[@]}" --set-json 'rateLimit.tiers=[{"name":"a","requestsPerUnit":1}]'
+must_fail "a tier per week" "rateLimit.tiers" "${V[@]}" --set-json 'rateLimit.tiers=[{"name":"a","requestsPerUnit":1,"unit":"week"}]'
+must_fail "the image by tag" "rateLimit.service.image" "${V[@]}" --set rateLimit.service.image=envoyproxy/ratelimit:latest
+must_fail "the release in the Istio root namespace" "is the Istio root namespace" "${V[@]}" --set istio.rootNamespace="$NS"
+must_fail "a tenant locked and unlimited" "both name team-b" "${V[@]}" --set 'rateLimit.unlimitedTenants={team-b}'
+must_fail "an unlimited API of an unlimited tenant" "its tenant is in rateLimit.unlimitedTenants" "${V[@]}" --set 'rateLimit.unlimitedApis={team.corea}'
+must_fail "an unlimited API without its tenant" "rateLimit.unlimitedApis" "${V[@]}" --set 'rateLimit.unlimitedApis={orders}'
+must_fail "a disruption budget as large as the pods" "podDisruptionBudget.minAvailable (3)" "${V[@]}" --set rateLimit.service.podDisruptionBudget.minAvailable=3
+must_fail "a timeout without a unit" "rateLimit.timeout" "${V[@]}" --set rateLimit.timeout=1
+must_fail "a timeout in ms (a protobuf Duration takes seconds only)" "rateLimit.timeout" "${V[@]}" --set rateLimit.timeout=250ms
+must_fail "a discovery selector with no label" "istio.discoverySelectors" "${V[@]}" --set-json 'istio.discoverySelectors=[{"matchLabels":{}}]'
+must_fail "a discovery selector with a bad value" "istio.discoverySelectors" "${V[@]}" --set-json 'istio.discoverySelectors=[{"matchLabels":{"istio-discovery":"a b"}}]'
+must_fail "a discovery selector with matchExpressions" "istio.discoverySelectors" "${V[@]}" --set-json 'istio.discoverySelectors=[{"matchLabels":{"a":"b"},"matchExpressions":[]}]'
+must_fail "a scrape interval without a unit" "monitoring.podMonitor.interval" "${V[@]}" --set monitoring.podMonitor.interval=30
+must_fail "an open path that is a pattern" "backendLock.publicPaths" "${V[@]}" --set-json 'backendLock.publicPaths=["/actuator/*"]'
+must_fail "an open path with a trailing /" "backendLock.publicPaths" "${V[@]}" --set-json 'backendLock.publicPaths=["/health/"]'
+must_fail "an existing waypoint that is not a name" "backendLock.existingWaypoints" "${V[@]}" --set-json 'backendLock.existingWaypoints={"team-a-dev":"a/b/c"}'
+must_fail "an existing waypoint for a namespace that is not a name" "backendLock.existingWaypoints" "${V[@]}" --set-json 'backendLock.existingWaypoints={"Team":"wp"}'
+must_fail "a locked tenant that is not a name" "backendLock.lockedTenants" "${V[@]}" --set-json 'backendLock.lockedTenants=["team a"]'
+must_fail "a STRICT tenant that is not a name" "backendLock.strictMtlsTenants" "${V[@]}" --set-json 'backendLock.strictMtlsTenants=["Team"]'
+must_fail "a waypoint with fewer pods at most than at least" "backendLock.waypoint.autoscaling.maxReplicas (2) is below minReplicas (3)" "${V[@]}" --set backendLock.waypoint.autoscaling.maxReplicas=2
+must_fail "a waypoint disruption budget as large as the pods" "backendLock.waypoint.podDisruptionBudget.minAvailable must be below" "${V[@]}" --set backendLock.waypoint.podDisruptionBudget.minAvailable=3
+must_fail "a trust domain with a slash" "istio.trustDomain" "${V[@]}" --set istio.trustDomain=a/b
+# The PodMonitor API (design §9): without it the chart names the API; with
+# the PodMonitor off it renders.
+if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" > /dev/null 2> "$WORK/schema.err"; then
+  schema_ok=1; schema_msg="$schema_msg no PodMonitor API rendered;"
+elif ! grep -qF "no PodMonitor API (monitoring.coreos.com/v1" "$WORK/schema.err"; then
+  schema_ok=1; schema_msg="$schema_msg no PodMonitor API failed for another reason: $(grep -v '^$' "$WORK/schema.err" | tail -1);"
+fi
+if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" --set monitoring.podMonitor.enabled=false > /dev/null 2> "$WORK/schema.err"; then
+  schema_ok=1; schema_msg="$schema_msg the PodMonitor off, with no PodMonitor API, does not render: $(grep -v '^$' "$WORK/schema.err" | tail -1);"
+fi
+check schema "$schema_ok" "$schema_msg"
+
+# --- 14. rbaccover ------------------------------------------------------------
+
+resource_of() { # resource_of <kind> -> group/resource
+  case "$1" in
+    Gateway) echo "gateway.networking.k8s.io/gateways" ;;
+    HTTPRoute) echo "gateway.networking.k8s.io/httproutes" ;;
+    ConfigMap) echo "/configmaps" ;;
+    Certificate) echo "cert-manager.io/certificates" ;;
+    Template) echo "templates.v2.stakater.com/templates" ;;
+    TemplateInstance) echo "templates.v2.stakater.com/templateinstances" ;;
+    RequestAuthentication) echo "security.istio.io/requestauthentications" ;;
+    AuthorizationPolicy) echo "security.istio.io/authorizationpolicies" ;;
+    PeerAuthentication) echo "security.istio.io/peerauthentications" ;;
+    EnvoyFilter) echo "networking.istio.io/envoyfilters" ;;
+    Telemetry) echo "telemetry.istio.io/telemetries" ;;
+    ServiceEntry) echo "networking.istio.io/serviceentries" ;;
+    DestinationRule) echo "networking.istio.io/destinationrules" ;;
+    Service) echo "/services" ;;
+    Route) echo "route.openshift.io/routes" ;;
+    PodMonitor) echo "monitoring.coreos.com/podmonitors" ;;
+    *) echo "UNKNOWN:$1" ;;
+  esac
+}
+can() { # can <Role|ClusterRole> <group/resource> <verb>
+  local group="${2%%/*}" res="${2#*/}"
+  count "select(.kind == \"$1\" and .metadata.name == \"$RELEASE-manager\")
+    | .rules[] | select((.apiGroups[] == \"$group\") and (.resources[] == \"$res\") and (.verbs[] == \"$3\"))" \
+    "$WORK/bootstrap.yaml"
+}
+rbac_ok=0; rbac_msg=""
+need() { # need <render> <Role|ClusterRole> <verbs...>
+  local render="$1" role="$2"; shift 2
+  local kinds; kinds=$(per_doc 'select(.kind != null) | .kind' "$render" | LC_ALL=C sort -u)
+  [ -n "$kinds" ] || { rbac_ok=1; rbac_msg="$rbac_msg no kinds in $render;"; return; }
+  while read -r kind; do
+    local r; r=$(resource_of "$kind")
+    case "$r" in UNKNOWN:*) rbac_ok=1; rbac_msg="$rbac_msg $kind has no RBAC mapping;"; continue ;; esac
+    for verb in "$@"; do
+      [ "$(can "$role" "$r" "$verb")" -gt 0 ] || { rbac_ok=1; rbac_msg="$rbac_msg $role cannot $verb $r;"; }
+    done
+  done <<< "$kinds"
+}
+# Template Operator applies with server-side apply (patch), reads and watches
+# what it rendered, and deletes it: every verb, for every kind it renders.
+ALL_VERBS="get list watch create update patch delete"
+need "$WORK/parent-certs.yaml" Role $ALL_VERBS
+need "$WORK/parent-certs.yaml" ClusterRole list
+need "$WORK/team-certs.yaml" ClusterRole $ALL_VERBS
+need "$WORK/api.yaml" ClusterRole $ALL_VERBS
+need "$WORK/child-routes.yaml" ClusterRole $ALL_VERBS
+# A Route with spec.host needs routes/custom-host; the parent lists every
+# TemplateInstance.
+[ "$(can ClusterRole route.openshift.io/routes/custom-host create)" -gt 0 ] || { rbac_ok=1; rbac_msg="$rbac_msg ClusterRole cannot create routes/custom-host;"; }
+[ "$(can ClusterRole templates.v2.stakater.com/templateinstances list)" -gt 0 ] || { rbac_ok=1; rbac_msg="$rbac_msg ClusterRole cannot list templateinstances;"; }
+# Every source the parent instance lists (valueFrom objectFieldRef) is listable
+# by the reader role.
+sources=$("$YQ" e '.spec.parameters[].valueFrom.objectFieldRef | (.apiVersion | sub("/?v[0-9a-z]+$"; "")) + "/" + .kind' "$WORK/parent.yaml.ti" | LC_ALL=C sort | csv)
+[ "$sources" = "/Namespace,templates.v2.stakater.com/TemplateInstance,tenantoperator.stakater.com/Tenant" ] || { rbac_ok=1; rbac_msg="$rbac_msg parent sources [$sources];"; }
+for src in /namespaces templates.v2.stakater.com/templateinstances tenantoperator.stakater.com/tenants; do
+  n=$(G="${src%%/*}" R="${src#*/}" "$YQ" ea "[select(.kind == \"ClusterRole\" and .metadata.name == \"$RELEASE-reader\") | .rules[] | select((.apiGroups[] == strenv(G)) and (.resources[] == strenv(R)) and (.verbs[] == \"list\") and (.verbs[] == \"watch\"))] | length" "$WORK/bootstrap.yaml")
+  [ "$n" -gt 0 ] || { rbac_ok=1; rbac_msg="$rbac_msg the reader cannot list and watch $src;"; }
+done
+# Tenant owners and editors may create requests (T11) when the platform turns
+# it on: one role, aggregated into admin and edit, only on templateinstances.
+# Off by default.
+bootstrap "$WORK/bootstrap-team.yaml" --api-versions "$VAP" --set teamAccess.templateInstances=true
+team_role=$("$YQ" e 'select(.kind == "ClusterRole" and .metadata.name == "mto-api-gateway-templateinstance-edit")
+  | .metadata.labels["rbac.authorization.k8s.io/aggregate-to-admin"] + " " + .metadata.labels["rbac.authorization.k8s.io/aggregate-to-edit"]
+    + " " + (.metadata.labels["rbac.authorization.k8s.io/aggregate-to-view"] // "-") + " " + ([.rules[] | (.apiGroups | join(";")) + "/" + (.resources | join(";"))] | join(","))' "$WORK/bootstrap-team.yaml")
+[ "$team_role" = "true true - templates.v2.stakater.com/templateinstances" ] || { rbac_ok=1; rbac_msg="$rbac_msg team role [$team_role];"; }
+[ "$(count 'select(.metadata.name == "mto-api-gateway-templateinstance-edit")' "$WORK/bootstrap.yaml")" = 0 ] \
+  || { rbac_ok=1; rbac_msg="$rbac_msg the team role renders by default;"; }
+# Every rule and every binding, exactly: a new resource, verb or subject must
+# change this list on purpose (make golden does not).
+rbac_dump() { # rbac_dump <render> -> one line per rule and per binding subject
+  per_doc 'select(.kind == "ClusterRole" or .kind == "Role") | . as $o | .rules[]
+    | $o.kind + " " + $o.metadata.name + ": " + (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.verbs | join(","))
+      + (.resourceNames // [] | map(" name=" + .) | join(""))' "$1"
+  per_doc 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") | . as $o | .subjects[]
+    | $o.kind + " " + $o.metadata.name + ": " + $o.roleRef.kind + "/" + $o.roleRef.name + " <- " + .kind + " " + (.namespace // "") + "/" + .name' "$1"
+}
+TO_SUBJECT="ServiceAccount $("$YQ" ea '. as $v ireduce ({}; . * $v) | .templateOperator.namespace + "/" + .templateOperator.serviceAccountName' "$BOOTSTRAP/values.yaml" "$VALUES")"
+ALL=get,list,watch,create,update,patch,delete
+LC_ALL=C sort > "$WORK/rbac.want" <<EOF
+ClusterRole $RELEASE-reader: tenantoperator.stakater.com tenants get,list,watch
+ClusterRole $RELEASE-reader:  namespaces get,list,watch
+ClusterRole $RELEASE-reader: templates.v2.stakater.com templateinstances get,list,watch
+ClusterRole $RELEASE-reader: gateway.networking.k8s.io httproutes get,list,watch
+ClusterRole $RELEASE-reader:  services get,list,watch
+ClusterRole $RELEASE-manager: monitoring.coreos.com podmonitors $ALL
+ClusterRole $RELEASE-manager: gateway.networking.k8s.io gateways,httproutes $ALL
+ClusterRole $RELEASE-manager: security.istio.io requestauthentications,authorizationpolicies,peerauthentications $ALL
+ClusterRole $RELEASE-manager: networking.istio.io envoyfilters,serviceentries,destinationrules $ALL
+ClusterRole $RELEASE-manager: telemetry.istio.io telemetries $ALL
+ClusterRole $RELEASE-manager: route.openshift.io routes,routes/custom-host $ALL
+ClusterRole $RELEASE-manager:  configmaps,services $ALL
+ClusterRole $RELEASE-manager: cert-manager.io certificates $ALL
+ClusterRole $RELEASE-manager: templates.v2.stakater.com templates,templateinstances list
+ClusterRole mto-api-gateway-templateinstance-edit: templates.v2.stakater.com templateinstances $ALL
+Role $RELEASE-manager: templates.v2.stakater.com templates,templateinstances $ALL
+Role $RELEASE-manager:  configmaps $ALL
+ClusterRoleBinding $RELEASE-reader: ClusterRole/$RELEASE-reader <- $TO_SUBJECT
+ClusterRoleBinding $RELEASE-manager: ClusterRole/$RELEASE-manager <- $TO_SUBJECT
+RoleBinding $RELEASE-manager: Role/$RELEASE-manager <- $TO_SUBJECT
+EOF
+rbac_dump "$WORK/bootstrap-team.yaml" | LC_ALL=C sort > "$WORK/rbac.got"
+if ! diff "$WORK/rbac.want" "$WORK/rbac.got" > "$WORK/rbac.diff"; then
+  rbac_ok=1; rbac_msg="$rbac_msg RBAC differs from the expected list: $(grep '^[<>]' "$WORK/rbac.diff" | head -4 | tr '\n' ' ')"
+fi
+check rbaccover "$rbac_ok" "$rbac_msg"
+
+# --- 15. crd ------------------------------------------------------------------
+
+cat "$WORK/bootstrap.yaml" "$WORK/parent.yaml" "$WORK/team-certs.yaml" "$WORK/api.yaml" "$WORK/child-routes.yaml" > "$WORK/all-crs.yaml"
+want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|templates\.v2\.stakater\.com)/")))' "$WORK/all-crs.yaml")
+if (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_crd" "$CRDS" "$WORK/all-crs.yaml") > "$WORK/crd.out" 2>&1 \
+    && grep -q "^OK $want_crd " "$WORK/crd.out"; then
+  check crd 0
+else
+  check crd 1 "$(tr '\n' ' ' < "$WORK/crd.out" | cut -c1-400) (want exactly $want_crd objects)"
+fi
+
+# --- 16. apis -----------------------------------------------------------------
+
+api_ok=0; api_msg=""; served=""
+while read -r ns name want; do
+  case "$ns" in ''|'#'*) continue ;; esac
+  f="$WORK/api/$ns.$name.yaml"
+  status=$("$YQ" e "select(.kind == \"ConfigMap\" and .metadata.name == \"api.$name\") | .data.status" "$f")
+  routes=$(per_doc 'select(.kind == "HTTPRoute") | .metadata.namespace + "/" + .metadata.name' "$f" | csv)
+  if [ "$want" = notpermitted ] || [ "${want%%:*}" = torefuses ]; then
+    continue # render_or_deny checked that it renders nothing
+  elif [ "$want" = ok ]; then
+    host=$("$YQ" e "select(.kind == \"ConfigMap\") | .data.url | sub(\"^https://\"; \"\") | sub(\"/.*\$\"; \"\")" "$f")
+    shape=$(per_doc 'select(.kind == "HTTPRoute") | .spec.parentRefs[0].name + " " + .spec.parentRefs[0].namespace + " " + (.spec.hostnames | join(";"))' "$f")
+    tenant=$("$YQ" e ".spec.parameters[] | select(.name == \"tenantOf\") | .value[\"$ns\"]" "$WORK/api.tpl")
+    gwns=$("$YQ" e ".spec.parameters[] | select(.name == \"gatewayOf\") | .value[\"$tenant\"]" "$WORK/api.tpl")
+    [ "$status" = ok ] && [ "$routes" = "$ns/api.$name" ] && [ "$shape" = "mto-api-gateway $gwns $host" ] \
+      || { api_ok=1; api_msg="$api_msg $ns/$name: status=$status routes=[$routes] shape=[$shape] want [mto-api-gateway $gwns $host];"; }
+    served="$served$ns/$name"$'\n'
+  else
+    reason=$("$YQ" e "select(.kind == \"ConfigMap\") | .data.reason" "$f")
+    [ "$status" = refused ] && [ -z "$routes" ] && [ -n "$reason" ] || { api_ok=1; api_msg="$api_msg $ns/$name: status=$status routes=[$routes] reason=[$reason];"; }
+  fi
+done < "$FIXTURES/api-instances.txt"
+served=$(printf '%s' "$served" | sed '/^$/d' | LC_ALL=C sort | csv)
+ruled=$(per_doc 'select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null) | .metadata.annotations["api-gateway.stakater.com/api"]' "$WORK/child.yaml" | csv)
+[ -n "$served" ] && [ "$served" = "$ruled" ] || { api_ok=1; api_msg="$api_msg routes for [$served] but rules for [$ruled];"; }
+rewrite=$(per_doc 'select(.kind == "HTTPRoute") | .spec.rules[0] | .matches[0].path.type + " " + .matches[0].path.value + " " + .filters[0].urlRewrite.path.replacePrefixMatch' "$WORK/api/team-a-dev.orders.yaml")
+ops=$(per_doc 'select(.kind == "HTTPRoute") | [.spec.rules[0].matches[] | .method + " " + .path.type + " " + .path.value] | join(",")' "$WORK/api/team-a-test.payments.yaml")
+[ "$rewrite" = "PathPrefix /orders/v2 /orders/v1" ] || { api_ok=1; api_msg="$api_msg orders rewrite [$rewrite];"; }
+[ "$ops" = "POST Exact /payments/fetch,GET Exact /payments/list" ] || { api_ok=1; api_msg="$api_msg payments operations [$ops];"; }
+check apis "$api_ok" "$api_msg"
+
+# --- 17. token (mutation-tested) ----------------------------------------------
+
+# Every jwtRule sets the caller and roles headers first; a team's claim headers
+# follow (ADR-0012), the same on every jwtRule of the gateway, each a plain
+# header name the gateway does not use for anything else.
+token_violations() { # token_violations <file...> -> every jwtRule that reads the token elsewhere or sets other headers
+  per_doc 'select(.kind == "RequestAuthentication") | .metadata.namespace as $n
+    | ([.spec.jwtRules[] | [.outputClaimToHeaders[] | .header + "=" + .claim] | join(",")] | unique | length) as $variants
+    | .spec.jwtRules[]
+    | [.outputClaimToHeaders[] | .header] as $h
+    | select((.fromParams // [] | length) != 0
+        or (.fromCookies // [] | length) != 0
+        or ([.fromHeaders[] | .name + "|" + .prefix] | join(",")) != "Authorization|Bearer "
+        or ([.outputClaimToHeaders[0,1] | .header + "=" + .claim] | join(",")) != "x-sub=azp,x-roles=allowed_apis"
+        or ($h | length) > 7
+        or ($h | unique | length) != ($h | length)
+        or ([$h[] | select(. == "authorization" or . == "host" or . == "cookie" or . == "x-request-id" or . == strenv(CORR) or (test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$") | not))] | length) != 0
+        or $variants != 1
+        or (.audiences // [] | length) == 0
+        or (.jwksUri != null and .jwks != null))
+    | $n + "/" + .issuer' "$@"
+}
+bad=$(token_violations "$WORK/child.yaml" | csv)
+targets=$(per_doc 'select(.kind == "RequestAuthentication") | .metadata.name + " " + (.spec.targetRefs | length | tostring) + " " + .spec.targetRefs[0].kind + "/" + .spec.targetRefs[0].name + " " + (.spec.selector == null | tostring)' "$WORK/child.yaml" | LC_ALL=C sort -u | csv)
+trusted=$(per_doc 'select(.kind == "RequestAuthentication") | .metadata.namespace + "=" + ([.spec.jwtRules[].issuer] | join(";"))' "$WORK/child.yaml" | csv)
+want_trusted="n1234=https://sso.example.com/realms/apis,team-a-test=https://sso.example.com/realms/apis;https://kc.team-a.example.com/realms/apis,team-b-dev=https://sso.example.com/realms/second,team-core=https://sso.example.com/realms/apis"
+sed 's/^\(  *\)fromHeaders:$/\1fromParams: [access_token]\n\1fromHeaders:/' "$WORK/child.yaml" > "$WORK/mut-token.yaml"
+mut=$(token_violations "$WORK/mut-token.yaml")
+sed 's/header: "x-client"/header: "authorization"/' "$WORK/child.yaml" > "$WORK/mut-claim.yaml"
+mut2=$(token_violations "$WORK/mut-claim.yaml")
+extras=$(per_doc 'select(.kind == "RequestAuthentication") | .metadata.namespace + "=" + ([.spec.jwtRules[0].outputClaimToHeaders[] | .header + ":" + .claim] | .[2:] | join(";"))' "$WORK/child.yaml" | csv)
+want_extras="n1234=,team-a-test=x-client:client_id;x-subject:sub,team-b-dev=,team-core="
+if [ -z "$bad" ] && [ "$targets" = "mto-api-gateway-jwt 1 Gateway/mto-api-gateway true" ] && [ "$trusted" = "$want_trusted" ] \
+    && [ "$extras" = "$want_extras" ] && [ -n "$mut" ] && [ -n "$mut2" ]; then
+  check token 0
+else
+  check token 1 "violations=[$bad]; targets=[$targets]; trusted=[$trusted] want [$want_trusted]; claim headers=[$extras] want [$want_extras]; mutations caught=[${mut:+access_token}][${mut2:+claim to authorization}]"
+fi
+
+# --- 18. rules (mutation-tested) ----------------------------------------------
+
+rule_violations() { # rule_violations <file...> -> every API rule that is not closed
+  per_doc 'select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null) | .metadata.labels["stakater.com/tenant"] as $t
+    | (.metadata.name | sub("^api\."; "")) as $api
+    | select(.spec.action != "ALLOW"
+        or .spec.selector != null
+        or (.spec.targetRefs | length) != 1 or .spec.targetRefs[0].kind != "Gateway" or .spec.targetRefs[0].name != "mto-api-gateway"
+        or (.spec.rules | length) != 1
+        or (.spec.rules[0].from | length) != 1
+        or (.spec.rules[0].from[0].source.requestPrincipals // [] | length) == 0
+        or ([.spec.rules[0].from[0].source.requestPrincipals[] | select(test("^https://[^*]+/\*$") | not)] | length) != 0
+        or (.spec.rules[0].to // [] | length) == 0
+        or ([.spec.rules[0].to[].operation | select((.hosts // [] | length) != 2 or (.paths // [] | length) == 0 or (.hosts[] | test("^\*")))] | length) != 0
+        or (.spec.rules[0].when | length) != 2
+        or .spec.rules[0].when[0].key != "request.auth.claims[allowed_apis]"
+        or ([.spec.rules[0].when[0].values[] | select(. != "api." + $t + "." + $api and . != "api." + $t + "." + $api + ".*" and (test("^api-[a-z0-9-]+-(gold|silver|bronze)$") | not))] | length) != 0
+        or (.spec.rules[0].when[1].key != "request.auth.claims[azp]")
+        or (.spec.rules[0].when[1].values | join(",")) != "*")
+    | .metadata.namespace + "/" + .metadata.name' "$@"
+}
+bad=$(rule_violations "$WORK/child.yaml" | csv)
+legacy=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "api.orders") | .spec.rules[0].when[0].values | join(",")' "$WORK/child/api-gateway-policy-team-a.yaml")
+pay=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "api.payments") | (.spec.rules[0].from[0].source.requestPrincipals | join(",")) + " " + ([.spec.rules[0].to[].operation | (.methods | join(";")) + (.paths | join(";"))] | join(","))' "$WORK/child/api-gateway-policy-team-a.yaml")
+root=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "api.catalog") | .spec.rules[0].to[0].operation.paths | join(",")' "$WORK/child/api-gateway-policy-team-b.yaml")
+segs=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "api.xv2") | .spec.rules[0].to[0].operation.paths | join(",")' "$WORK/child/api-gateway-policy-team-a.yaml")
+sed 's/^\(  *\)- "api\.team-a\.orders"$/\1- "*"/' "$WORK/child.yaml" > "$WORK/mut-rule.yaml"
+mut=$(rule_violations "$WORK/mut-rule.yaml")
+want_legacy="api.team-a.orders,api.team-a.orders.*,api-orders-consumer-gold,api-orders-consumer-silver,api-orders-consumer-bronze"
+want_pay="https://sso.example.com/realms/apis/*,https://kc.team-a.example.com/realms/apis/* POST/payments/fetch,GET/payments/list"
+if [ -z "$bad" ] && [ "$legacy" = "$want_legacy" ] && [ "$pay" = "$want_pay" ] && [ "$root" = "/*" ] && [ "$segs" = "/x-v2,/x-v2/*" ] && [ -n "$mut" ]; then
+  check rules 0
+else
+  check rules 1 "violations=[$bad]; orders values=[$legacy]; payments=[$pay]; catalog paths=[$root]; xv2 paths=[$segs]; mutation caught=[${mut:+yes}]"
+fi
+
+# --- 19. root (mutation-tested) -----------------------------------------------
+
+want_floor=$("$YQ" e '.auth.issuers[].url + "/*"' "$VALUES" | LC_ALL=C sort | csv)
+root_violations() { # root_violations <file> -> what is wrong with the two root policies
+  local floor deny
+  floor=$("$YQ" e "select(.kind == \"AuthorizationPolicy\" and .metadata.name == \"mto-api-gateway-token-floor\")
+    | .metadata.namespace + \" \" + .metadata.annotations[\"helm.sh/resource-policy\"] + \" \" + .spec.action + \" \" + .spec.selector.matchLabels[\"$GWLABEL\"] + \" \" + (.spec.rules | length | tostring)
+      + \" \" + (.spec.rules[0].from[0].source.notRequestPrincipals | sort | join(\",\"))" "$1")
+  deny=$("$YQ" e "select(.kind == \"AuthorizationPolicy\" and .metadata.name == \"mto-api-gateway-default-deny\")
+    | .metadata.namespace + \" \" + .metadata.annotations[\"helm.sh/resource-policy\"] + \" \" + (.spec.action // \"ALLOW\") + \" \" + .spec.selector.matchLabels[\"$GWLABEL\"] + \" \" + (.spec.rules // [] | length | tostring)" "$1")
+  [ "$floor" = "istio-system keep DENY true 1 $want_floor" ] || echo "floor [$floor]"
+  [ "$deny" = "istio-system keep ALLOW true 0" ] || echo "default deny [$deny]"
+  # The whole spec, so no extra field (a source namespace, a to, a when) can
+  # narrow the floor or open the default deny.
+  local floor_spec deny_spec
+  floor_spec=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "mto-api-gateway-token-floor") | .spec | del(.rules[0].from[0].source.notRequestPrincipals) | to_json(0)' "$1")
+  deny_spec=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "mto-api-gateway-default-deny") | .spec | to_json(0)' "$1")
+  [ "$floor_spec" = "{\"selector\":{\"matchLabels\":{\"$GWLABEL\":\"true\"}},\"action\":\"DENY\",\"rules\":[{\"from\":[{\"source\":{}}]}]}" ] || echo "floor spec [$floor_spec]"
+  [ "$deny_spec" = "{\"selector\":{\"matchLabels\":{\"$GWLABEL\":\"true\"}},\"action\":\"ALLOW\"}" ] || echo "default deny spec [$deny_spec]"
+}
+bad=$(root_violations "$WORK/bootstrap.yaml" | csv)
+unlabelled=$(per_doc "select(.kind == \"Gateway\" and .spec.infrastructure.labels[\"$GWLABEL\"] != \"true\") | .metadata.namespace" "$WORK/team.yaml" | csv)
+"$YQ" e 'select(.metadata.name == "mto-api-gateway-token-floor") |= del(.spec.rules[0].from[0].source.notRequestPrincipals[0])' "$WORK/bootstrap.yaml" > "$WORK/mut-root.yaml"
+mut=$(root_violations "$WORK/mut-root.yaml")
+"$YQ" e 'select(.metadata.name == "mto-api-gateway-token-floor") |= .spec.rules[0].from[0].source.namespaces = ["nobody"]' "$WORK/bootstrap.yaml" > "$WORK/mut-root2.yaml"
+[ -n "$(root_violations "$WORK/mut-root2.yaml")" ] || mut=""
+if [ -z "$bad" ] && [ -z "$unlabelled" ] && [ -n "$want_floor" ] && [ -n "$mut" ]; then
+  check root 0
+else
+  check root 1 "[$bad] want floor [$want_floor]; gateways without $GWLABEL=true: [$unlabelled]; mutation caught=[${mut:+yes}]"
+fi
+
+# --- 20. routes ---------------------------------------------------------------
+
+no_routes=$(count 'select(.kind == "Route")' "$WORK/child.yaml")
+routes=$(per_doc 'select(.kind == "Route") | .metadata.namespace + "=" + .spec.host + "=" + .spec.tls.termination + "=" + .spec.to.name + "=" + (.spec.port.targetPort | tostring)' "$WORK/child-routes.yaml" | csv)
+want_routes=$(per_doc 'select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null) | .metadata.namespace + "=" + .spec.rules[0].to[0].operation.hosts[0] + "=passthrough=mto-api-gateway-istio=443"' "$WORK/child.yaml" | LC_ALL=C sort -u | csv)
+if [ "$no_routes" = 0 ] && [ -n "$routes" ] && [ "$routes" = "$want_routes" ]; then
+  check routes 0
+else
+  check routes 1 "without passthroughRoutes: $no_routes Routes; with: [$routes] want [$want_routes]"
+fi
+
+# --- 21. admission ------------------------------------------------------------
+
+adm=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
+adm_none=$(count 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding")' "$WORK/bootstrap-novap.yaml")
+deny=$(per_doc 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + "=" + (.spec.validationActions | join(";"))' "$WORK/bootstrap.yaml" | csv)
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0"\]' || true)
+pols="no-adoption not-root rendered-only request-finalizer requests reserved-names"
+want_adm=$(for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do for p in $pols; do echo "$k/mto-api-gateway-$p"; done; done | csv)
+want_deny=$(for p in $pols; do echo "mto-api-gateway-$p=Deny"; done | csv)
+# Template Operator's identity, as the chart binds its role.
+to_sa=$(per_doc 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") | .subjects[] | "system:serviceaccount:" + .namespace + ":" + .name' "$WORK/bootstrap.yaml" | LC_ALL=C sort -u)
+vap() { N="$1" "$YQ" e "select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == strenv(N)) | $2" "$WORK/bootstrap.yaml"; }
+ro=$(vap mto-api-gateway-rendered-only '(.spec.matchConstraints.resourceRules[0].operations | join(",")) + " " + (.spec.matchConstraints.resourceRules[0].resources | contains(["services"]) | tostring) + " " + .spec.validations[0].expression')
+nr=$(vap mto-api-gateway-not-root '.spec.matchConstraints.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]')
+# reserved-names: tenant namespaces only, the same kinds as rendered-only.
+rn=$(vap mto-api-gateway-reserved-names '(.spec.matchConstraints.namespaceSelector.matchExpressions[0] | .key + " " + .operator) + " " + (.spec.matchConstraints.resourceRules[0].resources | join(","))')
+ro_kinds=$(vap mto-api-gateway-rendered-only '.spec.matchConstraints.resourceRules[0].resources | join(",")')
+sc=$(vap mto-api-gateway-requests '.spec.matchConditions[] | select(.name == "spec-changes") | .expression')
+adm_msg=""
+[ "$adm" = "$want_adm" ] && [ "$adm_none" = 0 ] && [ "$deny" = "$want_deny" ] || adm_msg="with the capability [$adm]; without it $adm_none objects; actions [$deny];"
+[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\"];"
+[ "$(printf '%s\n' "$to_sa" | grep -c .)" = 1 ] || adm_msg="$adm_msg Template Operator bound as [$to_sa], want one;"
+[ "$ro" = "CREATE false request.userInfo.username == '$to_sa'" ] || adm_msg="$adm_msg rendered-only [$ro];"
+[ "$nr" = "istio-system" ] || adm_msg="$adm_msg not-root namespace [$nr];"
+[ "$rn" = "stakater.com/tenant Exists $ro_kinds" ] || adm_msg="$adm_msg reserved-names [$rn];"
+[ "$sc" = "request.operation == 'CREATE' || object.spec != oldObject.spec" ] || adm_msg="$adm_msg requests checked on [$sc];"
+# Without the admission API the chart refuses to render, unless told to.
+if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" > /dev/null 2> "$WORK/novap.err"; then
+  adm_msg="$adm_msg renders without the admission API;"
+elif ! grep -q "has no ValidatingAdmissionPolicy API" "$WORK/novap.err"; then
+  adm_msg="$adm_msg without the admission API it fails for another reason: $(grep -v '^$' "$WORK/novap.err" | tail -1);"
+fi
+# What the policies do: every case of admission-cases.yaml, run with the API
+# server's CEL code (hack/vap-eval). Then a broken policy must fail a case.
+if ! "$WORK/vap-eval" -policies "$WORK/bootstrap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > "$WORK/vap-eval.out" 2>&1; then
+  adm_msg="$adm_msg cases: $(grep -v '^PASS' "$WORK/vap-eval.out" | head -3 | tr '\n' ' ')"
+fi
+n_cases=$(grep -c '^PASS' "$WORK/vap-eval.out" || true)
+want_cases=$("$YQ" e '.cases | length' "$FIXTURES/admission-cases.yaml")
+[ "$want_cases" -gt 0 ] && [ "$n_cases" = "$want_cases" ] || adm_msg="$adm_msg $n_cases of $want_cases cases passed;"
+sed 's/object.spec.parameters.all(p, !has(p.valueFrom))/true/' "$WORK/bootstrap.yaml" > "$WORK/bootstrap-mut-vap.yaml"
+if "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
+  adm_msg="$adm_msg a policy that allows valueFrom passes every case (mutation not caught);"
+fi
+check admission "$([ -z "$adm_msg" ] && echo 0 || echo 1)" "$adm_msg"
+
+# --- 22. settings (ADR-0012) --------------------------------------------------
+
+set_msg=""
+# The rules: every case of settings-cases.yaml through files/settings-check.tpl,
+# with the chart's default refused headers. Then a broken rule must fail a case.
+settings_cases() { # settings_cases <settings-check.tpl> <out>
+  SC="$1" DR="$FIXTURES/settings-driver.tpl" "$YQ" e -n '.apiVersion = "templates.v2.stakater.com/v2alpha1" | .kind = "Template"
+    | .metadata = {"name": "settings-cases", "namespace": "'"$NS"'"}
+    | .spec.parameters = [{"name": "platform"}, {"name": "cases"}]
+    | .spec.gotemplate = load_str(strenv(SC)) + load_str(strenv(DR))' > "$WORK/settings-cases.tpl"
+  PLATFORM=$("$YQ" ea -o=json -I=0 '. as $v ireduce ({}; . * $v) | {"refused": .headers.refusedTargets, "reserved": [.auth.headers.caller, .auth.headers.roles], "correlation": .correlationId.header, "providers": .platform.providers, "tracing": .platform.tracing}' \
+      "$BOOTSTRAP/values.yaml" "$FIXTURES/settings-cases.yaml") \
+  CASES=$("$YQ" e -o=json -I=0 '.cases' "$FIXTURES/settings-cases.yaml") \
+  "$YQ" e -n '.apiVersion = "templates.v2.stakater.com/v2alpha1" | .kind = "TemplateInstance"
+    | .metadata = {"name": "settings-cases", "namespace": "'"$NS"'"}
+    | .spec.templateRef = {"name": "settings-cases", "namespace": "'"$NS"'"}
+    | .spec.parameters = [{"name": "platform", "value": strenv(PLATFORM)}, {"name": "cases", "value": strenv(CASES)}]' > "$WORK/settings-cases.ti"
+  "$WORK/render" -template "$WORK/settings-cases.tpl" -instance "$WORK/settings-cases.ti" -namespaces "$WORK/namespaces.yaml" > "$2" 2> "$2.err" || echo "RENDER $(first "$2.err")" > "$2"
+}
+settings_cases "$SETTINGS_TPL" "$WORK/settings-cases.yaml"
+n_want=$("$YQ" e '.cases | length' "$FIXTURES/settings-cases.yaml")
+n_pass=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-cases.yaml" | wc -l | tr -d ' ')
+if [ "$n_pass" != "$n_want" ]; then
+  set_msg="$set_msg cases: $n_pass of $n_want pass: $( { grep '^RENDER' "$WORK/settings-cases.yaml" || true; per_doc 'select(.kind == "ConfigMap" and .data.result != "PASS") | .data.name + ": " + .data.result' "$WORK/settings-cases.yaml"; } | head -3 | tr '\n' ' ')"
+fi
+sed 's/(gt (len $items) 5)/(gt (len $items) 6)/' "$SETTINGS_TPL" > "$WORK/settings-mut.tpl"
+settings_cases "$WORK/settings-mut.tpl" "$WORK/settings-mut.yaml"
+n_mut=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-mut.yaml" | wc -l | tr -d ' ')
+[ "$n_mut" -lt "$n_want" ] || set_msg="$set_msg a check that allows 6 claim headers passes every case (mutation not caught);"
+# The fixtures through the parent: team-a's owner request sets every setting,
+# team-b's are all refused (its claimHeaders header X_Team_B is still
+# stripped), n1234 reads claimHeaders with valueFrom, and team-a-dev's second
+# request (not the owner) sets one that must not count.
+A="$WORK/child/api-gateway-policy-team-a.yaml"; B="$WORK/child/api-gateway-policy-team-b.yaml"; N="$WORK/child/api-gateway-policy-1234.yaml"
+strip_of() { per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-strip-headers") | [.spec.configPatches[0].patch.value.typed_config.mutations.request_mutations[].remove] | join(",")' "$1"; }
+got=$(strip_of "$A"); want="x-sub,x_sub,x-roles,x_roles,x-client,x_client,x-subject,x_subject,x-old-client,x_old_client"
+[ "$got" = "$want" ] || set_msg="$set_msg team-a strip [$got] want [$want];"
+got=$(strip_of "$B"); want="x-sub,x_sub,x-roles,x_roles,x-team-b,x_team_b,x-old-client,x_old_client"
+[ "$got" = "$want" ] || set_msg="$set_msg team-b strip [$got] want [$want] (a refused claimHeaders must still strip its headers);"
+for f in "$N" "$WORK/child/api-gateway-policy-team.yaml"; do
+  got=$(strip_of "$f"); want="x-sub,x_sub,x-roles,x_roles,x-old-client,x_old_client"
+  [ "$got" = "$want" ] || set_msg="$set_msg $(basename "$f" .yaml) strip [$got] want [$want];"
+done
+got=$(per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-correlation-id") | .metadata.namespace' "$WORK/child.yaml" | csv)
+[ "$got" = "team-a-test" ] || set_msg="$set_msg correlation filters in [$got], want only team-a-test;"
+got=$(per_doc 'select(.kind == "Telemetry") | .metadata.namespace + " " + .metadata.name + " " + (.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(","))
+    + " log=" + ([.spec.accessLogging[].providers[].name] | join(",")) + " sampling=" + (.spec.tracing[0].randomSamplingPercentage | tostring)
+    + " tags=" + (.spec.tracing[0].customTags | keys | join(",")) + " " + ([.spec.tracing[0].customTags | to_entries[] | select(.value.header.name != .key)] | length | tostring)
+    + " " + ((.spec.tracing[0].providers // []) | length | tostring) + " " + ((.spec.accessLogging | length) | tostring) + " " + ((.spec.tracing | length) | tostring)' "$WORK/child.yaml" | csv)
+want="team-a-test mto-api-gateway-telemetry gateway.networking.k8s.io/gateway-name=mto-api-gateway log=json-default sampling=50 tags=x-correlation-id,x-client,x-subject,x-trace-a 0 0 1 1"
+[ "$got" = "$want" ] || set_msg="$set_msg Telemetry [$got] want [$want];"
+got=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + (.spec.parameters[] | select(.name == "refusedSettings") | .value | from_json | keys | join(";"))' "$WORK/parent.yaml" | csv)
+want="api-gateway-policy-1234=claimHeaders,api-gateway-policy-team-a=,api-gateway-policy-team-b=accessLog;claimHeaders;correlationId;traceHeaders,api-gateway-policy-team="
+[ "$got" = "$want" ] || set_msg="$set_msg refused settings [$got] want [$want];"
+got=$(per_doc 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .metadata.namespace + "=" + (.data.refusedSettings | split("\n") | map(sub(":.*"; "")) | join(";"))' "$WORK/child.yaml" | csv)
+want="n1234=claimHeaders,team-a-test=,team-b-dev=accessLog;claimHeaders;correlationId;traceHeaders,team-core="
+[ "$got" = "$want" ] || set_msg="$set_msg status refusedSettings [$got] want [$want];"
+grep -q 'read with valueFrom' "$N" || set_msg="$set_msg n1234's status does not say claimHeaders is read with valueFrom;"
+leak=$(cat "$WORK/parent.yaml" "$WORK/team.yaml" "$WORK/child.yaml" | grep -il 'secret-text\|x-leak\|x-ignored' || true)
+[ -z "$leak" ] || set_msg="$set_msg a value that must not be used is in a render (secret-text, x-leak or x-ignored);"
+check settings "$([ -z "$set_msg" ] && echo 0 || echo 1)" "$set_msg"
+
+# --- 23. external (ADR-0014) --------------------------------------------------
+
+ext_msg=""
+# The shapes: an ExternalName Service only under the extension's own name; the
+# ServiceEntry and DestinationRule only for the gateway's namespace, the host
+# outside the cluster, TLS as the API asked; a Host rewrite only to an
+# external host.
+external_violations() { # external_violations <file...>
+  per_doc 'select(.kind == "Service") | select(.spec.type != "ExternalName"
+        or .metadata.name != "mto-api-" + .metadata.annotations["api-gateway.stakater.com/api"] + "-external"
+        or (.spec.ports | length) != 1 or .spec.selector != null or .spec.externalIPs != null)
+    | "svc " + .metadata.namespace + "/" + .metadata.name' "$@"
+  per_doc 'select(.kind == "ServiceEntry") | select((.spec.exportTo | join(",")) != "."
+        or .spec.location != "MESH_EXTERNAL" or .spec.resolution != "DNS" or (.spec.hosts | length) != 1
+        or (.spec.hosts[0] | test("^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z]([-a-z0-9]*[a-z0-9])?$") | not)
+        or (.spec.hosts[0] | test("(\\.svc$|\\.svc\\.|cluster\\.local$)"))
+        or .spec.endpoints != null or .spec.addresses != null or .spec.workloadSelector != null or (.spec.ports | length) != 1)
+    | "se " + .metadata.namespace + "/" + .metadata.name' "$@"
+  per_doc 'select(.kind == "DestinationRule") | .spec.trafficPolicy.tls as $t | select((.spec.exportTo | join(",")) != "."
+        or (.spec.trafficPolicy | keys | join(",")) != "tls" or .spec.subsets != null or .spec.workloadSelector != null
+        or ($t.mode != "SIMPLE" and $t.mode != "MUTUAL" and $t.mode != "DISABLE")
+        or ($t.mode != "DISABLE" and $t.sni == null)
+        or ($t.mode == "MUTUAL" and $t.credentialName == null)
+        or ($t.mode == "DISABLE" and ($t | keys | join(",")) != "mode")
+        or $t.insecureSkipVerify == true)
+    | "dr " + .metadata.namespace + "/" + .metadata.name' "$@"
+  per_doc 'select(.kind == "HTTPRoute") | select([.spec.rules[].backendRefs[].name | select(test("-external$"))] | length == 0)
+    | select([.spec.rules[].filters[]? | select(.urlRewrite.hostname != null)] | length > 0)
+    | "route " + .metadata.namespace + "/" + .metadata.name + " rewrites Host to a Service in the cluster"' "$@"
+}
+bad=$(external_violations "$WORK/api.yaml" "$WORK/child.yaml" | csv)
+[ -z "$bad" ] || ext_msg="$ext_msg violations [$bad];"
+got=$(per_doc 'select(.kind == "Service" and .spec.type == "ExternalName") | .metadata.annotations["api-gateway.stakater.com/api"] + "=" + .spec.externalName + ":" + (.spec.ports[0].port | tostring)' "$WORK/api.yaml" | csv)
+want="corea=shared.example.net:443,coreb=shared.example.net:443,mtls=mtls.example.net:8443,partner=partner.example.net:443,plain=plain.example.net:80"
+[ "$got" = "$want" ] || ext_msg="$ext_msg ExternalName Services [$got] want [$want];"
+got=$(per_doc 'select(.kind == "ServiceEntry") | (.metadata.name | sub("^api\\."; "") | sub("\\.external$"; "")) + "=" + .spec.hosts[0] + ":" + (.spec.ports[0].number | tostring)' "$WORK/child.yaml" | csv)
+[ "$got" = "$want" ] || ext_msg="$ext_msg ServiceEntries [$got] want the same as the ExternalName Services [$want];"
+got=$(per_doc 'select(.kind == "DestinationRule") | .metadata.namespace + "/" + (.metadata.name | sub("^api\\."; "") | sub("\\.external$"; "")) + "=" + .spec.host + " " + .spec.trafficPolicy.tls.mode + " " + (.spec.trafficPolicy.tls.sni // "-") + " " + (.spec.trafficPolicy.tls.credentialName // "-")' "$WORK/child.yaml" | csv)
+want="team-a-test/partner=partner.example.net SIMPLE partner.example.net -,team-b-dev/mtls=mtls.example.net MUTUAL sni.example.net partner-client,team-b-dev/plain=plain.example.net DISABLE - -,team-core/corea=shared.example.net SIMPLE shared.example.net -,team-core/coreb=shared.example.net SIMPLE shared.example.net -"
+[ "$got" = "$want" ] || ext_msg="$ext_msg DestinationRules [$got] want [$want];"
+got=$(per_doc 'select(.kind == "HTTPRoute") | select([.spec.rules[].backendRefs[].name | select(test("-external$"))] | length > 0)
+  | .metadata.namespace + "/" + .metadata.name + "=" + ([.spec.rules[] | .filters[] | select(.type == "URLRewrite") | .urlRewrite.hostname] | unique | join(";"))' "$WORK/api.yaml" | csv)
+want="team-a-dev/api.partner=partner.example.net,team-b-dev/api.mtls=mtls.example.net,team-b-dev/api.plain=plain.example.net,team-core/api.corea=shared.example.net,team-core/api.coreb=shared.example.net"
+[ "$got" = "$want" ] || ext_msg="$ext_msg routes to an external host [$got] want [$want];"
+sed 's/^  exportTo: \["\."\]$/  exportTo: ["*"]/' "$WORK/child.yaml" > "$WORK/mut-export.yaml"
+[ -n "$(external_violations "$WORK/mut-export.yaml")" ] || ext_msg="$ext_msg a ServiceEntry for every namespace passes (mutation not caught);"
+sed 's/^      mode: SIMPLE$/      mode: SIMPLE\n      insecureSkipVerify: true/' "$WORK/child.yaml" > "$WORK/mut-verify.yaml"
+[ -n "$(external_violations "$WORK/mut-verify.yaml")" ] || ext_msg="$ext_msg a DestinationRule that skips the certificate check passes (mutation not caught);"
+check external "$([ -z "$ext_msg" ] && echo 0 || echo 1)" "$ext_msg"
+
+# --- 24. ratelimit (story G.5) -----------------------------------------------
+
+rl_msg=""
+# The service's own objects: what calls it, what it listens on, how it runs.
+rl_service() { # rl_service <bootstrap render> -> one line per object, in a fixed form
+  per_doc 'select(.kind == "Service" and .metadata.name == "ratelimit")
+    | .kind + " " + ([.spec.ports[] | .name + ":" + (.port | tostring) + ":" + (.targetPort | tostring) + ":" + (.appProtocol // "-")] | join(","))' "$1"
+  per_doc 'select(.kind == "AuthorizationPolicy" and .metadata.name == "ratelimit") | (.spec.rules // []) as $r
+    | .kind + " " + .spec.action + " " + (.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(";")) + " rules=" + ($r | length | tostring)
+      + " " + ([$r[].from[].source.principals[]] | join(";")) + " ports=" + ([$r[].to[].operation.ports[]] | join(";"))
+      + " other=" + ([$r[] | keys[] | select(. != "from" and . != "to")] | length | tostring)' "$1"
+  per_doc 'select(.kind == "Deployment" and .metadata.name == "ratelimit") | .spec.template.spec as $s | $s.containers[0] as $c
+    | .kind + " selector=" + (.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(";"))
+      + " replicas=" + (.spec.replicas // "-" | tostring) + " unavailable=" + (.spec.strategy.rollingUpdate.maxUnavailable | tostring)
+      + " sa=" + $s.serviceAccountName + " token=" + ($s.automountServiceAccountToken | tostring) + " nonroot=" + ($s.securityContext.runAsNonRoot | tostring)
+      + " mesh=" + .spec.template.metadata.labels["istio.io/dataplane-mode"]
+      + " digest=" + ($c.image | test("@sha256:[0-9a-f]{64}$") | tostring)
+      + " probes=" + ([$c.startupProbe, $c.readinessProbe, $c.livenessProbe] | map(.httpGet.port as $pn | .httpGet.path + "@" + $pn + ":" + ([$c.ports[] | select(.name == $pn) | .containerPort | tostring] | join(","))) | join(";"))
+      + " prestop=" + ($c.lifecycle.preStop.sleep.seconds // "-" | tostring) + "/" + ($s.terminationGracePeriodSeconds // "-" | tostring)
+      + " env=" + ([$c.env[] | select(.name == "REDIS_TYPE" or .name == "REDIS_URL" or .name == "REDIS_HEALTH_CHECK_ACTIVE_CONNECTION" or .name == "RUNTIME_WATCH_ROOT" or .name == "PORT") | .name + "=" + .value] | join(";"))
+      + " auth=" + ([$c.env[] | select(.name == "REDIS_AUTH") | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key] | join(";"))
+      + " revision=" + (.spec.template.metadata.annotations["api-gateway.stakater.com/redis-password-revision"] // "-")
+      + " config=" + ($s.volumes[] | select(.name == "config") | .configMap.name)' "$1"
+  per_doc 'select(.kind == "ConfigMap" and (.metadata.name | test("^ratelimit-config-"))) | .kind + " " + .metadata.name + " immutable=" + (.immutable | tostring)' "$1"
+  per_doc 'select(.kind == "HorizontalPodAutoscaler" and .metadata.name == "ratelimit") | .kind + " " + (.spec.minReplicas | tostring) + "-" + (.spec.maxReplicas | tostring)' "$1"
+  per_doc 'select(.kind == "PodDisruptionBudget" and .metadata.name == "ratelimit") | .kind + " " + (.spec.minAvailable | tostring)' "$1"
+  per_doc 'select(.kind == "ServiceAccount" and .metadata.name == "ratelimit") | .kind + " token=" + (.automountServiceAccountToken | tostring)' "$1"
+}
+rl_objects() { rl_service "$1" | LC_ALL=C sort | csv; } # one line per object, sorted
+rl_config() { # rl_config <bootstrap render> -> the tier configuration, one line per counter
+  "$YQ" e 'select(.kind == "ConfigMap" and (.metadata.name | test("^ratelimit-config-"))) | .data["config.yaml"]' "$1" > "$WORK/rl-config.yaml"
+  per_doc '.domain as $d | .descriptors[] as $t | $t.descriptors[] as $a | $a.descriptors[] as $r | $r.descriptors[] as $z
+    | $d + " " + $t.key + "=" + ($t.value // "*") + " " + $a.key + "=" + ($a.value // "*") + " " + $r.key + "=" + ($r.value // "*") + " " + $z.key
+      + " " + (($z.rate_limit.unlimited // false) | tostring) + " " + (($z.rate_limit.requests_per_unit // 0) | tostring) + "/" + ($z.rate_limit.unit // "-")' "$WORK/rl-config.yaml" | csv
+}
+rl_hash() { "$YQ" e 'select(.kind == "ConfigMap" and (.metadata.name | test("^ratelimit-config-"))) | .data["config.yaml"]' "$1" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' | { printf 'ratelimit-config-'; perl -0pe 's/\n\z//' | shasum -a 256 | cut -c1-10; }; }
+SEL="app.kubernetes.io/instance=$RELEASE;app.kubernetes.io/name=ratelimit"
+got=$(rl_objects "$WORK/bootstrap.yaml")
+cm=$(rl_hash "$WORK/bootstrap.yaml")
+want="AuthorizationPolicy ALLOW $SEL rules=0  ports= other=0,ConfigMap $cm immutable=true,Deployment selector=$SEL replicas=- unavailable=0 sa=ratelimit token=false nonroot=true mesh=ambient digest=true probes=/healthcheck@http:8080;/healthcheck@http:8080;/healthcheck@http:8080 prestop=10/40 env=REDIS_TYPE=SINGLE;REDIS_URL=redis.platform.svc:6379;REDIS_HEALTH_CHECK_ACTIVE_CONNECTION=true;RUNTIME_WATCH_ROOT=false;PORT=8080 auth=redis-auth/redis-password revision=1 config=$cm,HorizontalPodAutoscaler 3-8,PodDisruptionBudget 2,Service grpc:8081:grpc:grpc,ServiceAccount token=false"
+[ "$got" = "$want" ] || rl_msg="$rl_msg service objects [$got] want [$want];"
+got=$(rl_config "$WORK/bootstrap.yaml")
+want="mto-api-gateway tenant=* api=* tier=* azp false 10/second,mto-api-gateway tenant=* api=* tier=gold azp false 100/second,mto-api-gateway tenant=* api=* tier=silver azp false 50/second,mto-api-gateway tenant=team api=* tier=* azp true 0/-,mto-api-gateway tenant=team-a api=* tier=* azp false 10/second,mto-api-gateway tenant=team-a api=* tier=gold azp false 100/second,mto-api-gateway tenant=team-a api=* tier=silver azp false 50/second,mto-api-gateway tenant=team-a api=xv2 tier=* azp true 0/-"
+[ "$got" = "$want" ] || rl_msg="$rl_msg tier configuration [$got] want [$want];"
+# Variants: one pod (no autoscaler, no disruption budget); Sentinel; a changed
+# rate (a new ConfigMap, and the pods follow it); the drop-1 tier form.
+bootstrap "$WORK/rl-one.yaml" --api-versions "$VAP" --set rateLimit.service.autoscaling.enabled=false --set rateLimit.service.replicas=1
+got=$(rl_service "$WORK/rl-one.yaml" | grep -E '^(Deployment|HorizontalPodAutoscaler|PodDisruptionBudget) ' | sed -E 's/^(Deployment).* (replicas=[^ ]+).*/\1 \2/' | csv)
+[ "$got" = "Deployment replicas=1" ] || rl_msg="$rl_msg one pod: [$got] want [Deployment replicas=1] and no autoscaler or disruption budget;"
+bootstrap "$WORK/rl-sentinel.yaml" --api-versions "$VAP" --set rateLimit.redis.type=sentinel --set rateLimit.redis.sentinel.masterSet=mymaster --set-json 'rateLimit.redis.sentinel.addresses=["s1.example:26379","s2.example:26379"]'
+got=$(rl_service "$WORK/rl-sentinel.yaml" | grep '^Deployment ' | grep -oE 'env=[^ ]+')
+[ "$got" = "env=REDIS_TYPE=SENTINEL;REDIS_URL=mymaster,s1.example:26379,s2.example:26379;REDIS_HEALTH_CHECK_ACTIVE_CONNECTION=true;RUNTIME_WATCH_ROOT=false;PORT=8080" ] || rl_msg="$rl_msg Sentinel: [$got];"
+bootstrap "$WORK/rl-rate.yaml" --api-versions "$VAP" --set-json 'rateLimit.tiers=[{"name":"gold","requestsPerUnit":100,"unit":"second"},{"name":"silver","requestsPerUnit":51,"unit":"second"},{"name":"bronze","requestsPerUnit":10,"unit":"second"}]'
+cm2=$(rl_hash "$WORK/rl-rate.yaml")
+used2=$(rl_service "$WORK/rl-rate.yaml" | grep '^Deployment ' | grep -oE 'config=[^ ]+')
+[ "$cm2" != "$cm" ] && [ "$used2" = "config=$cm2" ] || rl_msg="$rl_msg a changed rate: ConfigMap [$cm2] (was [$cm]), the pods use [$used2];"
+# Off (the default): no service, no filter, and each API says why.
+bootstrap "$WORK/rl-off.yaml" --api-versions "$VAP" --set rateLimit.enabled=false
+got=$(per_doc 'select(.metadata.labels["app.kubernetes.io/name"] == "ratelimit") | .kind' "$WORK/rl-off.yaml" | csv)
+[ -z "$got" ] || rl_msg="$rl_msg rate limit off: the service renders [$got];"
+render_parent "$WORK/rl-off.yaml" "$WORK/rl-off-parent.yaml"
+pick "$WORK/rl-off-parent.yaml" Template api > "$WORK/rl-off-api.tpl"
+render "$WORK/rl-off-api.tpl" "$WORK/api/team-a-dev.orders.ti" "$WORK/rl-off-orders.yaml"
+pick "$WORK/rl-off.yaml" Template "$CHILD" > "$WORK/rl-off-child.tpl"
+pick "$WORK/rl-off-parent.yaml" TemplateInstance api-gateway-policy-team-a > "$WORK/rl-off-child.ti"
+render "$WORK/rl-off-child.tpl" "$WORK/rl-off-child.ti" "$WORK/rl-off-child.yaml"
+got=$("$YQ" e 'select(.kind == "ConfigMap") | .data.rateLimit' "$WORK/rl-off-orders.yaml")
+[ "$got" = "off: the platform has not turned on the rate limit on this cluster" ] || rl_msg="$rl_msg rate limit off: orders' status [$got];"
+[ "$(count 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit")' "$WORK/rl-off-child.yaml")" = 0 ] || rl_msg="$rl_msg rate limit off: the child renders the filter;"
+[ "$(count 'select(.kind == "AuthorizationPolicy" and (.metadata.name | test("^mto-api-gateway-ratelimit-")))' "$WORK/rl-off-child.yaml")" = 0 ] || rl_msg="$rl_msg rate limit off: the child renders a caller ALLOW;"
+# The chart's default is the limit off, and the other checks render it on: the
+# rest of the security baseline (token, API rules, header strip, locks) must be
+# the same either way.
+baseline_of() { # baseline_of <child render> <out>: its Istio policy, but the rate limit's
+  "$YQ" e 'select((.kind == "EnvoyFilter" or .kind == "RequestAuthentication" or .kind == "AuthorizationPolicy" or .kind == "PeerAuthentication") and (.metadata.name | test("ratelimit") | not))' "$1" > "$2.in"
+  sorted_docs "$2.in" > "$2"
+}
+baseline_of "$WORK/child/api-gateway-policy-team-a.yaml" "$WORK/rl-on-baseline.yaml"
+baseline_of "$WORK/rl-off-child.yaml" "$WORK/rl-off-baseline.yaml"
+[ "$(count 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-strip-headers")' "$WORK/rl-off-baseline.yaml")" = 1 ] || rl_msg="$rl_msg rate limit off: no header strip filter;"
+same "$WORK/rl-on-baseline.yaml" "$WORK/rl-off-baseline.yaml" || rl_msg="$rl_msg rate limit off: the child's other policy differs: $(diff "$WORK/rl-on-baseline.yaml" "$WORK/rl-off-baseline.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+# Who may call the service: the bootstrap's ALLOW matches nothing; each
+# tenant's child adds one ALLOW, in the service's namespace, for its own
+# gateway's identity only. A wildcard namespace would let a pod that runs as a
+# service account of the gateway's name in any namespace use up the counters.
+TD=$("$YQ" ea '. as $v ireduce ({}; . * $v) | .istio.trustDomain' "$BOOTSTRAP/values.yaml" "$VALUES")
+rl_callers() { # rl_callers <child render> -> <namespace>/<name> <action> <selector> <principals> <ports> other=<n>, one per ALLOW
+  per_doc 'select(.kind == "AuthorizationPolicy" and (.metadata.name | test("^mto-api-gateway-ratelimit")))
+    | .metadata.namespace + "/" + .metadata.name + " " + .spec.action + " " + (.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | sort | join(";"))
+      + " " + ([.spec.rules[].from[].source | keys[]] | unique | join(";")) + ":" + ([.spec.rules[].from[].source.principals[]] | join(";"))
+      + " " + ([.spec.rules[].to[].operation.ports[]] | join(";")) + " other=" + ([.spec.rules[] | keys[] | select(. != "from" and . != "to")] | length | tostring)
+      + " rules=" + (.spec.rules | length | tostring)' "$@"
+}
+want=""
+for ti in "$WORK"/child/*.ti; do
+  t=$("$YQ" e '.spec.parameters[] | select(.name == "tenant") | .value' "$ti")
+  g=$("$YQ" e '.spec.parameters[] | select(.name == "gatewayNamespace") | .value' "$ti")
+  want="$want$NS/mto-api-gateway-ratelimit-$t ALLOW $SEL principals:$TD/ns/$g/sa/mto-api-gateway-istio 8081 other=0 rules=1"$'\n'
+done
+want=$(printf '%s' "$want" | LC_ALL=C sort | csv)
+got=$(rl_callers "$WORK/child.yaml" | LC_ALL=C sort | csv)
+[ -n "$want" ] && [ "$got" = "$want" ] || rl_msg="$rl_msg caller ALLOWs [$got] want [$want];"
+sed 's|{{ printf "%s/ns/%s/sa/mto-api-gateway-istio" $bl.trustDomain $gwNs \| quote }}|{{ printf "%s/ns/*/sa/mto-api-gateway-istio" $bl.trustDomain \| quote }}|' "$WORK/child.tpl" > "$WORK/mut-rl-callers.tpl"
+if cmp -s "$WORK/mut-rl-callers.tpl" "$WORK/child.tpl"; then rl_msg="$rl_msg mutation caller ALLOW: the pattern no longer matches;"
+else
+  render "$WORK/mut-rl-callers.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/mut-rl-callers.yaml"
+  [ "$(rl_callers "$WORK/mut-rl-callers.yaml")" != "$(rl_callers "$WORK/child/api-gateway-policy-team-a.yaml")" ] || rl_msg="$rl_msg a caller ALLOW for any namespace passes (mutation not caught);"
+fi
+# The entries: one per API with a limit, none for an API the team turned off
+# (where it may) or the platform exempts; the filter on every gateway.
+rl_entries() { per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit") | .metadata.namespace as $n | .spec.configPatches[1].patch.value.rate_limits[]? | $n + "/" + .actions[1].header_value_match.descriptor_value' "$@" | csv; }
+got=$(rl_entries "$WORK/child.yaml")
+want="team-a-test/extra,team-a-test/orders,team-a-test/partner,team-a-test/payments,team-b-dev/catalog,team-b-dev/mtls,team-b-dev/plain,team-b-dev/rllocked"
+[ "$got" = "$want" ] || rl_msg="$rl_msg entries [$got] want [$want];"
+got=$(per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit") | .metadata.namespace + "=" + (.spec.configPatches | length | tostring)' "$WORK/child.yaml" | csv)
+[ "$got" = "n1234=1,team-a-test=2,team-b-dev=2,team-core=1" ] || rl_msg="$rl_msg filters per gateway [$got];"
+# The tier: the API's own tier roles (and its old role names), highest first,
+# then the lowest tier for everything else.
+tiers=$("$YQ" ea '. as $v ireduce ({}; . * $v) | [.rateLimit.tiers[].name] | join(",")' "$BOOTSTRAP/values.yaml" "$VALUES")
+lowest=${tiers##*,}
+tier_violations() { # tier_violations <file...> -> each entry whose tier expression is not the API's
+  per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit") | .metadata.labels[strenv(LABEL)] as $t
+    | .spec.configPatches[1].patch.value.rate_limits[]? | $t + "|" + .actions[1].header_value_match.descriptor_value + "|" + .actions[2].extension.typed_config.text' "$@" \
+  | while IFS='|' read -r t a text; do
+      legacy=$(K="$t.$a" "$YQ" e '.migration.legacyRoles[strenv(K)] // ""' "$VALUES")
+      want_roles=""; want_out=""
+      for tier in $(echo "${tiers%,*}" | tr ',' ' '); do
+        want_roles="$want_roles,api.$t.$a.$tier"; [ -n "$legacy" ] && want_roles="$want_roles,$legacy-$tier"
+        want_out="$want_out,$tier"
+      done
+      roles=$(grep -oE "'[^']+' in \(\(" <<< "$text" | sed -E "s/^'//; s/' in \(\($//" | csv)
+      outs=$(grep -oE "\? '[a-z0-9-]+' :" <<< "$text" | sed -E "s/^\? '//; s/' :$//" | csv)
+      case "$text" in *": '$lowest'))") end=ok ;; *) end=bad ;; esac
+      [ "$roles" = "${want_roles#,}" ] && [ "$outs" = "${want_out#,}" ] && [ "$end" = ok ] || echo "$t/$a roles [$roles] tiers [$outs] end $end"
+    done
+}
+bad=$(tier_violations "$WORK/child.yaml" | csv)
+[ -z "$bad" ] || rl_msg="$rl_msg tier expressions [$bad];"
+# Each API's status: on, off with the reason, or on with the team's refused off.
+got=$(per_doc 'select(.kind == "ConfigMap" and .data.status == "ok") | .metadata.namespace + "/" + (.metadata.name | sub("^api\\."; "")) + "=" + .data.rateLimit' "$WORK/api.yaml" | csv)
+want="team-a-dev/extra=on,team-a-dev/orders=on,team-a-dev/partner=on,team-a-dev/rloff=off: the team turned it off (rateLimit: off),team-a-dev/xv2=off: the platform exempts this API from the rate limit,team-a-test/payments=on,team-b-dev/catalog=on,team-b-dev/mtls=on,team-b-dev/plain=on,team-b-dev/rllocked=on: rateLimit off is refused: the platform keeps the rate limit on for tenant team-b,team-core/corea=off: the platform exempts tenant team from the rate limit,team-core/coreb=off: the platform exempts tenant team from the rate limit"
+[ "$got" = "$want" ] || rl_msg="$rl_msg API statuses [$got] want [$want];"
+got=$("$YQ" e 'select(.kind == "ConfigMap") | .data.status + ": " + .data.reason' "$WORK/api/team-a-dev.rlbad.yaml")
+[ "$got" = "refused: rateLimit must be on or off" ] || rl_msg="$rl_msg rlbad [$got];"
+# Mutations: a child that limits every API; a tier checked out of order; a
+# policy that lets any caller in; the debug port on the Service.
+sed 's/{{ if eq (toString $a.rateLimit) "on" }}{{ $limited = append $limited $a }}{{ end }}/{{ $limited = append $limited $a }}/' "$WORK/child.tpl" > "$WORK/mut-rl-child.tpl"
+render "$WORK/mut-rl-child.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/mut-rl-child.yaml"
+[ "$(rl_entries "$WORK/mut-rl-child.yaml")" != "$(rl_entries "$WORK/child/api-gateway-policy-team-a.yaml")" ] || rl_msg="$rl_msg a child that limits every API passes (mutation not caught);"
+sed "s/? 'gold' :/? 'silver' :/" "$WORK/child.yaml" > "$WORK/mut-rl-tier.yaml"
+[ -n "$(tier_violations "$WORK/mut-rl-tier.yaml")" ] || rl_msg="$rl_msg a tier out of order passes (mutation not caught);"
+"$YQ" e '(select(.kind == "AuthorizationPolicy" and .metadata.name == "ratelimit") | .spec.rules) = [{}]' "$WORK/bootstrap.yaml" > "$WORK/mut-rl-policy.yaml"
+[ "$(rl_objects "$WORK/mut-rl-policy.yaml")" != "$(rl_objects "$WORK/bootstrap.yaml")" ] || rl_msg="$rl_msg a policy for any caller passes (mutation not caught);"
+check ratelimit "$([ -z "$rl_msg" ] && echo 0 || echo 1)" "$rl_msg"
+
+# --- 25. tenantroutes ----------------------------------------------------------------
+rt_msg=""
+apis_cm() { # apis_cm <child render> <key>
+  K="$2" "$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .data[strenv(K)]' "$1"
+}
+allows() { per_doc 'select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null) | .metadata.name' "$1" | LC_ALL=C sort | csv; }
+# The cases: the fixture's routes and the ExternalName Service; Service e
+# gone; catalog on another port; two API routes with a False condition, one
+# message with a newline.
+"$YQ" e 'select((.kind == "Service" and .metadata.namespace == "team-a-dev" and (.metadata.name == "e" or .metadata.name == "rl")) | not)
+  | (select(.kind == "Service" and .metadata.namespace == "team-b-dev" and .metadata.name == "catalog") | .spec.ports) = [{"name": "http", "port": 9090}]
+  | (select(.kind == "HTTPRoute" and .metadata.namespace == "team-b-dev" and .metadata.name == "api.catalog") | .status) = {"parents": [{"parentRef": {"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "mto-api-gateway", "namespace": "team-b-dev"}, "controllerName": "istio.io/gateway-controller", "conditions": [{"type": "Accepted", "status": "False", "reason": "NotAllowedByListeners", "message": "line one\nline two"}, {"type": "ResolvedRefs", "status": "True", "reason": "ResolvedRefs", "message": ""}]}]}
+  | (select(.kind == "HTTPRoute" and .metadata.namespace == "team-a-dev" and .metadata.name == "api.partner") | .status) = {"parents": [{"parentRef": {"name": "mto-api-gateway", "namespace": "team-a-test"}, "conditions": [{"type": "Accepted", "status": "True", "reason": "Accepted", "message": "ok"}, {"type": "ResolvedRefs", "status": "False", "reason": "BackendNotFound", "message": "backend not found"}]}, {"parentRef": {"name": "another-gateway", "namespace": "team-a-test"}, "conditions": [{"type": "Accepted", "status": "False", "reason": "NoMatchingParent", "message": "not ours"}]}]}' "$WORK/objects.yaml" > "$WORK/objects-g3.yaml"
+printf -- '---\n' >> "$WORK/objects-g3.yaml"
+cat "$FIXTURES/routes-cases.yaml" >> "$WORK/objects-g3.yaml"
+OBJECTS="$WORK/objects-g3.yaml" render "$WORK/child.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/g3-team-a.yaml"
+OBJECTS="$WORK/objects-g3.yaml" render "$WORK/child.tpl" "$WORK/child/api-gateway-policy-team-b.ti" "$WORK/g3-team-b.yaml"
+base_a="$WORK/child/api-gateway-policy-team-a.yaml"
+NA=": no api instance made it, so no API rule allows it and it serves nothing"
+want="team-a-dev/catchall: hosts the listener's host names, paths /orders (prefix)$NA
+team-a-dev/free: hosts free.team-a.apis.example.com, paths a regular expression$NA
+team-a-dev/shadow: hosts x.team-a.apis.example.com, paths /x-v2/admin (prefix)$NA
+team-a-test/exactop: hosts orders.team-a.apis.example.com, paths /payments/list (exact)$NA"
+got=$(apis_cm "$WORK/g3-team-a.yaml" notApis)
+[ "$got" = "$want" ] || rt_msg="$rt_msg team-a notApis [$got];"
+HB="so it may get the API's calls: the API is not served until that route goes or moves (ADR-0005)"
+want_new="team-a-dev/orders: the route team-a-dev/catchall, which no api instance made, is on this API's host orders.team-a.apis.example.com and path, $HB
+team-a-dev/rloff: the backend, Service rl, is an ExternalName Service, which the extension did not make: the API is not served; publish a backend outside the cluster with externalHost (ADR-0014)
+team-a-dev/xv2: the route team-a-dev/shadow, which no api instance made, is on this API's host x.team-a.apis.example.com and path, $HB
+team-a-test/payments: the route team-a-test/exactop, which no api instance made, is on this API's host orders.team-a.apis.example.com and path, $HB"
+got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/g3-team-a.yaml" refused) | sed -n 's/^> //p' || true)
+[ "$got" = "$want_new" ] || rt_msg="$rt_msg team-a refused, new lines [$got];"
+got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/g3-team-a.yaml" refused) | grep -c '^<' || true)
+[ "$got" = 0 ] || rt_msg="$rt_msg team-a refused lost $got lines;"
+got=$(apis_cm "$WORK/g3-team-a.yaml" apis | sed 's/:.*//' | csv)
+[ "$got" = "team-a-dev/extra,team-a-dev/partner" ] || rt_msg="$rt_msg team-a apis [$got];"
+got=$(allows "$WORK/g3-team-a.yaml")
+want=$(allows "$base_a" | tr ',' '\n' | grep -vxE 'api\.(orders|xv2|payments|rloff)' | csv)
+[ "$got" = "$want" ] && [ "$got" != "$(allows "$base_a")" ] || rt_msg="$rt_msg team-a ALLOWs [$got] want [$want];"
+got=$(apis_cm "$WORK/g3-team-a.yaml" invalid)
+[ "$got" = "team-a-dev/extra: the Service e does not exist in namespace team-a-dev: the API's calls fail until it does" ] || rt_msg="$rt_msg team-a invalid [$got];"
+got=$(apis_cm "$WORK/g3-team-a.yaml" unattached)
+[ "$got" = "team-a-dev/partner: ResolvedRefs is False (BackendNotFound): backend not found" ] || rt_msg="$rt_msg team-a unattached [$got];"
+got=$(apis_cm "$WORK/g3-team-b.yaml" invalid)
+[ "$got" = "team-b-dev/catalog: the Service catalog has no port 8080 (it has 9090): the API's calls fail until it does" ] || rt_msg="$rt_msg team-b invalid [$got];"
+got=$(apis_cm "$WORK/g3-team-b.yaml" unattached)
+[ "$got" = "team-b-dev/catalog: Accepted is False (NotAllowedByListeners): line one line two" ] || rt_msg="$rt_msg team-b unattached [$got];"
+# With no route and no Service at all, a child renders, every API listed as
+# missing its Service; the gateway's own objects stay.
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: { name: unrelated, namespace: team-a-dev }\n' > "$WORK/objects-none.yaml"
+OBJECTS="$WORK/objects-none.yaml" render "$WORK/child.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/g3-none.yaml"
+got=$(apis_cm "$WORK/g3-none.yaml" invalid | sed 's/:.*//' | csv)
+got=$(echo "$got" | tr "," "\n" | LC_ALL=C sort | csv)
+[ "$got" = "team-a-dev/extra,team-a-dev/orders,team-a-dev/rloff,team-a-dev/xv2,team-a-test/payments" ] || rt_msg="$rt_msg no objects: invalid [$got];"
+[ "$(allows "$WORK/g3-none.yaml")" = "$(allows "$base_a")" ] || rt_msg="$rt_msg no objects: the ALLOWs changed;"
+# Template Operator ignoring the selector (every route and Service of the
+# cluster): the child keeps to its tenant's namespaces.
+"$YQ" ea -o=json -I=0 '[.] | {"parameters": {"routes": map(select(.kind == "HTTPRoute")), "services": map(select(.kind == "Service"))}}' "$WORK/objects-g3.yaml" > "$WORK/g3-all.json"
+render "$WORK/child.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/g3-all.yaml" -resolved "$WORK/g3-all.json"
+[ "$(grep -c 'lookalike' "$WORK/g3-all.json")" -gt 0 ] || rt_msg="$rt_msg the unfiltered list lacks the look-alike route (setup);"
+diff -q "$WORK/g3-all.yaml" "$WORK/g3-team-a.yaml" > /dev/null || rt_msg="$rt_msg every route of the cluster changes team-a's render: $(diff "$WORK/g3-team-a.yaml" "$WORK/g3-all.yaml" | grep '^>' | head -2 | tr '\n' ' ' || true);"
+# A namespace outside the mesh: only team-a's namespaces match the selector.
+bootstrap "$WORK/bootstrap-mesh.yaml" --api-versions "$VAP" --set-json 'istio.discoverySelectors=[{"matchLabels":{"stakater.com/tenant":"team-a"}}]'
+render_parent "$WORK/bootstrap-mesh.yaml" "$WORK/parent-mesh.yaml"
+pick "$WORK/parent-mesh.yaml" TemplateInstance api-gateway-policy-team-b > "$WORK/mesh-team-b.ti"
+pick "$WORK/parent-mesh.yaml" TemplateInstance api-gateway-policy-team-a > "$WORK/mesh-team-a.ti"
+render "$WORK/child.tpl" "$WORK/mesh-team-b.ti" "$WORK/mesh-team-b.yaml"
+render "$WORK/child.tpl" "$WORK/mesh-team-a.ti" "$WORK/mesh-team-a.yaml"
+got=$(apis_cm "$WORK/mesh-team-b.yaml" outsideMesh | sed 's/:.*//' | csv)
+[ "$got" = "the gateway's namespace team-b-dev is outside the mesh (istio.discoverySelectors),team-b-dev/mtls,team-b-dev/plain,team-b-dev/catalog,team-b-dev/rllocked" ] || rt_msg="$rt_msg team-b outsideMesh [$got];"
+[ -z "$(apis_cm "$WORK/mesh-team-a.yaml" outsideMesh)" ] || rt_msg="$rt_msg team-a outsideMesh [$(apis_cm "$WORK/mesh-team-a.yaml" outsideMesh)];"
+# The PodMonitor: one per gateway and per waypoint (story G.4), its pods
+# only, the metrics port.
+got=$(per_doc 'select(.kind == "PodMonitor") | .metadata.namespace + ":" + .metadata.name + ":" + (.spec.selector.matchLabels | to_entries | map(.key + "=" + .value) | join(";")) + ":" + ([.spec.podMetricsEndpoints[] | .port + .path + "@" + .interval] | join(";"))' "$WORK/child.yaml" | LC_ALL=C sort | csv)
+want=$( { for ns in n1234 team-a-test team-b-dev team-core; do echo "$ns:mto-api-gateway:gateway.networking.k8s.io/gateway-name=mto-api-gateway:metrics/stats/prometheus@30s"; done
+  for ns in n1234 team-a-dev team-a-test team-b-dev team-core; do echo "$ns:mto-api-gateway-waypoint:gateway.networking.k8s.io/gateway-name=mto-api-gateway-waypoint:metrics/stats/prometheus@30s"; done; } | LC_ALL=C sort | csv)
+[ "$got" = "$want" ] || rt_msg="$rt_msg PodMonitors [$got];"
+bootstrap "$WORK/bootstrap-nomon.yaml" --api-versions "$VAP" --set monitoring.podMonitor.enabled=false
+pick "$WORK/bootstrap-nomon.yaml" Template "$CHILD" > "$WORK/child-nomon.tpl"
+render "$WORK/child-nomon.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/child-nomon.yaml"
+[ "$(count 'select(.kind == "PodMonitor")' "$WORK/child-nomon.yaml")" = 0 ] || rt_msg="$rt_msg a PodMonitor with monitoring off;"
+# Mutations: a route with no host names never on an API's host; no namespace
+# filter in the child; an ExternalName backend served; a parent with no
+# namespace taken as the gateway's (ownns); the route of an api
+# instance the parent has not checked yet (api.pending, the extension's
+# label) taken as a hand route.
+mut_rt() { # mut_rt <label> <sed expression> <render args...>: the mutated child must render team-a differently
+  local label="$1" expr="$2"; shift 2
+  sed "$expr" "$WORK/child.tpl" > "$WORK/mut-rt.tpl"
+  if cmp -s "$WORK/mut-rt.tpl" "$WORK/child.tpl"; then rt_msg="$rt_msg mutation $label: the pattern no longer matches;"; return; fi
+  render "$WORK/mut-rt.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/mut-rt.yaml" "$@"
+  ! diff -q "$WORK/mut-rt.yaml" "$WORK/g3-team-a.yaml" > /dev/null || rt_msg="$rt_msg mutation $label not caught;"
+}
+OBJECTS="$WORK/objects-g3.yaml" mut_rt "hostless" 's/{{- $hostHit := not $hosts }}/{{- $hostHit := false }}/'
+mut_rt "no namespace filter" 's/{{- if and $r (has (toString (dig "metadata" "namespace" "" $r)) $namespaces) }}/{{- if $r }}/' -resolved "$WORK/g3-all.json"
+OBJECTS="$WORK/objects-g3.yaml" mut_rt "ExternalName served" 's/{{- else if eq (toString (dig "spec" "type" "" $svc)) "ExternalName" }}/{{- else if false }}/'
+OBJECTS="$WORK/objects-g3.yaml" mut_rt "a parent with no namespace taken as the gateway's" 's/(dig "namespace" $rns $ref)) $gwNs)/(dig "namespace" $gwNs $ref)) $gwNs)/'
+OBJECTS="$WORK/objects-g3.yaml" mut_rt "an api instance's route taken as a hand route" 's/{{- else if and $attached (not (hasKey (dig "metadata" "labels" dict $r) "api-gateway.stakater.com\/managed")) }}/{{- else if $attached }}/'
+# A route with an API's own name but not the extension's label (made before
+# admission reserved the name): not the API's route, but one that no api
+# instance made, so it holds the API back.
+"$YQ" e '(select(.kind == "HTTPRoute" and .metadata.namespace == "team-a-dev" and .metadata.name == "api.partner") | .metadata.labels) |= with_entries(select(.key != "api-gateway.stakater.com/managed"))' "$WORK/objects.yaml" > "$WORK/objects-imp.yaml"
+OBJECTS="$WORK/objects-imp.yaml" render "$WORK/child.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/g3-imp.yaml"
+[ "$(apis_cm "$WORK/g3-imp.yaml" notApis | grep -c '^team-a-dev/api.partner: ')" = 1 ] || rt_msg="$rt_msg unlabelled api.partner: notApis [$(apis_cm "$WORK/g3-imp.yaml" notApis)];"
+apis_cm "$WORK/g3-imp.yaml" refused | grep '^team-a-dev/partner: the route team-a-dev/api.partner, which no api instance made' > /dev/null || rt_msg="$rt_msg unlabelled api.partner: partner not held back;"
+case ",$(allows "$WORK/g3-imp.yaml")," in *,api.partner,*) rt_msg="$rt_msg unlabelled api.partner: partner still has its ALLOW;" ;; esac
+sed 's/{{- if eq (toString (dig "metadata" "labels" "api-gateway.stakater.com\/managed" "" $r)) "true" }}{{ $apiOf = get $apiRoutes $rid }}{{ end }}/{{- $apiOf = get $apiRoutes $rid }}/' "$WORK/child.tpl" > "$WORK/mut-imp.tpl"
+if cmp -s "$WORK/mut-imp.tpl" "$WORK/child.tpl"; then rt_msg="$rt_msg mutation name-only: the pattern no longer matches;"
+else
+  OBJECTS="$WORK/objects-imp.yaml" render "$WORK/mut-imp.tpl" "$WORK/child/api-gateway-policy-team-a.ti" "$WORK/mut-imp.yaml"
+  ! diff -q "$WORK/mut-imp.yaml" "$WORK/g3-imp.yaml" > /dev/null || rt_msg="$rt_msg mutation name-only (a route taken as the API's by its name alone) not caught;"
+fi
+check tenantroutes "$([ -z "$rt_msg" ] && echo 0 || echo 1)" "$rt_msg"
+
+# --- 26. backendlock ------------------------------------------------------------------
+# Story G.4, ADR-0007: a DENY on every backend Service of a request with the
+# lock on (also a refused one), the waypoints, the cases where the lock can't
+# work, STRICT mTLS, the team's "off" and the platform's lockedTenants.
+bl_msg=""
+ti_a="$WORK/child/api-gateway-policy-team-a.ti"
+base_a="$WORK/child/api-gateway-policy-team-a.yaml"
+locks() { per_doc 'select(.kind == "AuthorizationPolicy" and (.metadata.name | test("^mto-api-gateway-lock-"))) | .metadata.namespace + "/" + .spec.targetRefs[0].name + "=" + .metadata.annotations["api-gateway.stakater.com/apis"]' "$@" | csv; }
+waypoints() { per_doc 'select(.kind == "Gateway" and .metadata.name == "mto-api-gateway-waypoint") | .metadata.namespace' "$@" | csv; }
+set_param() { # set_param <instance> <name> <value> <out>
+  N="$2" V="$3" "$YQ" e '(.spec.parameters[] | select(.name == strenv(N)) | .value) = strenv(V)' "$1" > "$4"
+}
+param_of() { N="$2" "$YQ" e '.spec.parameters[] | select(.name == strenv(N)) | .value' "$1"; }
+LABELS_OK='{"dataplaneMode":"ambient","useWaypoint":"mto-api-gateway-waypoint","useWaypointNamespace":""}'
+# The locks: one per Service, with every request that names it; never for a
+# backend outside the cluster or a parameter read with valueFrom; a refused
+# request with both service and externalHost keeps its Service locked (extboth).
+got=$(locks "$WORK/child.yaml")
+want="team-a-dev/e=extra,team-a-dev/orders=orders,team-a-dev/rb=rlbad,team-a-dev/rl=rloff,team-a-dev/s=extboth,team-a-dev/t=tlsapi,team-a-dev/x=clash1, clash2, inject, stolen, xv2,team-a-test/orders=orders,team-a-test/payments=payments,team-b-dev/b=borrowed, dotdot,team-b-dev/catalog=catalog,team-b-dev/e=emptyvalue,team-b-dev/m=madeup,team-b-dev/rl=rllocked,team-b-dev/u=unknownparam"
+[ "$got" = "$want" ] || bl_msg="$bl_msg locks [$got];"
+got=$(per_doc 'select(.kind == "AuthorizationPolicy" and (.metadata.name | test("^mto-api-gateway-lock-"))) | .metadata.labels["stakater.com/tenant"] + " " + (.spec | del(.targetRefs) | to_json(0))' "$WORK/child.yaml" | LC_ALL=C sort -u)
+want='team-a {"action":"DENY","rules":[{"from":[{"source":{"notPrincipals":["cluster.local/ns/team-a-test/sa/mto-api-gateway-istio"]}}],"to":[{"operation":{"notPaths":["/metrics","/health","/health/live","/health/ready","/healthz"]}}]}]}
+team-b {"action":"DENY","rules":[{"from":[{"source":{"notPrincipals":["cluster.local/ns/team-b-dev/sa/mto-api-gateway-istio"]}}],"to":[{"operation":{"notPaths":["/metrics","/health","/health/live","/health/ready","/healthz"]}}]}]}'
+[ "$got" = "$want" ] || bl_msg="$bl_msg lock spec [$got];"
+got=$(per_doc 'select(.kind == "AuthorizationPolicy" and (.metadata.name | test("^mto-api-gateway-lock-"))) | (.spec.targetRefs | length | tostring) + .spec.targetRefs[0].group + .spec.targetRefs[0].kind + "=" + .metadata.name' "$WORK/child.yaml" | sed 's/=mto-api-gateway-lock-.*//' | LC_ALL=C sort -u | csv)
+[ "$got" = "1Service" ] || bl_msg="$bl_msg lock targets [$got];"
+# The waypoints: where a locked Service is, and where a label names one (idle).
+got=$(waypoints "$WORK/child.yaml")
+[ "$got" = "n1234,team-a-dev,team-a-test,team-b-dev,team-core" ] || bl_msg="$bl_msg waypoints [$got];"
+# infrastructure.labels: Istio copies them, not the Gateway's labels, onto
+# what it makes; without them it copies Template Operator's instance labels,
+# and Template Operator's webhook then refuses the Deployment's every change
+# (the waypoint can't scale or go). Only the tenant label, with the Gateway's
+# value, and the managed label.
+got=$(per_doc 'select(.kind == "Gateway" and .metadata.name == "mto-api-gateway-waypoint") | .metadata.labels["istio.io/waypoint-for"] + " " + ((.spec.infrastructure.labels["stakater.com/tenant"] == .metadata.labels["stakater.com/tenant"] and .metadata.labels["stakater.com/tenant"] != null) | tostring) + " " + (.spec | del(.infrastructure.labels["stakater.com/tenant"]) | to_json(0))' "$WORK/child.yaml" | LC_ALL=C sort -u)
+[ "$got" = 'service true {"gatewayClassName":"istio-waypoint","infrastructure":{"labels":{"api-gateway.stakater.com/managed":"true"},"parametersRef":{"group":"","kind":"ConfigMap","name":"mto-api-gateway-waypoint-infra"}},"listeners":[{"name":"mesh","port":15008,"protocol":"HBONE"}]}' ] || bl_msg="$bl_msg waypoint spec [$got];"
+got=$(per_doc 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-waypoint-infra") | .metadata.namespace + " " + (.data.horizontalPodAutoscaler | from_yaml | .spec.minReplicas + "-" + .spec.maxReplicas + "@" + .spec.metrics[0].resource.target.averageUtilization | tostring) + " pdb " + (.data.podDisruptionBudget | from_yaml | .spec.minAvailable | tostring)' "$WORK/child.yaml" | csv)
+[ "$got" = "n1234 3-5@80 pdb 1,team-a-dev 3-5@80 pdb 1,team-a-test 3-5@80 pdb 1,team-b-dev 3-5@80 pdb 1,team-core 3-5@80 pdb 1" ] || bl_msg="$bl_msg waypoint scaling [$got];"
+got=$(apis_cm "$WORK/child/api-gateway-policy-team.yaml" idleWaypoints)
+[ "$got" = "team-core: its label istio.io/use-waypoint names mto-api-gateway-waypoint, but no API with the backend lock is left there: the waypoint stays until the platform moves the label (ADR-0007)" ] || bl_msg="$bl_msg team idleWaypoints [$got];"
+for k in unlocked lockBypass idleWaypoints; do [ -z "$(apis_cm "$base_a" $k)" ] || bl_msg="$bl_msg team-a $k [$(apis_cm "$base_a" $k)];"; done
+# The idle rule reads the label's namespace too: a label that names the
+# waypoint of another namespace keeps none here; one that names its own
+# namespace keeps it.
+for c in "mesh:" "team-core:team-core"; do
+  set_param "$WORK/child/api-gateway-policy-team.ti" meshLabels "{\"team-core\":{\"dataplaneMode\":\"ambient\",\"useWaypoint\":\"mto-api-gateway-waypoint\",\"useWaypointNamespace\":\"${c%%:*}\"}}" "$WORK/bl-idle-${c%%:*}.ti"
+  render "$WORK/child.tpl" "$WORK/bl-idle-${c%%:*}.ti" "$WORK/bl-idle-${c%%:*}.yaml"
+  got="$(waypoints "$WORK/bl-idle-${c%%:*}.yaml")|$(apis_cm "$WORK/bl-idle-${c%%:*}.yaml" idleWaypoints | cut -d: -f1)"
+  [ "$got" = "${c#*:}|${c#*:}" ] || bl_msg="$bl_msg idle, label namespace ${c%%:*}: [$got];"
+done
+# The lock can't work: team-a-dev without the waypoint label, or not in the
+# ambient mesh; team-a-test naming another waypoint, or one in another
+# namespace. The APIs there are held back and listed; their locks and the
+# waypoint stay.
+CANT="the backend lock can't work"
+FIX="; the platform sets the namespace's labels through the Tenant, or the team turns the lock off (backendLock: off) (ADR-0007)"
+bl_case() { # bl_case <label> <meshLabels JSON> <expected refused lines, new> <expected ALLOWs>
+  local label="$1"
+  set_param "$ti_a" meshLabels "$2" "$WORK/bl-$label.ti"
+  render "$WORK/child.tpl" "$WORK/bl-$label.ti" "$WORK/bl-$label.yaml"
+  local got
+  got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/bl-$label.yaml" refused) | sed -n 's/^> //p' || true)
+  [ "$got" = "$3" ] || bl_msg="$bl_msg $label: refused, new lines [$got];"
+  got=$(allows "$WORK/bl-$label.yaml")
+  [ "$got" = "$4" ] || bl_msg="$bl_msg $label: ALLOWs [$got];"
+  [ "$(locks "$WORK/bl-$label.yaml")" = "$(locks "$base_a")" ] || bl_msg="$bl_msg $label: the locks changed;"
+}
+C="namespace team-a-dev has no label istio.io/use-waypoint, so no waypoint sees the calls to its Services"
+bl_case nolabel "{\"team-a-dev\":{\"dataplaneMode\":\"ambient\",\"useWaypoint\":\"\",\"useWaypointNamespace\":\"\"},\"team-a-test\":$LABELS_OK}" \
+"team-a-dev/extra: $CANT: $C$FIX
+team-a-dev/orders: $CANT: $C$FIX
+team-a-dev/rloff: $CANT: $C$FIX
+team-a-dev/xv2: $CANT: $C$FIX" "api.partner,api.payments"
+got=$(apis_cm "$WORK/bl-nolabel.yaml" outsideMesh)
+want="team-a-dev/extra: $C: $CANT, so the API is not served
+team-a-dev/orders: $C: $CANT, so the API is not served
+team-a-dev/xv2: $C: $CANT, so the API is not served
+team-a-dev/rloff: $C: $CANT, so the API is not served"
+[ "$got" = "$want" ] || bl_msg="$bl_msg nolabel: outsideMesh [$got];"
+[ "$(waypoints "$WORK/bl-nolabel.yaml")" = "team-a-dev,team-a-test" ] || bl_msg="$bl_msg nolabel: waypoints [$(waypoints "$WORK/bl-nolabel.yaml")];"
+C="namespace team-a-dev is not in the ambient mesh (its label istio.io/dataplane-mode is not ambient)"
+bl_case noambient "{\"team-a-dev\":{\"dataplaneMode\":\"\",\"useWaypoint\":\"mto-api-gateway-waypoint\",\"useWaypointNamespace\":\"\"},\"team-a-test\":$LABELS_OK}" \
+"team-a-dev/extra: $CANT: $C$FIX
+team-a-dev/orders: $CANT: $C$FIX
+team-a-dev/rloff: $CANT: $C$FIX
+team-a-dev/xv2: $CANT: $C$FIX" "api.partner,api.payments"
+bl_case otherwp "{\"team-a-dev\":$LABELS_OK,\"team-a-test\":{\"dataplaneMode\":\"ambient\",\"useWaypoint\":\"other\",\"useWaypointNamespace\":\"\"}}" \
+"team-a-test/payments: $CANT: the labels of namespace team-a-test name the waypoint team-a-test/other, not team-a-test/mto-api-gateway-waypoint$FIX" \
+"api.extra,api.orders,api.partner,api.rloff,api.xv2"
+bl_case otherns "{\"team-a-dev\":$LABELS_OK,\"team-a-test\":{\"dataplaneMode\":\"ambient\",\"useWaypoint\":\"mto-api-gateway-waypoint\",\"useWaypointNamespace\":\"mesh\"}}" \
+"team-a-test/payments: $CANT: the labels of namespace team-a-test name the waypoint mesh/mto-api-gateway-waypoint, not team-a-test/mto-api-gateway-waypoint$FIX" \
+"api.extra,api.orders,api.partner,api.rloff,api.xv2"
+# A namespace with a waypoint of its own (backendLock.existingWaypoints), in
+# the same namespace or another: no waypoint of the extension there, and the
+# label must name that one.
+bootstrap "$WORK/bootstrap-ew.yaml" --api-versions "$VAP" --set-json 'backendLock.existingWaypoints={"team-a-test":"shared","team-a-dev":"mesh/wp"}'
+pick "$WORK/bootstrap-ew.yaml" Template "$CHILD" > "$WORK/child-ew.tpl"
+set_param "$ti_a" meshLabels '{"team-a-dev":{"dataplaneMode":"ambient","useWaypoint":"wp","useWaypointNamespace":"mesh"},"team-a-test":{"dataplaneMode":"ambient","useWaypoint":"shared","useWaypointNamespace":""}}' "$WORK/bl-ew.ti"
+render "$WORK/child-ew.tpl" "$WORK/bl-ew.ti" "$WORK/bl-ew.yaml"
+[ "$(allows "$WORK/bl-ew.yaml")" = "$(allows "$base_a")" ] || bl_msg="$bl_msg existing: ALLOWs [$(allows "$WORK/bl-ew.yaml")];"
+[ -z "$(waypoints "$WORK/bl-ew.yaml")" ] || bl_msg="$bl_msg existing: waypoints [$(waypoints "$WORK/bl-ew.yaml")];"
+[ "$(locks "$WORK/bl-ew.yaml")" = "$(locks "$base_a")" ] || bl_msg="$bl_msg existing: the locks changed;"
+render "$WORK/child-ew.tpl" "$ti_a" "$WORK/bl-ew-ours.yaml"
+got=$(apis_cm "$WORK/bl-ew-ours.yaml" refused | grep -c "name the waypoint team-a-dev/mto-api-gateway-waypoint, not mesh/wp\|name the waypoint team-a-test/mto-api-gateway-waypoint, not team-a-test/shared" || true)
+[ "$got" = 5 ] || bl_msg="$bl_msg existing, labels naming ours: $got APIs held back, want 5;"
+# A backend Service with a waypoint label of its own: listed, held back.
+"$YQ" e '(select(.kind == "Service" and .metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .metadata.labels) = {"istio.io/use-waypoint": "none"}' "$WORK/objects.yaml" > "$WORK/objects-bypass.yaml"
+OBJECTS="$WORK/objects-bypass.yaml" render "$WORK/child.tpl" "$ti_a" "$WORK/bl-bypass.yaml"
+[ "$(apis_cm "$WORK/bl-bypass.yaml" lockBypass)" = "team-a-dev/orders: the Service orders carries istio.io/use-waypoint=none, so its calls may skip the waypoint" ] || bl_msg="$bl_msg bypass: lockBypass [$(apis_cm "$WORK/bl-bypass.yaml" lockBypass)];"
+got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/bl-bypass.yaml" refused) | sed -n 's/^> //p' || true)
+[ "$got" = "team-a-dev/orders: the Service orders carries a waypoint label of its own, so its calls may skip the backend lock: the API is not served until the label goes (ADR-0007)" ] || bl_msg="$bl_msg bypass: refused [$got];"
+# A headless backend Service: calls go to the pods' addresses and skip the
+# waypoint (measured on the kind lab, 2026-12-05): listed, held back.
+"$YQ" e '(select(.kind == "Service" and .metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .spec.clusterIP) = "None"' "$WORK/objects.yaml" > "$WORK/objects-headless.yaml"
+OBJECTS="$WORK/objects-headless.yaml" render "$WORK/child.tpl" "$ti_a" "$WORK/bl-headless.yaml"
+[ "$(apis_cm "$WORK/bl-headless.yaml" lockBypass)" = "team-a-dev/orders: the Service orders is headless (clusterIP: None), so its calls go to the pods' addresses and skip the waypoint" ] || bl_msg="$bl_msg headless: lockBypass [$(apis_cm "$WORK/bl-headless.yaml" lockBypass)];"
+got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/bl-headless.yaml" refused) | sed -n 's/^> //p' || true)
+[ "$got" = "team-a-dev/orders: the Service orders is headless (clusterIP: None): calls to it go straight to its pods and skip the backend lock, so the API is not served; give the API a Service with a cluster IP, or turn the lock off (backendLock: off) (ADR-0007)" ] || bl_msg="$bl_msg headless: refused [$got];"
+# A locked Service that Istio has not bound to its waypoint (the waypoint
+# starts, or has no ready pod): listed in lockNotReady, never held back.
+# Bound, or with no condition: not listed.
+wb() { # wb <status> -> objects.yaml with that WaypointBound condition on team-a-dev/orders
+  S="$1" "$YQ" e '(select(.kind == "Service" and .metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .status.conditions) = [{"type": "istio.io/WaypointBound", "status": strenv(S), "reason": "WaypointIsNotReady"}]' "$WORK/objects.yaml"
+}
+wb False > "$WORK/objects-wpnr.yaml"
+OBJECTS="$WORK/objects-wpnr.yaml" render "$WORK/child.tpl" "$ti_a" "$WORK/bl-wpnr.yaml"
+[ "$(apis_cm "$WORK/bl-wpnr.yaml" lockNotReady)" = "team-a-dev/orders (orders): Istio has not bound the Service to its waypoint (WaypointIsNotReady), so calls to it skip the backend lock until it does" ] || bl_msg="$bl_msg not ready: lockNotReady [$(apis_cm "$WORK/bl-wpnr.yaml" lockNotReady)];"
+[ "$(apis_cm "$WORK/bl-wpnr.yaml" refused)" = "$(apis_cm "$base_a" refused)" ] || bl_msg="$bl_msg not ready: an API was held back;"
+wb True > "$WORK/objects-wpok.yaml"
+OBJECTS="$WORK/objects-wpok.yaml" render "$WORK/child.tpl" "$ti_a" "$WORK/bl-wpok.yaml"
+[ -z "$(apis_cm "$WORK/bl-wpok.yaml" lockNotReady)" ] && [ -z "$(apis_cm "$base_a" lockNotReady)" ] || bl_msg="$bl_msg bound or no condition: lockNotReady not empty;"
+# STRICT mTLS for team-a: a PeerAuthentication on the pods of each locked
+# Service that exists, with its selector; a Service with no selector holds
+# its API back.
+bootstrap "$WORK/bootstrap-strict.yaml" --api-versions "$VAP" --set-json 'backendLock.strictMtlsTenants=["team-a"]'
+pick "$WORK/bootstrap-strict.yaml" Template "$CHILD" > "$WORK/child-strict.tpl"
+render "$WORK/child-strict.tpl" "$ti_a" "$WORK/bl-strict.yaml"
+render "$WORK/child-strict.tpl" "$WORK/child/api-gateway-policy-team-b.ti" "$WORK/bl-strict-b.yaml"
+got=$(per_doc 'select(.kind == "PeerAuthentication") | .metadata.namespace + "/" + .metadata.name + " " + (.spec | to_json(0))' "$WORK/bl-strict.yaml" "$WORK/bl-strict-b.yaml" | csv)
+want=""
+for x in team-a-dev/e:e team-a-dev/orders:orders team-a-dev/rl:rl team-a-dev/x:x team-a-test/payments:payments; do
+  want="$want,${x%%:*} {\"selector\":{\"matchLabels\":{\"app\":\"${x##*:}\"}},\"mtls\":{\"mode\":\"STRICT\"}}"
+done
+want=$(echo "${want#,}" | sed 's|team-a-dev/\([a-z]*\) |team-a-dev/mto-api-gateway-lock-\1 |g; s|team-a-test/\([a-z]*\) |team-a-test/mto-api-gateway-lock-\1 |g')
+[ "$got" = "$want" ] || bl_msg="$bl_msg strict: PeerAuthentications [$got];"
+"$YQ" e 'del(select(.kind == "Service" and .metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .spec.selector)' "$WORK/objects.yaml" > "$WORK/objects-nosel.yaml"
+OBJECTS="$WORK/objects-nosel.yaml" render "$WORK/child-strict.tpl" "$ti_a" "$WORK/bl-nosel.yaml"
+[ "$(apis_cm "$WORK/bl-nosel.yaml" invalid)" = "team-a-dev/orders: the Service orders has no selector, so STRICT mTLS (backendLock.strictMtlsTenants) can't select its pods" ] || bl_msg="$bl_msg strict, no selector: invalid [$(apis_cm "$WORK/bl-nosel.yaml" invalid)];"
+apis_cm "$WORK/bl-nosel.yaml" refused | grep -x "team-a-dev/orders: the Service orders has no selector, so STRICT mTLS can't select its pods: the API is not served (ADR-0007)" > /dev/null || bl_msg="$bl_msg strict, no selector: not held back;"
+cat "$WORK/bl-strict.yaml" "$WORK/bl-strict-b.yaml" > "$WORK/bl-crs.yaml"
+want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io)/")))' "$WORK/bl-crs.yaml")
+{ (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_crd" "$CRDS" "$WORK/bl-crs.yaml") > "$WORK/bl-crd.out" 2>&1 && grep -q "^OK $want_crd " "$WORK/bl-crd.out"; } \
+  || bl_msg="$bl_msg the STRICT renders fail the CRDs: $(tr '\n' ' ' < "$WORK/bl-crd.out" | cut -c1-300);"
+# The team's "off": no lock for a Service only its API names; a Service
+# another request locks stays locked.
+apis_off=$(param_of "$ti_a" apis | "$YQ" -p=json -o=json -I=0 '(.[] | select(.name == "rloff" or .name == "xv2") | .backendLock) = "off"')
+set_param "$ti_a" apis "$apis_off" "$WORK/bl-off.ti"
+render "$WORK/child.tpl" "$WORK/bl-off.ti" "$WORK/bl-off.yaml"
+got=$(locks "$WORK/bl-off.yaml")
+want="team-a-dev/e=extra,team-a-dev/orders=orders,team-a-dev/rb=rlbad,team-a-dev/s=extboth,team-a-dev/t=tlsapi,team-a-dev/x=clash1, clash2, inject, stolen,team-a-test/orders=orders,team-a-test/payments=payments"
+[ "$got" = "$want" ] || bl_msg="$bl_msg off: locks [$got] want [$want];"
+got=$(apis_cm "$WORK/bl-off.yaml" unlocked)
+want="team-a-dev/xv2: the team turned the backend lock off (backendLock: off), but the Service x stays locked for clash1, clash2, inject, stolen
+team-a-dev/rloff: the team turned the backend lock off (backendLock: off): any caller in the cluster can call the Service rl directly, so the backend must check the caller itself"
+[ "$got" = "$want" ] || bl_msg="$bl_msg off: unlocked [$got];"
+[ "$(allows "$WORK/bl-off.yaml")" = "$(allows "$base_a")" ] || bl_msg="$bl_msg off: the ALLOWs changed;"
+# The platform locks team-a: an api request's "off" is refused, its lock
+# stays, and both its status and the tenant's say why.
+"$YQ" e '(.parameters.templateInstances[] | select(.metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .spec.parameters) += [{"name": "backendLock", "value": "off"}]
+  | (.parameters.templateInstances[].spec.parameters[] | select(.name == "backendLock") | .value) style="double"' "$PARAMS" > "$WORK/params-off.yaml"
+grep -q 'name: backendLock' "$WORK/params-off.yaml" || bl_msg="$bl_msg setup: no backendLock off in the parameters;"
+for v in open locked; do
+  if [ "$v" = locked ]; then bootstrap "$WORK/bootstrap-$v.yaml" --api-versions "$VAP" --set-json 'backendLock.lockedTenants=["team-a"]'; else cp "$WORK/bootstrap.yaml" "$WORK/bootstrap-$v.yaml"; fi
+  pick "$WORK/bootstrap-$v.yaml" Template "$RELEASE-parent" > "$WORK/parent-$v.tpl"
+  pick "$WORK/bootstrap-$v.yaml" TemplateInstance "$RELEASE-parent" > "$WORK/parent-$v.ti"
+  render "$WORK/parent-$v.tpl" "$WORK/parent-$v.ti" "$WORK/parent-$v.yaml" -resolved "$WORK/params-off.yaml"
+  pick "$WORK/parent-$v.yaml" Template api > "$WORK/api-$v.tpl"
+  TNS=team-a-dev TN=orders "$YQ" e '.parameters.templateInstances[] | select(.metadata.namespace == strenv(TNS) and .metadata.name == strenv(TN)) | .apiVersion = "templates.v2.stakater.com/v2alpha1" | .kind = "TemplateInstance"' "$WORK/params-off.yaml" > "$WORK/api-$v.ti"
+  render "$WORK/api-$v.tpl" "$WORK/api-$v.ti" "$WORK/api-$v.yaml"
+  pick "$WORK/parent-$v.yaml" TemplateInstance api-gateway-policy-team-a > "$WORK/child-$v.ti"
+  render "$WORK/child.tpl" "$WORK/child-$v.ti" "$WORK/child-$v.yaml"
+done
+got=$("$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "api.orders") | .data.backendLock' "$WORK/api-open.yaml")
+[ "$got" = "off: the team turned it off (backendLock: off)" ] || bl_msg="$bl_msg open: api.orders backendLock [$got];"
+locks "$WORK/child-open.yaml" | tr ',' '\n' | grep '^team-a-dev/orders=' > /dev/null && bl_msg="$bl_msg open: orders still locked;"
+got=$("$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "api.orders") | .data.backendLock' "$WORK/api-locked.yaml")
+[ "$got" = "on: backendLock off is refused: the platform keeps the backend lock on for tenant team-a" ] || bl_msg="$bl_msg locked: api.orders backendLock [$got];"
+locks "$WORK/child-locked.yaml" | tr ',' '\n' | grep -x 'team-a-dev/orders=orders' > /dev/null || bl_msg="$bl_msg locked: orders not locked;"
+apis_cm "$WORK/child-locked.yaml" unlocked | grep -x "team-a-dev/orders: backendLock off is refused: the platform keeps the backend lock on for tenant team-a" > /dev/null || bl_msg="$bl_msg locked: unlocked [$(apis_cm "$WORK/child-locked.yaml" unlocked)];"
+# Mutations: each must change the render of its case.
+mut_bl() { # mut_bl <label> <sed expression> <instance> <unmutated render> [render args]
+  local label="$1" expr="$2" ti="$3" want="$4"; shift 4
+  sed "$expr" "$WORK/child.tpl" > "$WORK/mut-bl.tpl"
+  if cmp -s "$WORK/mut-bl.tpl" "$WORK/child.tpl"; then bl_msg="$bl_msg mutation $label: the pattern no longer matches;"; return; fi
+  render "$WORK/mut-bl.tpl" "$ti" "$WORK/mut-bl.yaml" "$@"
+  ! diff -q "$WORK/mut-bl.yaml" "$want" > /dev/null || bl_msg="$bl_msg mutation $label not caught;"
+}
+mut_bl "ALLOW for DENY" 's/^\( *\)action: DENY$/\1action: ALLOW/' "$ti_a" "$base_a"
+mut_bl "paths for notPaths" 's/notPaths: {{ $bl.publicPaths/paths: {{ $bl.publicPaths/' "$ti_a" "$base_a"
+mut_bl "the tenant for the gateway namespace" 's|"%s/ns/%s/sa/mto-api-gateway-istio" $bl.trustDomain $gwNs|"%s/ns/%s/sa/mto-api-gateway-istio" $bl.trustDomain $tenant|' "$ti_a" "$base_a"
+mut_bl "refused requests unlocked" 's/{{- range $a := concat $apis (mustFromJson $p.lockOnly) }}/{{- range $a := $apis }}/' "$ti_a" "$base_a"
+mut_bl "idle ignores the label's namespace" 's/ (has (toString (dig "useWaypointNamespace" "" $ml)) (list "" $ns))//' "$WORK/bl-idle-mesh.ti" "$WORK/bl-idle-mesh.yaml"
+mut_bl "no idle waypoint" 's/{{- if and (eq (toString (dig "useWaypoint" "" $ml)) $ourWp)/{{- if and false/' "$WORK/child/api-gateway-policy-team.ti" "$WORK/child/api-gateway-policy-team.yaml"
+mut_bl "the waypoint's name unchecked" 's/{{- else if ne $have $want }}/{{- else if false }}/' "$WORK/bl-otherwp.ti" "$WORK/bl-otherwp.yaml"
+mut_bl "the ambient label unchecked" 's/{{- else if ne (toString (dig "dataplaneMode" "" $ml)) "ambient" }}/{{- else if false }}/' "$WORK/bl-noambient.ti" "$WORK/bl-noambient.yaml"
+OBJECTS="$WORK/objects-bypass.yaml" mut_bl "a Service's own waypoint label ignored" 's/{{- if $bypass }}/{{- if false }}/' "$ti_a" "$WORK/bl-bypass.yaml"
+OBJECTS="$WORK/objects-wpnr.yaml" mut_bl "an unbound Service not reported" 's/(ne (toString (dig "status" "" $cond)) "True")/false/' "$ti_a" "$WORK/bl-wpnr.yaml"
+mut_bl "the team's off ignored" 's/{{- if and (not $a.external) (ne (toString $a.backendLock) "off") }}/{{- if not $a.external }}/' "$WORK/bl-off.ti" "$WORK/bl-off.yaml"
+check backendlock "$([ -z "$bl_msg" ] && echo 0 || echo 1)" "$bl_msg"
+
+# --- 27. reserved (mutation-tested) -------------------------------------------
+# Every object the team's Templates and the child render in a tenant namespace
+# is guarded by the admission policies: it has the label
+# api-gateway.stakater.com/managed=true (no-adoption), its kind is one the
+# policies match, and, for a kind reserved-names matches, its name is a
+# reserved name, so a team can't create it first.
+rs_msg=""
+root_ns=$("$YQ" e '.istio.rootNamespace' "$BOOTSTRAP/values.yaml")
+na_kinds=$(vap mto-api-gateway-no-adoption '.spec.matchConstraints.resourceRules[0].resources[]')
+rn_kinds=$(vap mto-api-gateway-reserved-names '.spec.matchConstraints.resourceRules[0].resources[]')
+reserved_violations() { # reserved_violations <file...> -> one line per object a policy does not guard
+  per_doc "select(.kind != null and .metadata.namespace != \"$NS\" and .metadata.namespace != \"$root_ns\") | .kind + \" \" + .metadata.namespace + \"/\" + .metadata.name + \" \" + (.metadata.labels[\"api-gateway.stakater.com/managed\"] // \"-\")" "$@" \
+    | while read -r kind obj managed; do
+        k=$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')
+        if [ "${#k}" -gt 1 ] && [ "${k%y}" != "$k" ] && ! grep -q '[aeiou]' <<< "${k: -2:1}"; then plural="${k%y}ies"; else plural="${k}s"; fi
+        name="${obj#*/}"
+        [ "$managed" = "true" ] || echo "$kind $obj has no label api-gateway.stakater.com/managed=true"
+        grep -qx "$plural" <<< "$na_kinds" || echo "$kind $obj: the admission policies do not match $plural"
+        if grep -qx "$plural" <<< "$rn_kinds"; then
+          case "$kind" in ConfigMap|HTTPRoute|AuthorizationPolicy|ServiceEntry|DestinationRule) api_name='^api\.[a-z0-9-]+(\.external)?$' ;; *) api_name='^$' ;; esac
+          grep -Eq "^mto-api-|$api_name" <<< "$name" || echo "$kind $obj: the name is not reserved"
+        fi
+      done
+}
+rendered="$WORK/team.yaml $WORK/team-certs.yaml $WORK/api.yaml $WORK/child.yaml"
+# shellcheck disable=SC2086 # the list of files splits on spaces
+n_rs=$(count "select(.kind != null and .metadata.namespace != \"$NS\" and .metadata.namespace != \"$root_ns\")" $rendered)
+[ "$n_rs" -gt 0 ] || rs_msg="$rs_msg no object rendered in a tenant namespace;"
+[ -n "$na_kinds" ] && [ -n "$rn_kinds" ] || rs_msg="$rs_msg the admission kinds are empty;"
+# shellcheck disable=SC2086
+v=$(reserved_violations $rendered | head -5 | csv)
+[ -z "$v" ] || rs_msg="$rs_msg $v;"
+# Mutations: a route with a team-style name; an object without the label.
+"$YQ" e '(select(.kind == "HTTPRoute") | .metadata.name) |= sub("^api\\.", "")' "$WORK/api.yaml" > "$WORK/mut-rs-name.yaml"
+[ -n "$(reserved_violations "$WORK/mut-rs-name.yaml")" ] || rs_msg="$rs_msg a route named without api. passes (mutation not caught);"
+"$YQ" e 'del(select(.kind == "Gateway") | .metadata.labels["api-gateway.stakater.com/managed"])' "$WORK/team.yaml" > "$WORK/mut-rs-label.yaml"
+[ -n "$(reserved_violations "$WORK/mut-rs-label.yaml")" ] || rs_msg="$rs_msg a Gateway without the label passes (mutation not caught);"
+check reserved "$([ -z "$rs_msg" ] && echo 0 || echo 1)" "$rs_msg (objects=$n_rs)"
+
+# --- 28. alerts (the waypoint alert, ADR-0007) --------------------------------
+# Off by default. On: one PrometheusRule, for the Deployment of the waypoint
+# Gateway the child renders. Without the API: refused. Its logic runs in
+# promtool (hack/render-fixtures/waypoint-alert-test.yaml) when installed.
+al_msg=""
+PROMRULE="monitoring.coreos.com/v1/PrometheusRule"
+[ "$(count 'select(.kind == "PrometheusRule")' "$WORK/bootstrap.yaml")" = 0 ] || al_msg="$al_msg a PrometheusRule by default;"
+bootstrap "$WORK/bootstrap-alert.yaml" --api-versions "$VAP" --api-versions "$PROMRULE" --set monitoring.waypointAlert.enabled=true --set monitoring.waypointAlert.labels.role=alerts
+got=$(per_doc 'select(.kind == "PrometheusRule") | .metadata.namespace + "/" + .metadata.name + " " + .metadata.labels.role + " " + (.spec.groups[0].rules[0] | .alert + " " + .for + " " + .labels.severity)' "$WORK/bootstrap-alert.yaml" | csv)
+[ "$got" = "$NS/mto-api-gateway-waypoints alerts MtoApiGatewayWaypointDown 5m warning" ] || al_msg="$al_msg rule [$got];"
+wp=$(per_doc 'select(.kind == "Gateway" and .spec.gatewayClassName == "istio-waypoint") | .metadata.name' "$WORK/child.yaml" | LC_ALL=C sort -u | csv)
+expr=$("$YQ" e 'select(.kind == "PrometheusRule") | .spec.groups[0].rules[0].expr' "$WORK/bootstrap-alert.yaml")
+[ -n "$wp" ] && [ "$wp" = "$(printf '%s' "$expr" | sed -n 's/.*deployment="\([^"]*\)".*/\1/p')" ] || al_msg="$al_msg the rule watches [$expr], the waypoints are [$wp];"
+if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" --api-versions "$PODMON" --api-versions "$VAP" --set monitoring.waypointAlert.enabled=true > /dev/null 2> "$WORK/alert.err"; then
+  al_msg="$al_msg renders without the PrometheusRule API;"
+elif ! grep -q "has no PrometheusRule API" "$WORK/alert.err"; then
+  al_msg="$al_msg without the API it fails for another reason: $(first "$WORK/alert.err");"
+fi
+if command -v promtool > /dev/null; then
+  "$YQ" e 'select(.kind == "PrometheusRule") | .spec' "$WORK/bootstrap-alert.yaml" > "$WORK/rules.yaml"
+  cp "$FIXTURES/waypoint-alert-test.yaml" "$WORK/"
+  (cd "$WORK" && promtool test rules waypoint-alert-test.yaml) > "$WORK/promtool.out" 2>&1 || al_msg="$al_msg promtool: $(grep -m1 -A3 FAILED "$WORK/promtool.out" | tr '\n' ' ');"
+else
+  echo "note alerts: promtool is not installed, so the alert's logic did not run"
+fi
+check alerts "$([ -z "$al_msg" ] && echo 0 || echo 1)" "$al_msg"
+
+echo
+if [ "$fails" -gt 0 ]; then
+  echo "chart-render-tests: $fails check(s) failed"
+  exit 1
+fi
+echo "chart-render-tests: all checks passed"

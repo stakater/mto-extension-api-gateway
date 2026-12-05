@@ -27,6 +27,23 @@ Phases → milestones → user stories. **Every story delivers a demo-able outco
 | **2 · Trustworthy** | Status and preflight, lifecycle, admission, migration from per-API gateways, an upgrade test — ready for a design partner. |
 | **3 · Complete** | RHBK roles from the route, a second gateway for a tenant only if a need arises (G.12), observability per tenant, docs. |
 
+## Drops for the pilot
+
+The first pilot team tests on a test cluster in drops, so it can start
+early (agreed 2026-12-04). A drop groups stories; each story keeps its own
+status below. A drop is ready when its stories pass `make verify` and the kind
+lab, and [`test-cluster.md`](test-cluster.md) works on the test cluster.
+
+| Drop | Stories | The pilot team can |
+|---|---|---|
+| 1 | G.21, G.29, G.2, G.13, G.26, G.24, G.18 (simple form: one passthrough `Route` per API host) | ask for its gateway, publish an API, call it with a token |
+| 2 | G.5, G.25, G.4, G.16, G.3, G.6 | limit the rate, tune its gateway, lock its backends, use backends outside the cluster, read the full status |
+| 3 | G.8, G.28, G.7 | all of admission, versions and lifecycle |
+
+Drop 1 already has the parts of G.8 and G.28 it needs: the required `version`
+(only `1.0.0`) and the admission policy for requests. Migration (G.9), the
+upgrade suite (G.10) and Phase 3 are in no drop yet.
+
 ---
 
 ## Phase 0 — Prove the ground
@@ -252,14 +269,16 @@ Done: per backend namespace with a locked API, a waypoint
 Istio `AuthorizationPolicy` on the Service, enforced by the waypoint: `DENY`
 every path but `backendLock.publicPaths` from every identity but the tenant
 gateway's (ADR-0007); the team's `backendLock: "off"` and
-`backendLock.lockedTenants`; a backend that can't be locked (no selector,
-`ExternalName`, a namespace outside the mesh or without a waypoint label)
-gets no API rule and is listed; `backendLock.strictMtlsTenants`: a STRICT
+`backendLock.lockedTenants`; a request the platform refused keeps its lock; a
+backend that can't be locked (`ExternalName`, a namespace outside the mesh
+or without the ambient and waypoint labels, a Service with a waypoint label
+of its own, for a STRICT tenant a Service with no selector) gets no API rule
+and is listed; `backendLock.strictMtlsTenants`: a STRICT
 `PeerAuthentication` on the pods of each locked Service of those tenants
 (ADR-0007); `backendLock.existingWaypoints` (no waypoint of ours where a
 namespace keeps its own, also one in another namespace); the waypoint kept
 while the namespace's label names it; the label's value checked; the
-statuses `lock-bypass` and `idle-waypoints`; live: `intruder` refused through the Service,
+statuses `lockBypass`, `idleWaypoints` and `unlocked`; live: `intruder` refused through the Service,
 also after an extra `ALLOW`; the open paths, probes and monitoring work; the
 gateway allowed; calls to a pod's IP recorded (Q21); with STRICT, `outsider`
 refused and probes passing. Satisfies **AC-ISO-5**,
@@ -307,7 +326,8 @@ Redis as one server or Sentinel, its address and Secret as values); the
 configuration `ConfigMap` named by a hash of its content, and the image
 pinned by the digest of a multi-arch image (S1); the ServiceAccount
 `ratelimit`, `appProtocol: grpc`, no debug port on the Service, and an
-`AuthorizationPolicy` that lets only tenant gateways call it; one replica
+`AuthorizationPolicy` that lets only tenant gateways call it (each tenant's
+child allows its own gateway's exact identity); one replica
 allowed on a small cluster, with no disruption budget then; a Redis password
 change restarts it (`rateLimit.redis.passwordRevision`); fail open by
 default; the
@@ -328,8 +348,8 @@ my access logs and traces myself, so that I don't wait for the platform team
 for settings that can't weaken security.
 
 Done: the `api-gateway` Template declares the four optional parameters
-`claimHeaders`, `correlationId`, `accessLog` and `traceHeaders`; the child
-reads them from the owner request (ADR-0012), validates each value, renders the claim-header extras, the
+`claimHeaders`, `correlationId`, `accessLog` and `traceHeaders`; the parent
+reads them from the owner request and checks each value (ADR-0012); the child renders the claim-header extras, the
 correlation-ID `EnvoyFilter` and the `Telemetry` (with the platform's trace
 sampling rate, default 100 %, and trace tags for the correlation header and
 every claim header, as today); mapped claims optional, only `azp` required;
