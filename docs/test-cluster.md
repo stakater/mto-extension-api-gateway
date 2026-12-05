@@ -289,6 +289,20 @@ the output to the team that builds the extension.
   gateway's service account there: that pod passes the tenant's backend
   locks, and it may call the rate limit service and use up the counters of
   any tenant. Admission closes this in a later drop (story G.8).
+- **Hosts on the router.** A tenant user who may make `Route`s with a host
+  of their choice can make one for another tenant's API host before that
+  API is published. The router keeps the oldest `Route` for a host, so the
+  extension's `Route` for that API is not admitted. Until admission refuses
+  such `Route`s (story G.23), let the router that serves the base domain
+  admit only the extension's `Route`s: give its `IngressController` a
+  `routeSelector` on the label `api-gateway.stakater.com/managed: "true"`.
+  Only Template Operator can make an object with that label.
+- **Certificates for API hosts.** A cluster-wide issuer (the default
+  `gateway.tls.certManager.issuerRef` is a `ClusterIssuer`) signs a
+  `Certificate` in any namespace. A tenant that may make `Certificate`s can
+  then get one for another tenant's API host. Use an issuer that signs only
+  each tenant's own names (for example with cert-manager's approver policy),
+  or the certificates the platform provides as Secrets.
 - **Team routes.** A team may make its own `HTTPRoute` to its tenant's
   gateway. Such a route can't skip the token check or the API rules, but it
   can add header filters to an API's host and path. Admission refuses these

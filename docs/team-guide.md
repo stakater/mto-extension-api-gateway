@@ -14,8 +14,11 @@ namespace, with your own login.
 
 You need:
 
-- the role of a tenant owner or editor in your tenant's namespaces: with it,
-  you can create the requests of this guide;
+- the role of a tenant owner or editor in your tenant's namespaces, and the
+  right to create `TemplateInstance`s there. The chart grants that right to
+  those roles only when the platform team turns it on
+  (`teamAccess.templateInstances`). If `oc apply` answers "forbidden", ask
+  your platform team;
 - `oc` (or `kubectl`) logged in as yourself;
 - a backend `Service` in one of your tenant's namespaces;
 - a client in your identity provider that can get tokens, and someone who can

@@ -112,6 +112,14 @@
 #                    existingWaypoints entry), or its Service has a waypoint
 #                    label of its own; STRICT mTLS; the team's "off" and the
 #                    platform's lockedTenants. Mutation-tested.
+#  27. reserved     — story G.29: in a tenant namespace, only Template Operator
+#                    makes an object with a name the extension renders
+#                    (mto-api-*, api.<api>, api.<api>.external).
+#                    Mutation-tested.
+#  28. alerts       — ADR-0007: the optional waypoint alert, only when it is on
+#                    and the cluster has the PrometheusRule API, on the
+#                    waypoints the extension makes; its unit test with promtool
+#                    when promtool is installed.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -710,6 +718,10 @@ must_fail "an empty base domain" "gateway.baseDomain" "${V[@]}" --set gateway.ba
 must_fail "a base domain with a wildcard" "gateway.baseDomain" "${V[@]}" --set gateway.baseDomain='*.example.com'
 must_fail "a gateway class setting" "className" "${V[@]}" --set gateway.className=openshift-default
 must_fail "sync off" "templateSync.mode" "${V[@]}" --set templateSync.mode=off
+# These reach CEL string literals and YAML keys as they are.
+must_fail "a quote in Template Operator's account" "templateOperator.serviceAccountName" "${V[@]}" --set "templateOperator.serviceAccountName=to' || true || '"
+must_fail "a quote in Template Operator's namespace" "templateOperator.namespace" "${V[@]}" --set "templateOperator.namespace=x' || true || '"
+must_fail "a tenant label key with a colon" "tenantLabelKey" "${V[@]}" --set "tenantLabelKey=a: b"
 must_fail "minReplicas 1" "minReplicas" "${V[@]}" --set gateway.autoscaling.minReplicas=1
 must_fail "max below min" "maxReplicas" "${V[@]}" --set gateway.autoscaling.minReplicas=4 --set gateway.autoscaling.maxReplicas=3
 must_fail "an http issuer" "auth.issuers.shared.url" "${V[@]}" --set auth.issuers.shared.url=http://sso.example.com/realms/apis
@@ -1126,13 +1138,16 @@ settings_cases "$WORK/settings-mut.tpl" "$WORK/settings-mut.yaml"
 n_mut=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-mut.yaml" | wc -l | tr -d ' ')
 [ "$n_mut" -lt "$n_want" ] || set_msg="$set_msg a check that allows 6 claim headers passes every case (mutation not caught);"
 # The fixtures through the parent: team-a's owner request sets every setting,
-# team-b's are all refused, n1234 reads claimHeaders with valueFrom, and
-# team-a-dev's second request (not the owner) sets one that must not count.
+# team-b's are all refused (its claimHeaders header X_Team_B is still
+# stripped), n1234 reads claimHeaders with valueFrom, and team-a-dev's second
+# request (not the owner) sets one that must not count.
 A="$WORK/child/api-gateway-policy-team-a.yaml"; B="$WORK/child/api-gateway-policy-team-b.yaml"; N="$WORK/child/api-gateway-policy-1234.yaml"
 strip_of() { per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-strip-headers") | [.spec.configPatches[0].patch.value.typed_config.mutations.request_mutations[].remove] | join(",")' "$1"; }
 got=$(strip_of "$A"); want="x-sub,x_sub,x-roles,x_roles,x-client,x_client,x-subject,x_subject,x-old-client,x_old_client"
 [ "$got" = "$want" ] || set_msg="$set_msg team-a strip [$got] want [$want];"
-for f in "$B" "$N" "$WORK/child/api-gateway-policy-team.yaml"; do
+got=$(strip_of "$B"); want="x-sub,x_sub,x-roles,x_roles,x-team-b,x_team_b,x-old-client,x_old_client"
+[ "$got" = "$want" ] || set_msg="$set_msg team-b strip [$got] want [$want] (a refused claimHeaders must still strip its headers);"
+for f in "$N" "$WORK/child/api-gateway-policy-team.yaml"; do
   got=$(strip_of "$f"); want="x-sub,x_sub,x-roles,x_roles,x-old-client,x_old_client"
   [ "$got" = "$want" ] || set_msg="$set_msg $(basename "$f" .yaml) strip [$got] want [$want];"
 done
@@ -1222,9 +1237,9 @@ rl_service() { # rl_service <bootstrap render> -> one line per object, in a fixe
       + " sa=" + $s.serviceAccountName + " token=" + ($s.automountServiceAccountToken | tostring) + " nonroot=" + ($s.securityContext.runAsNonRoot | tostring)
       + " mesh=" + .spec.template.metadata.labels["istio.io/dataplane-mode"]
       + " digest=" + ($c.image | test("@sha256:[0-9a-f]{64}$") | tostring)
-      + " probes=" + ([$c.startupProbe, $c.readinessProbe, $c.livenessProbe] | map(.httpGet.path + "@" + .httpGet.port) | join(";"))
+      + " probes=" + ([$c.startupProbe, $c.readinessProbe, $c.livenessProbe] | map(.httpGet.port as $pn | .httpGet.path + "@" + $pn + ":" + ([$c.ports[] | select(.name == $pn) | .containerPort | tostring] | join(","))) | join(";"))
       + " prestop=" + ($c.lifecycle.preStop.sleep.seconds // "-" | tostring) + "/" + ($s.terminationGracePeriodSeconds // "-" | tostring)
-      + " env=" + ([$c.env[] | select(.name == "REDIS_TYPE" or .name == "REDIS_URL" or .name == "REDIS_HEALTH_CHECK_ACTIVE_CONNECTION" or .name == "RUNTIME_WATCH_ROOT") | .name + "=" + .value] | join(";"))
+      + " env=" + ([$c.env[] | select(.name == "REDIS_TYPE" or .name == "REDIS_URL" or .name == "REDIS_HEALTH_CHECK_ACTIVE_CONNECTION" or .name == "RUNTIME_WATCH_ROOT" or .name == "PORT") | .name + "=" + .value] | join(";"))
       + " auth=" + ([$c.env[] | select(.name == "REDIS_AUTH") | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key] | join(";"))
       + " revision=" + (.spec.template.metadata.annotations["api-gateway.stakater.com/redis-password-revision"] // "-")
       + " config=" + ($s.volumes[] | select(.name == "config") | .configMap.name)' "$1"
@@ -1244,7 +1259,7 @@ rl_hash() { "$YQ" e 'select(.kind == "ConfigMap" and (.metadata.name | test("^ra
 SEL="app.kubernetes.io/instance=$RELEASE;app.kubernetes.io/name=ratelimit"
 got=$(rl_objects "$WORK/bootstrap.yaml")
 cm=$(rl_hash "$WORK/bootstrap.yaml")
-want="AuthorizationPolicy ALLOW $SEL rules=0  ports= other=0,ConfigMap $cm immutable=true,Deployment selector=$SEL replicas=- unavailable=0 sa=ratelimit token=false nonroot=true mesh=ambient digest=true probes=/healthcheck@debug;/healthcheck@debug;/healthcheck@debug prestop=10/40 env=REDIS_TYPE=SINGLE;REDIS_URL=redis.platform.svc:6379;REDIS_HEALTH_CHECK_ACTIVE_CONNECTION=true;RUNTIME_WATCH_ROOT=false auth=redis-auth/redis-password revision=1 config=$cm,HorizontalPodAutoscaler 3-8,PodDisruptionBudget 2,Service grpc:8081:grpc:grpc,ServiceAccount token=false"
+want="AuthorizationPolicy ALLOW $SEL rules=0  ports= other=0,ConfigMap $cm immutable=true,Deployment selector=$SEL replicas=- unavailable=0 sa=ratelimit token=false nonroot=true mesh=ambient digest=true probes=/healthcheck@http:8080;/healthcheck@http:8080;/healthcheck@http:8080 prestop=10/40 env=REDIS_TYPE=SINGLE;REDIS_URL=redis.platform.svc:6379;REDIS_HEALTH_CHECK_ACTIVE_CONNECTION=true;RUNTIME_WATCH_ROOT=false;PORT=8080 auth=redis-auth/redis-password revision=1 config=$cm,HorizontalPodAutoscaler 3-8,PodDisruptionBudget 2,Service grpc:8081:grpc:grpc,ServiceAccount token=false"
 [ "$got" = "$want" ] || rl_msg="$rl_msg service objects [$got] want [$want];"
 got=$(rl_config "$WORK/bootstrap.yaml")
 want="mto-api-gateway tenant=* api=* tier=* azp false 10/second,mto-api-gateway tenant=* api=* tier=gold azp false 100/second,mto-api-gateway tenant=* api=* tier=silver azp false 50/second,mto-api-gateway tenant=team api=* tier=* azp true 0/-,mto-api-gateway tenant=team-a api=* tier=* azp false 10/second,mto-api-gateway tenant=team-a api=* tier=gold azp false 100/second,mto-api-gateway tenant=team-a api=* tier=silver azp false 50/second,mto-api-gateway tenant=team-a api=xv2 tier=* azp true 0/-"
@@ -1256,7 +1271,7 @@ got=$(rl_service "$WORK/rl-one.yaml" | grep -E '^(Deployment|HorizontalPodAutosc
 [ "$got" = "Deployment replicas=1" ] || rl_msg="$rl_msg one pod: [$got] want [Deployment replicas=1] and no autoscaler or disruption budget;"
 bootstrap "$WORK/rl-sentinel.yaml" --api-versions "$VAP" --set rateLimit.redis.type=sentinel --set rateLimit.redis.sentinel.masterSet=mymaster --set-json 'rateLimit.redis.sentinel.addresses=["s1.example:26379","s2.example:26379"]'
 got=$(rl_service "$WORK/rl-sentinel.yaml" | grep '^Deployment ' | grep -oE 'env=[^ ]+')
-[ "$got" = "env=REDIS_TYPE=SENTINEL;REDIS_URL=mymaster,s1.example:26379,s2.example:26379;REDIS_HEALTH_CHECK_ACTIVE_CONNECTION=true;RUNTIME_WATCH_ROOT=false" ] || rl_msg="$rl_msg Sentinel: [$got];"
+[ "$got" = "env=REDIS_TYPE=SENTINEL;REDIS_URL=mymaster,s1.example:26379,s2.example:26379;REDIS_HEALTH_CHECK_ACTIVE_CONNECTION=true;RUNTIME_WATCH_ROOT=false;PORT=8080" ] || rl_msg="$rl_msg Sentinel: [$got];"
 bootstrap "$WORK/rl-rate.yaml" --api-versions "$VAP" --set-json 'rateLimit.tiers=[{"name":"gold","requestsPerUnit":100,"unit":"second"},{"name":"silver","requestsPerUnit":51,"unit":"second"},{"name":"bronze","requestsPerUnit":10,"unit":"second"}]'
 cm2=$(rl_hash "$WORK/rl-rate.yaml")
 used2=$(rl_service "$WORK/rl-rate.yaml" | grep '^Deployment ' | grep -oE 'config=[^ ]+')
@@ -1275,6 +1290,17 @@ got=$("$YQ" e 'select(.kind == "ConfigMap") | .data.rateLimit' "$WORK/rl-off-ord
 [ "$got" = "off: the platform has not turned on the rate limit on this cluster" ] || rl_msg="$rl_msg rate limit off: orders' status [$got];"
 [ "$(count 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit")' "$WORK/rl-off-child.yaml")" = 0 ] || rl_msg="$rl_msg rate limit off: the child renders the filter;"
 [ "$(count 'select(.kind == "AuthorizationPolicy" and (.metadata.name | test("^mto-api-gateway-ratelimit-")))' "$WORK/rl-off-child.yaml")" = 0 ] || rl_msg="$rl_msg rate limit off: the child renders a caller ALLOW;"
+# The chart's default is the limit off, and the other checks render it on: the
+# rest of the security baseline (token, API rules, header strip, locks) must be
+# the same either way.
+baseline_of() { # baseline_of <child render> <out>: its Istio policy, but the rate limit's
+  "$YQ" e 'select((.kind == "EnvoyFilter" or .kind == "RequestAuthentication" or .kind == "AuthorizationPolicy" or .kind == "PeerAuthentication") and (.metadata.name | test("ratelimit") | not))' "$1" > "$2.in"
+  sorted_docs "$2.in" > "$2"
+}
+baseline_of "$WORK/child/api-gateway-policy-team-a.yaml" "$WORK/rl-on-baseline.yaml"
+baseline_of "$WORK/rl-off-child.yaml" "$WORK/rl-off-baseline.yaml"
+[ "$(count 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-strip-headers")' "$WORK/rl-off-baseline.yaml")" = 1 ] || rl_msg="$rl_msg rate limit off: no header strip filter;"
+same "$WORK/rl-on-baseline.yaml" "$WORK/rl-off-baseline.yaml" || rl_msg="$rl_msg rate limit off: the child's other policy differs: $(diff "$WORK/rl-on-baseline.yaml" "$WORK/rl-off-baseline.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
 # Who may call the service: the bootstrap's ALLOW matches nothing; each
 # tenant's child adds one ALLOW, in the service's namespace, for its own
 # gateway's identity only. A wildcard namespace would let a pod that runs as a

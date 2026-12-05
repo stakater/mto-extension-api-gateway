@@ -59,17 +59,20 @@
       "properties": {
         "serviceAccountName": {
           "type": "string",
-          "minLength": 1
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
         },
         "namespace": {
           "type": "string",
-          "minLength": 1
+          "maxLength": 63,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
         }
       }
     },
     "tenantLabelKey": {
       "type": "string",
-      "minLength": 1
+      "maxLength": 317,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$"
     },
     "tenants": {
       "type": "object",

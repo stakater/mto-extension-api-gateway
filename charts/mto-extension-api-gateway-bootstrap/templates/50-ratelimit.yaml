@@ -5,7 +5,8 @@
            carries a hash of its content, so a change of the limits makes a
            new ConfigMap and rolls the pods, one at a time;
          - Deployment ratelimit, as the ServiceAccount ratelimit, in the
-           ambient mesh; health probes that fail without Redis;
+           ambient mesh; health probes on the HTTP port that fail without
+           Redis;
          - Service ratelimit: the gRPC port only (appProtocol grpc), never the
            debug port;
          - AuthorizationPolicy ratelimit: allows nothing by itself. Each
@@ -133,12 +134,15 @@ spec:
             - { name: RUNTIME_WATCH_ROOT, value: "false" }
             - { name: RUNTIME_IGNOREDOTFILES, value: "true" }
             - { name: GRPC_PORT, value: "8081" }
+            - { name: PORT, value: "8080" }
             - { name: DEBUG_PORT, value: "6070" }
           ports:
             - { name: grpc, containerPort: 8081 }
+            - { name: http, containerPort: 8080 }
             - { name: debug, containerPort: 6070 }
-          # /healthcheck answers 200 only when the service is up and its Redis
-          # connection is live.
+          # /healthcheck, on the HTTP port, answers 200 only when the service
+          # is up and its Redis connection is live. (The debug port answers
+          # 200 on every path, so a probe there never fails.)
           # The gateways send calls to a pod until they learn that it is
           # going. The pod waits before it stops, so no call reaches a stopped
           # pod (with failureModeAllow false, such a call fails with 500).
@@ -147,15 +151,17 @@ spec:
               sleep:
                 seconds: 10
           startupProbe:
-            httpGet: { path: /healthcheck, port: debug }
+            httpGet: { path: /healthcheck, port: http }
             periodSeconds: 10
             failureThreshold: 30
           readinessProbe:
-            httpGet: { path: /healthcheck, port: debug }
+            httpGet: { path: /healthcheck, port: http }
             periodSeconds: 5
+            timeoutSeconds: 3
           livenessProbe:
-            httpGet: { path: /healthcheck, port: debug }
+            httpGet: { path: /healthcheck, port: http }
             periodSeconds: 10
+            timeoutSeconds: 3
             failureThreshold: 3
           resources:
             {{- toYaml $s.resources | nindent 12 }}

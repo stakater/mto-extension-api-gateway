@@ -93,11 +93,17 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["templateinstances"]
   matchConditions:
+    # Before or after the change, so a request can't leave the policy by
+    # pointing its templateRef elsewhere in the same update.
     - name: a-team-request
-      expression: "object.spec.templateRef.namespace == '{{ .Release.Namespace }}' && object.spec.templateRef.name in ['api-gateway', 'api']"
+      expression: >-
+        (object.spec.templateRef.namespace == '{{ .Release.Namespace }}' && object.spec.templateRef.name in ['api-gateway', 'api']) ||
+        (request.operation == 'UPDATE' && oldObject.spec.templateRef.namespace == '{{ .Release.Namespace }}' && oldObject.spec.templateRef.name in ['api-gateway', 'api'])
     - name: spec-changes
       expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
   validations:
+    - expression: "request.operation == 'CREATE' || object.spec.templateRef == oldObject.spec.templateRef"
+      message: "the templateRef of a gateway or api request can't change: delete the request and make a new one"
     - expression: "!has(object.spec.parameters) || object.spec.parameters.all(p, !has(p.valueFrom))"
       message: "a gateway or api request sets every parameter with value; valueFrom is not allowed"
     - expression: "!has(object.spec.parameters) || object.spec.parameters.all(p, has(p.value) && size(p.value) >= 1 && size(p.value) <= 4096)"
@@ -237,7 +243,7 @@ spec:
         resources: ["templateinstances"]
   matchConditions:
     - name: a-request-of-this-extension
-      expression: "object.spec.templateRef.namespace == '{{ .Release.Namespace }}'"
+      expression: "object.spec.templateRef.namespace == '{{ .Release.Namespace }}' || oldObject.spec.templateRef.namespace == '{{ .Release.Namespace }}'"
     - name: drops-the-finalizer
       expression: >-
         has(oldObject.metadata.finalizers) && 'templates.v2.stakater.com/template-instance' in oldObject.metadata.finalizers &&

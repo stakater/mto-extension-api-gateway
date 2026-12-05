@@ -322,9 +322,10 @@
 {{- $accessLog := toString (dig "accessLog" "" $settings) }}
 {{- $tracing := eq (toString $p.tracing.enabled) "true" }}
 {{- /* Every header the strip filter removes from callers: the gateway's own,
-       the team's claim headers, and headers.removed. */ -}}
+       every header the team's claimHeaders names (also a refused value's),
+       and headers.removed. */ -}}
 {{- $strip := list $p.headers.caller $p.headers.roles }}
-{{- range $c := $claimHeaders }}{{ if not (has $c.header $strip) }}{{ $strip = append $strip $c.header }}{{ end }}{{ end }}
+{{- range $h := dig "stripHeaders" list $settings }}{{ if not (has $h $strip) }}{{ $strip = append $strip $h }}{{ end }}{{ end }}
 {{- range $h := $p.removedHeaders }}{{ if not (has $h $strip) }}{{ $strip = append $strip $h }}{{ end }}{{ end }}
 {{- /* Envoy may treat _ as - in a header name, so each name is removed in
        both forms. */ -}}

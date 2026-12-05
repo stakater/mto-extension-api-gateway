@@ -5,8 +5,10 @@
 # tracing on; a case may set providers or tracing itself.
 #
 # p: the settings the request sets, as text. want: the valid values the check
-# gives (a setting left out must be the default: none, off). refused: each
-# refused setting with a part of its reason; no other setting may be refused.
+# gives (a setting left out must be the default: none, off; stripHeaders, the
+# headers the gateway removes from callers, is by default the headers of
+# claimHeaders). refused: each refused setting with a part of its reason; no
+# other setting may be refused.
 platform:
   providers: [envoy, json-default]
   tracing: true
@@ -28,6 +30,7 @@ cases:
       claimHeaders: [{ claim: a, header: h1 }, { claim: b, header: h2 }, { claim: c, header: h3 }, { claim: d, header: h4 }, { claim: e, header: h5 }]
   - name: six claim headers
     p: { claimHeaders: "a=h1,b=h2,c=h3,d=h4,e=h5,f=h6" }
+    want: { stripHeaders: [h1, h2, h3, h4, h5, h6] }
     refused: { claimHeaders: at most 5 }
   - name: one claim to two headers
     p: { claimHeaders: "sub=x-a,sub=x-b" }
@@ -39,6 +42,7 @@ cases:
       claimHeaders: [{ claim: realm_access.x-y, header: x-realm }]
   - name: a header named twice
     p: { claimHeaders: "a=x-h,b=x-h" }
+    want: { stripHeaders: [x-h] }
     refused: { claimHeaders: named twice }
   - name: no equals sign
     p: { claimHeaders: "client_id" }
@@ -48,21 +52,27 @@ cases:
     refused: { claimHeaders: is not claim=header }
   - name: an empty pair
     p: { claimHeaders: "a=x-a,," }
+    want: { stripHeaders: [x-a] }
     refused: { claimHeaders: is not claim=header }
   - name: an empty claim
     p: { claimHeaders: "=x-a" }
+    want: { stripHeaders: [x-a] }
     refused: { claimHeaders: is not a claim name }
   - name: a claim with a space
     p: { claimHeaders: "a b=x-a" }
+    want: { stripHeaders: [x-a] }
     refused: { claimHeaders: is not a claim name }
   - name: a claim of 64 characters
     p: { claimHeaders: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-a" }
+    want: { stripHeaders: [x-a] }
     refused: { claimHeaders: is not a claim name }
   - name: an uppercase header
     p: { claimHeaders: "a=X-Client" }
+    want: { stripHeaders: [x-client] }
     refused: { claimHeaders: is not a header name }
   - name: a header with an underscore
     p: { claimHeaders: "a=x_client" }
+    want: { stripHeaders: [x-client] }
     refused: { claimHeaders: is not a header name }
   - name: a pseudo-header
     p: { claimHeaders: "a=:authority" }
@@ -95,6 +105,10 @@ cases:
   - name: the correlation header
     p: { claimHeaders: "sub=x-correlation-id" }
     refused: { claimHeaders: the correlation ID }
+  - name: a refused value still strips every header it names
+    p: { claimHeaders: "client_id=x-client, org=X-Org, sub=Authorization, roles=X-Roles" }
+    want: { stripHeaders: [x-client, x-org] }
+    refused: { claimHeaders: is not a header name }
   - name: longer than 1024 characters
     p: { claimHeaders: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-ggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=x-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh" }
     refused: { claimHeaders: longer than 1024 }

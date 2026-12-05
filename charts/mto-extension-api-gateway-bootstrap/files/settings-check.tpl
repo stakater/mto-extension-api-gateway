@@ -15,7 +15,10 @@
             .tracing    telemetry.tracing.enabled
        Out: .out        claimHeaders (list of {claim, header}), correlationId
                         (true or false), accessLog (a provider, or ""),
-                        traceHeaders (list), refused (name -> reason) */ -}}
+                        traceHeaders (list), refused (name -> reason),
+                        stripHeaders (list: every header claimHeaders names,
+                        also when it is refused, as Envoy reads it, but the
+                        platform's own) */ -}}
 {{- define "settingsCheck" -}}
 {{- $o := .out -}}
 {{- $refused := dict -}}
@@ -24,6 +27,7 @@
 {{- $blocked := .refused -}}
 {{- $reserved := .reserved -}}
 {{- $claims := list -}}
+{{- $strip := list -}}
 {{- $traces := list -}}
 {{- $corr := false -}}
 {{- $log := "" -}}
@@ -43,17 +47,22 @@
 {{- else -}}
 {{- range $pair := splitList "," $raw -}}
 {{- $pair = trim $pair -}}
-{{- if not $why -}}
 {{- $kv := splitList "=" $pair -}}
 {{- $claim := trim (index $kv 0) -}}
 {{- $header := "" -}}
 {{- if eq (len $kv) 2 }}{{ $header = trim (index $kv 1) }}{{ end -}}
+{{- /* The header as Envoy reads it. A backend may trust it even when the
+       value is refused (a typo in a later edit), so the gateway keeps
+       removing it from callers, unless the platform owns it. */ -}}
+{{- $named := replace "_" "-" (lower $header) -}}
 {{- $hw := "" -}}
 {{- range $b := $blocked -}}
-{{- if or (eq $b $header) (and (hasSuffix "*" $b) (hasPrefix (trimSuffix "*" $b) $header)) }}{{ $hw = "the platform reserves it" }}{{ end -}}
+{{- if or (eq $b $named) (and (hasSuffix "*" $b) (hasPrefix (trimSuffix "*" $b) $named)) }}{{ $hw = "the platform reserves it" }}{{ end -}}
 {{- end -}}
-{{- if has $header $reserved }}{{ $hw = "the gateway sets it from the token itself" }}{{ end -}}
-{{- if eq $header (toString $.correlation) }}{{ $hw = "the platform uses it for the correlation ID" }}{{ end -}}
+{{- if has $named $reserved }}{{ $hw = "the gateway sets it from the token itself" }}{{ end -}}
+{{- if eq $named (toString $.correlation) }}{{ $hw = "the platform uses it for the correlation ID" }}{{ end -}}
+{{- if and (not $hw) (le (len $named) 63) (regexMatch $headerRe $named) (not (has $named $strip)) }}{{ $strip = append $strip $named }}{{ end -}}
+{{- if not $why -}}
 {{- if ne (len $kv) 2 -}}
 {{- $why = printf "%q is not claim=header" (trunc 80 $pair) -}}
 {{- else if or (gt (len $claim) 63) (not (regexMatch $claimRe $claim)) -}}
@@ -121,6 +130,7 @@
 {{- if $why }}{{ $_ := set $refused "traceHeaders" $why }}{{ else }}{{ $traces = $items }}{{ end -}}
 {{- end -}}
 {{- $_ := set $o "claimHeaders" $claims -}}
+{{- $_ := set $o "stripHeaders" $strip -}}
 {{- $_ := set $o "correlationId" $corr -}}
 {{- $_ := set $o "accessLog" $log -}}
 {{- $_ := set $o "traceHeaders" $traces -}}

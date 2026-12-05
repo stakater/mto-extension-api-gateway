@@ -212,6 +212,43 @@ cases:
       spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: orders }, { name: port, value: "80" }] }
     want: refused
     message: only Template Operator removes its finalizer
+  - name: a team drops the finalizer and moves the templateRef in one update and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object: &gw-moved
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev }
+      spec: { templateRef: { name: api-gateway, namespace: elsewhere }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: refused
+    message: only Template Operator removes its finalizer
+  - name: a team moves the templateRef of its gateway request and is refused
+    user: team
+    operation: UPDATE
+    oldObject: *gw-ok
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: api-gateway, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api-gateway, namespace: elsewhere }, parameters: [{ name: version, value: "1.0.0" }] }
+    want: refused
+    message: the templateRef of a gateway or api request can't change
+  - name: a team points another product's request at the api Template and is refused
+    user: team
+    operation: UPDATE
+    oldObject:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: database, namespace: other-product }, parameters: [{ name: path, value: /x }] }
+    object:
+      apiVersion: templates.v2.stakater.com/v2alpha1
+      kind: TemplateInstance
+      metadata: { name: db, namespace: team-a-dev, finalizers: [templates.v2.stakater.com/template-instance] }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }] }
+    want: refused
+    message: the templateRef of a gateway or api request can't change
   - name: Template Operator removes its finalizer
     user: template-operator
     operation: UPDATE

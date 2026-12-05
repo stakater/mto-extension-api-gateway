@@ -354,7 +354,7 @@ def check_no_adoption():
     instance(API_NS, "taken", "api", {"path": "/taken", "service": "orders", "port": "80"})
     try:
         ready = lambda: c.kc("get", TI, "taken", "-n", API_NS, "-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}").strip()  # noqa: E731
-        until(lambda: ready() in ("True", "False"), True, timeout=120)  # Template Operator has tried it
+        c.expect("AC-LIFE-7", "Template Operator processed the request", until(lambda: ready() in ("True", "False"), True, timeout=120), True)
         owner = cm(API_NS, "api.taken", "owner")
         cond = c.kc("get", TI, "taken", "-n", API_NS, "-o", "jsonpath={.status.conditions[?(@.type=='Ready')].message}", check=False)
         c.expect("AC-LIFE-7", "the live ConfigMap api.taken is unchanged", owner, "someone-else", cond[:120])
@@ -463,7 +463,7 @@ def check_strict():
         got = until(revert_probe, want_back, timeout=120)
         return ("reverted" if got == want_back else "kept"), str(got)[:120]
     ap = ["authorizationpolicy", "api.orders", "-n", GW_NS]
-    rules = lambda: c.kc("get", *ap, "-o", "jsonpath={.spec.rules[*].to[*].operation.paths}", check=False).strip()
+    rules = lambda: c.kc("get", *ap, "-o", "jsonpath={.spec.rules}", check=False).strip()
     before = rules()
     r, d = try_change(["patch", *ap, "--type=json", "-p", '[{"op":"add","path":"/spec/rules/-","value":{}}]'], rules, before)
     c.expect("ADR-0008", "an admin adds an allow-all rule to api.orders: refused or reverted", r in ("refused", "reverted"), True, f"{r}: {d}")
@@ -561,6 +561,19 @@ def check_settings():
                                     "spec": {"templateRef": {"name": "api-gateway", "namespace": "mto-api-gateways"},
                                              "parameters": [{"name": "version", "value": "1.0.0"}, {"name": "claimheaders", "value": "a=x-a"}]}})
         c.expect("ADR-0012", "a misspelt setting name: admission refuses the request", (bad, "sets only these parameters" in err), (True, True), err[:110])
+        # One bad pair refuses the whole value, but the backend may still trust x-client: the gateway keeps removing
+        # the caller's copies of every header the refused value names.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.0.0", "claimHeaders": "client_id=x-client, org=X-Org"})
+        strips = lambda: c.kc("get", "envoyfilter", "mto-api-gateway-strip-headers", "-n", GW_NS, "-o", "jsonpath={..remove}", check=False)  # noqa: E731
+        seen = lambda: ("x-org" in strips().split(), cm(GW_NS, "mto-api-gateway-apis", "refusedSettings").startswith("claimHeaders:"))  # noqa: E731
+        c.expect("ADR-0012", "a claimHeaders value with one bad pair: refused, and its headers still stripped",
+                 until(seen, (True, True)), (True, True), strips()[:120])
+        def forged():  # the call works (x-sub from the token), and which caller copies reach the backend
+            h = req("/orders/v2/headers", orders_token(), headers=["x-client:forged", "x_client:forged2", "x-org:forged3"]).get("headers") or {}
+            return (c.hv(h, "x-sub"), h.get("x-client"), h.get("x_client"), h.get("x-org"))
+        want = (f"shop-{c.RUN}", None, None, None)
+        c.expect("AC-KNOB-1", "after a refused claimHeaders change: no caller copy of x-client, x_client or x-org reaches the backend",
+                 until(forged, want), want)
     finally:
         c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
                             "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))

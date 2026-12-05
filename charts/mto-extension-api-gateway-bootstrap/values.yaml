@@ -133,7 +133,11 @@ monitoring:
   # A PrometheusRule in the release namespace, on kube-state-metrics'
   # kube_deployment_status_replicas_available: the Prometheus that evaluates
   # it must read that metric for every tenant namespace. Needs the
-  # monitoring.coreos.com/v1 PrometheusRule API.
+  # monitoring.coreos.com/v1 PrometheusRule API. OpenShift's user workload
+  # monitoring limits a rule's queries to the rule's own namespace, unless the
+  # platform exempts that namespace (namespacesWithoutLabelEnforcement in
+  # user-workload-monitoring-config); without that, this alert never fires.
+  # Not tested on OpenShift yet.
   waypointAlert:
     enabled: false
     for: 5m

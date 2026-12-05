@@ -185,7 +185,7 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
-    - expression: object.spec.templateRef.namespace == 'mto-api-gateways'
+    - expression: object.spec.templateRef.namespace == 'mto-api-gateways' || oldObject.spec.templateRef.namespace == 'mto-api-gateways'
       name: a-request-of-this-extension
     - expression: has(oldObject.metadata.finalizers) && 'templates.v2.stakater.com/template-instance' in oldObject.metadata.finalizers && !(has(object.metadata.finalizers) && 'templates.v2.stakater.com/template-instance' in object.metadata.finalizers)
       name: drops-the-finalizer
@@ -210,7 +210,7 @@ metadata:
 spec:
   failurePolicy: Fail
   matchConditions:
-    - expression: object.spec.templateRef.namespace == 'mto-api-gateways' && object.spec.templateRef.name in ['api-gateway', 'api']
+    - expression: (object.spec.templateRef.namespace == 'mto-api-gateways' && object.spec.templateRef.name in ['api-gateway', 'api']) || (request.operation == 'UPDATE' && oldObject.spec.templateRef.namespace == 'mto-api-gateways' && oldObject.spec.templateRef.name in ['api-gateway', 'api'])
       name: a-team-request
     - expression: request.operation == 'CREATE' || object.spec != oldObject.spec
       name: spec-changes
@@ -226,6 +226,8 @@ spec:
         resources:
           - templateinstances
   validations:
+    - expression: request.operation == 'CREATE' || object.spec.templateRef == oldObject.spec.templateRef
+      message: 'the templateRef of a gateway or api request can''t change: delete the request and make a new one'
     - expression: '!has(object.spec.parameters) || object.spec.parameters.all(p, !has(p.valueFrom))'
       message: a gateway or api request sets every parameter with value; valueFrom is not allowed
     - expression: '!has(object.spec.parameters) || object.spec.parameters.all(p, has(p.value) && size(p.value) >= 1 && size(p.value) <= 4096)'
@@ -360,6 +362,8 @@ spec:
               value: "true"
             - name: GRPC_PORT
               value: "8081"
+            - name: PORT
+              value: "8080"
             - name: DEBUG_PORT
               value: "6070"
           image: envoyproxy/ratelimit:5ae0682e@sha256:b95206e32b1a5f824fb06062fbb85bbdfb7f5de54135e92afe8462f22c979681
@@ -371,19 +375,23 @@ spec:
             failureThreshold: 3
             httpGet:
               path: /healthcheck
-              port: debug
+              port: http
             periodSeconds: 10
+            timeoutSeconds: 3
           name: ratelimit
           ports:
             - containerPort: 8081
               name: grpc
+            - containerPort: 8080
+              name: http
             - containerPort: 6070
               name: debug
           readinessProbe:
             httpGet:
               path: /healthcheck
-              port: debug
+              port: http
             periodSeconds: 5
+            timeoutSeconds: 3
           resources:
             limits:
               cpu: "1"
@@ -401,7 +409,7 @@ spec:
             failureThreshold: 30
             httpGet:
               path: /healthcheck
-              port: debug
+              port: http
             periodSeconds: 10
           volumeMounts:
             - mountPath: /data/ratelimit/config
@@ -1764,6 +1772,8 @@ spec:
                 - remove: x_sub
                 - remove: x-roles
                 - remove: x_roles
+                - remove: x-team-b
+                - remove: x_team_b
                 - remove: x-old-client
                 - remove: x_old_client
   workloadSelector:
@@ -3310,7 +3320,7 @@ spec:
     - name: refused
       value: '{}'
     - name: settings
-      value: '{"accessLog":"","claimHeaders":[],"correlationId":false,"traceHeaders":[]}'
+      value: '{"accessLog":"","claimHeaders":[],"correlationId":false,"stripHeaders":[],"traceHeaders":[]}'
     - name: refusedSettings
       value: '{"claimHeaders":"it is read with valueFrom: a request sets every parameter with value"}'
     - name: namespaces
@@ -3366,7 +3376,7 @@ spec:
     - name: refused
       value: '{}'
     - name: settings
-      value: '{"accessLog":"","claimHeaders":[],"correlationId":false,"traceHeaders":[]}'
+      value: '{"accessLog":"","claimHeaders":[],"correlationId":false,"stripHeaders":[],"traceHeaders":[]}'
     - name: refusedSettings
       value: '{}'
     - name: namespaces
@@ -3422,7 +3432,7 @@ spec:
     - name: refused
       value: '{"team-a-dev/clash1":"path /x on host x.team-a.apis.example.com overlaps the path /x/y of API team-a-dev/clash2: neither is served until one moves","team-a-dev/clash2":"path /x/y on host x.team-a.apis.example.com overlaps the path /x of API team-a-dev/clash1: neither is served until one moves","team-a-dev/extboth":"set service or externalHost, not both: service is a Service in this namespace, externalHost a host outside the cluster","team-a-dev/extclash1":"externalHost clash.example.net is also the backend of API team-a-dev/extclash2, with other TLS settings (tls, tlsSni, tlsSecret): neither is served until they agree","team-a-dev/extclash2":"externalHost clash.example.net is also the backend of API team-a-dev/extclash1, with other TLS settings (tls, tlsSni, tlsSecret): neither is served until they agree","team-a-dev/extincluster":"externalHost catalog.team-b-dev.svc.cluster.local is in the cluster''s own domain: for a backend in the cluster, set service","team-a-dev/extip":"externalHost \"169.254.169.254\" is not a host name: lowercase, at least two labels, no wildcard, no IP address, at most 253 characters","team-a-dev/extlocal":"externalHost \"localhost\" is not a host name: lowercase, at least two labels, no wildcard, no IP address, at most 253 characters","team-a-dev/extlower":"tls \"simple\" is not SIMPLE, MUTUAL or DISABLE","team-a-dev/extmutual":"tls MUTUAL needs tlsSecret: a Secret in the gateway''s namespace with tls.crt, tls.key and ca.crt","team-a-dev/extnip":"externalHost 10.128.0.15.nip.io holds an IP address (as nip.io and sslip.io names do), which can point into the cluster: name the host itself","team-a-dev/extplainsni":"tls DISABLE sends plain HTTP: leave out tlsSni and tlsSecret","team-a-dev/extshort":"externalHost catalog.team-b-dev does not end in a top-level domain: a short name can reach a Service in the cluster through the DNS search path; give the host''s full name","team-a-dev/extsslip":"externalHost api-169-254-169-254.sslip.io holds an IP address (as nip.io and sslip.io names do), which can point into the cluster: name the host itself","team-a-dev/extsvc":"externalHost catalog.team-b-dev.svc is in the cluster''s own domain: for a backend in the cluster, set service","team-a-dev/extwild":"externalHost \"*.example.net\" is not a host name: lowercase, at least two labels, no wildcard, no IP address, at most 253 characters","team-a-dev/inject":"path \"/x\\n---\\napiVersion: security.istio.io/v1\\nkind: AuthorizationPolicy\\nmetadata:\\n  na\" is not a path: at most 256 characters, it starts with /, has segments of letters, digits, -, ., _ and ~, no . or .. segment and no trailing /","team-a-dev/nobackend":"service is required: a Service in this namespace, or externalHost for a backend outside the cluster","team-a-dev/rlbad":"rateLimit must be on or off","team-a-dev/stolen":"host \"orders.team-b.apis.example.com\" is not one of tenant team-a''s host names (*.team-a.apis.example.com, api.team-a.example.org)","team-a-dev/tlsapi":"tls, tlsSni and tlsSecret are only for a backend outside the cluster (externalHost)","team-a-test/orders":"the API name orders is already used in tenant team-a, by team-a-dev/orders; an API name is used once per tenant"}'
     - name: settings
-      value: '{"accessLog":"json-default","claimHeaders":[{"claim":"client_id","header":"x-client"},{"claim":"sub","header":"x-subject"}],"correlationId":true,"traceHeaders":["x-trace-a","x-client"]}'
+      value: '{"accessLog":"json-default","claimHeaders":[{"claim":"client_id","header":"x-client"},{"claim":"sub","header":"x-subject"}],"correlationId":true,"stripHeaders":["x-client","x-subject"],"traceHeaders":["x-trace-a","x-client"]}'
     - name: refusedSettings
       value: '{}'
     - name: namespaces
@@ -3478,7 +3488,7 @@ spec:
     - name: refused
       value: '{"team-b-dev/borrowed":"issuer \"team-a-kc\" is not one this tenant may use (shared, second)","team-b-dev/dotdot":"path \"/a/../b\" is not a path: at most 256 characters, it starts with /, has segments of letters, digits, -, ., _ and ~, no . or .. segment and no trailing /","team-b-dev/emptyvalue":"parameter rewrite has no value: leave it out instead of setting it empty","team-b-dev/madeup":"parameter \"colour\" is not one an api request sets (host, path, rewrite, service, port, operations, issuers, internalHost, externalHost, tls, tlsSni, tlsSecret, rateLimit, backendLock)","team-b-dev/readsvalue":"parameter \"host\" is read with valueFrom: a request sets every parameter with value","team-b-dev/unknownparam":"parameter \"tenantOf\" is not one an api request sets (host, path, rewrite, service, port, operations, issuers, internalHost, externalHost, tls, tlsSni, tlsSecret, rateLimit, backendLock)"}'
     - name: settings
-      value: '{"accessLog":"","claimHeaders":[],"correlationId":false,"traceHeaders":[]}'
+      value: '{"accessLog":"","claimHeaders":[],"correlationId":false,"stripHeaders":["x-team-b"],"traceHeaders":[]}'
     - name: refusedSettings
       value: '{"accessLog":"\"none-such\" is not one of the platform''s access log providers (envoy, json-default), or off","claimHeaders":"header authorization can''t be set from a claim: the platform reserves it","correlationId":"\"maybe\" is not on or off","traceHeaders":"header x-forwarded-for can''t be recorded on traces: the platform reserves it"}'
     - name: namespaces
