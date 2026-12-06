@@ -195,8 +195,9 @@ tested.
   show it yet (story G.6).
 - **A fix for the keep-alive race in the extension.** The lab tested a
   retry and an idle timeout on the kind lab's Istio, not on OpenShift
-  Service Mesh. Which fix the extension uses, if any, is not decided. Until
-  then, `chart-test --only keys` can fail one row with this `503`.
+  Service Mesh. The fix is story G.31, in the backlog: the first chart
+  ships without it. Until then, `chart-test --only keys` can fail one row
+  with this `503`.
 - **The Red Hat build of Keycloak.** The lab runs upstream Keycloak. The
   realm format is the same, but the Red Hat build, its operator's realm
   import, and a Keycloak with several pods are not tested.

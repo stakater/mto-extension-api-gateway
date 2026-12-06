@@ -164,9 +164,10 @@ preflight:
 
 # The versions of the extension's templates that teams may name in the
 # required `version` parameter of their gateway request (ADR-0015). This
-# release ships 1.0.0 and 1.1.0 (1.1.0 adds the label
+# release ships 1.0.0, 1.1.0 and 1.2.0 (1.1.0 adds the label
 # api-gateway.stakater.com/version to every object a tenant's version
-# renders). Empty: every version the release ships. A list allows only those.
+# renders; 1.2.0 adds the entry point: shared-host prefixes and internal
+# hosts). Empty: every version the release ships. A list allows only those.
 # The preflight refuses an install that removes a version a gateway request
 # still names, and names the tenant.
 versions:

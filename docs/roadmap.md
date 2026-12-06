@@ -474,6 +474,20 @@ every tenant uses; on 1.1.0 the render checks compare every object, and the
 live check calls one API), **AC-OPS-5**, **AC-OPS-6** (the rolling restarts;
 the move to another Istio revision is not run yet).
 
+**Story G.31 — No `503` when a backend closes an idle connection** 📝 *Draft*
+— the tenant gateway closes an idle connection to a backend before the
+backend does: a platform value for the gateway's idle timeout to its
+backends, shorter than the usual keep-alive timeouts of app servers (5 s in
+Node.js and in the lab's go-httpbin), from the tenant's child policy (a
+`DestinationRule` or an `EnvoyFilter`, chosen in the story's planning), and a
+lower value per tenant for a backend whose own timeout is shorter; the team
+guide says that a backend's keep-alive timeout must be longer than this
+value; live: the keep-alive probe (`client.py keep` with a pause range, as in
+[drop 4's validation](validation/drop-4.md#the-keep-alive-race)) gets no
+`503`, and `chart-test --only keys` passes in every run. Today's charts have
+the same race (Istio's default idle timeout: 1 hour). Kept in the backlog on
+2026-12-06: the first chart ships without it.
+
 ---
 
 ## Phase 3 — Complete
