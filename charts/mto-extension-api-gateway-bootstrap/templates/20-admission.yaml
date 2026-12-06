@@ -116,8 +116,8 @@ spec:
       message: "the name of a gateway request is a DNS label of at most 63 characters, and of an api request (the API name) at most 46: lowercase letters, digits and hyphens"
     - expression: >-
         object.spec.templateRef.name != 'api-gateway' ||
-        (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in {{ .Values.versions.allowed | toJson }}))
-      message: "the gateway request needs the parameter version, set to one of the versions the platform allows: {{ join ", " .Values.versions.allowed }}"
+        (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in {{ include "mto-extension-api-gateway-bootstrap.allowedVersions" . }}))
+      message: "the gateway request needs the parameter version, set to one of the versions the platform allows: {{ include "mto-extension-api-gateway-bootstrap.allowedVersions" . | fromJsonArray | join ", " }}"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

@@ -53,6 +53,51 @@ spec:
     - Deny
 ---
 apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-exec
+spec:
+  policyName: mto-api-gateway-tenant-exec
+  validationActions:
+    - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-kinds
+spec:
+  policyName: mto-api-gateway-tenant-kinds
+  validationActions:
+    - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-policies
+spec:
+  policyName: mto-api-gateway-tenant-policies
+  validationActions:
+    - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-tokens
+spec:
+  policyName: mto-api-gateway-tenant-tokens
+  validationActions:
+    - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-workloads
+spec:
+  policyName: mto-api-gateway-tenant-workloads
+  validationActions:
+    - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: mto-api-gateway-no-adoption
@@ -238,8 +283,8 @@ spec:
       message: 'an api request sets only these parameters: host, path, rewrite, service, port, operations, issuers, internalHost, externalHost, tls, tlsSni, tlsSecret, rateLimit, backendLock'
     - expression: 'object.metadata.name.matches(''^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'') && size(object.metadata.name) <= (object.spec.templateRef.name == ''api'' ? 46 : 63)'
       message: 'the name of a gateway request is a DNS label of at most 63 characters, and of an api request (the API name) at most 46: lowercase letters, digits and hyphens'
-    - expression: object.spec.templateRef.name != 'api-gateway' || (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in ["1.0.0"]))
-      message: 'the gateway request needs the parameter version, set to one of the versions the platform allows: 1.0.0'
+    - expression: object.spec.templateRef.name != 'api-gateway' || (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in ["1.0.0","1.1.0"]))
+      message: 'the gateway request needs the parameter version, set to one of the versions the platform allows: 1.0.0, 1.1.0'
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -286,6 +331,349 @@ spec:
   validations:
     - expression: request.userInfo.username == 'system:serviceaccount:stakater-template-operator:template-operator-template-operator-v2'
       messageExpression: '''in a tenant namespace, the name '' + object.metadata.name + '' is reserved for the API gateway extension: only Template Operator creates it; '' + request.userInfo.username + '' may not'''
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-exec
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: request.name.startsWith('mto-api-')
+      name: a-gateway-or-waypoint-pod
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stakater.com/tenant
+          operator: Exists
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - '*'
+        operations:
+          - CONNECT
+        resources:
+          - pods/exec
+          - pods/attach
+          - pods/portforward
+      - apiGroups:
+          - ""
+        apiVersions:
+          - '*'
+        operations:
+          - UPDATE
+        resources:
+          - pods/ephemeralcontainers
+  validations:
+    - expression: authorizer.group('admissionregistration.k8s.io').resource('validatingadmissionpolicybindings').check('update').allowed()
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not exec, attach, port-forward or add a debug container to '' + request.name + '': it is an API gateway pod (ADR-0008)'''
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-kinds
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: has(request.namespace) && request.namespace != ''
+      name: in-a-namespace
+    - expression: request.userInfo.username != 'system:serviceaccount:stakater-template-operator:template-operator-template-operator-v2' && !request.userInfo.username.startsWith('system:serviceaccount:istio-system:')
+      name: not-template-operator-or-the-mesh
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stakater.com/tenant
+          operator: Exists
+    resourceRules:
+      - apiGroups:
+          - gateway.networking.k8s.io
+          - gateway.networking.x-k8s.io
+          - extensions.istio.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - '*'
+      - apiGroups:
+          - networking.istio.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - envoyfilters
+          - gateways
+          - virtualservices
+      - apiGroups:
+          - networking.k8s.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - ingresses
+  validations:
+    - expression: variables.vsAllowed || variables.ingressAllowed || variables.kept
+      messageExpression: 'object.kind == ''Ingress'' ? ''in a tenant namespace, an Ingress may not use the class '' + variables.ingressClass + '': istiod would serve it on the Istio ingress of the platform, past the backend lock (ADR-0007, ADR-0008)'' : object.kind == ''VirtualService'' && has(object.spec) && !variables.vsGatewaysOk ? ''in a tenant namespace, a VirtualService may bind only to the mesh or to a gateway the platform lists: '' + request.userInfo.username + '' may not bind one to another gateway (ADR-0008)'' : object.kind == ''VirtualService'' && has(object.spec) ? ''in a tenant namespace, a VirtualService may not name a Service mto-api-*, or match one with a wildcard host: a waypoint would send the calls to the API gateway elsewhere. '' + request.userInfo.username + '' may name its own Services (ADR-0008)'' : ''in a tenant namespace, only the API gateway extension makes a '' + object.kind + '': '' + request.userInfo.username + '' may not create one or change its spec, labels or annotations (ADR-0008)'''
+  variables:
+    - expression: '!has(object.spec.gateways) || object.spec.gateways.all(g, g == ''mesh'' || g in ["istio-system/public-ingress","shared-ingress/*"] || (g.contains(''/'') && (g.split(''/'')[0] + ''/*'') in ["istio-system/public-ingress","shared-ingress/*"]))'
+      name: vsGatewaysOk
+    - expression: '!has(object.spec.hosts) || object.spec.hosts.all(h, !h.contains(''mto-api-'') && !(h.startsWith(''*'') && (!h.contains(''.'') || h.substring(1).endsWith(''.svc.cluster.local'') || ''.svc.cluster.local''.endsWith(h.substring(1)))))'
+      name: vsHostsOk
+    - expression: object.kind == 'VirtualService' && has(object.spec) && variables.vsGatewaysOk && variables.vsHostsOk
+      name: vsAllowed
+    - expression: 'object.kind != ''Ingress'' ? '''' : has(object.metadata.annotations) && ''kubernetes.io/ingress.class'' in object.metadata.annotations ? object.metadata.annotations[''kubernetes.io/ingress.class''] : has(object.spec) && has(object.spec.ingressClassName) ? object.spec.ingressClassName : '''''
+      name: ingressClass
+    - expression: object.kind == 'Ingress' && !(variables.ingressClass in ["istio","mesh-public"])
+      name: ingressAllowed
+    - expression: 'request.operation == ''UPDATE'' && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec) && (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})'
+      name: kept
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-policies
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: request.userInfo.username != 'system:serviceaccount:stakater-template-operator:template-operator-template-operator-v2' && !request.userInfo.username.startsWith('system:serviceaccount:istio-system:')
+      name: not-template-operator-or-the-mesh
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stakater.com/tenant
+          operator: Exists
+    resourceRules:
+      - apiGroups:
+          - security.istio.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - authorizationpolicies
+          - requestauthentications
+          - peerauthentications
+      - apiGroups:
+          - telemetry.istio.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - telemetries
+      - apiGroups:
+          - networking.istio.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - proxyconfigs
+  validations:
+    - expression: |-
+        object.kind == 'PeerAuthentication' || !variables.mayApplyToGateway || variables.specKept || (object.kind == 'AuthorizationPolicy' && (variables.action in ['DENY', 'AUDIT'] ||
+
+         (variables.action == 'ALLOW' && (!has(object.spec) || !has(object.spec.rules) || size(object.spec.rules) == 0))))
+      messageExpression: |-
+        'in a tenant namespace, a ' + object.kind + ' may not apply to the API gateway: ' + (variables.targets.exists(t, t.kind == 'Gateway') ? 'it targets a Gateway' :
+
+         variables.gwServiceTarget ? 'it targets a Service mto-api-*, which a waypoint may serve' :
+         size(variables.selector) == 0 ? 'with no selector and no target it applies to every pod of the namespace, the gateway too' :
+         'its selector uses only labels the gateway pods have') +
+        '. Select your own workloads with a label of theirs, or target your Service' + (object.kind == 'AuthorizationPolicy' ? ' (DENY, AUDIT and an ALLOW with no rules may apply to every pod)' : '') + ' (ADR-0008)'
+    - expression: |-
+        object.kind != 'PeerAuthentication' || !has(object.spec) || !has(object.spec.selector) || !has(object.spec.selector.matchLabels) || size(object.spec.selector.matchLabels) == 0 || variables.specKept || !(namespaceObject.metadata.labels[?'stakater.com/tenant'].orValue('') in ["team-s"]) || (has(object.spec.mtls) && has(object.spec.mtls.mode) && object.spec.mtls.mode == 'STRICT' &&
+
+         (!has(object.spec.portLevelMtls) || object.spec.portLevelMtls.all(p, has(object.spec.portLevelMtls[p].mode) && object.spec.portLevelMtls[p].mode == 'STRICT')))
+      messageExpression: '''in a tenant with STRICT mTLS (backendLock.strictMtlsTenants), a PeerAuthentication that selects workloads must be STRICT, on every port too: '' + ''Istio uses the oldest one for a pod, so a weaker one could undo the backend lock (ADR-0007)'''
+  variables:
+    - expression: '!has(object.spec) ? [] : (has(object.spec.targetRef) ? [object.spec.targetRef] : []) + (has(object.spec.targetRefs) ? object.spec.targetRefs : [])'
+      name: targets
+    - expression: 'has(object.spec) && has(object.spec.selector) && has(object.spec.selector.matchLabels) ? object.spec.selector.matchLabels : {}'
+      name: selector
+    - expression: variables.targets.exists(t, has(t.kind) && t.kind == 'Service' && has(t.name) && t.name.startsWith('mto-api-'))
+      name: gwServiceTarget
+    - expression: variables.targets.exists(t, t.kind == 'Gateway') || variables.gwServiceTarget || (size(variables.targets) == 0 && variables.selector.all(k, k in ["example.com/cost-centre","stakater.com/tenant","api-gateway.stakater.com/gateway","api-gateway.stakater.com/managed","gateway.istio.io/managed","gateway.networking.k8s.io/gateway-class-name","gateway.networking.k8s.io/gateway-name","istio.io/gateway-name","istio.io/dataplane-mode","istio.io/rev","pod-template-hash","service.istio.io/canonical-name","service.istio.io/canonical-revision","sidecar.istio.io/inject","topology.istio.io/network"]))
+      name: mayApplyToGateway
+    - expression: 'has(object.spec) && has(object.spec.action) ? object.spec.action : ''ALLOW'''
+      name: action
+    - expression: request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec)
+      name: specKept
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-tokens
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: 'has(request.subResource) && request.subResource == ''token'' ? request.name.startsWith(''mto-api-'') : object.type == ''kubernetes.io/service-account-token'' && has(object.metadata.annotations) && object.metadata.annotations[?''kubernetes.io/service-account.name''].orValue('''').startsWith(''mto-api-'')'
+      name: a-token-for-a-gateway-account
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stakater.com/tenant
+          operator: Exists
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+        resources:
+          - serviceaccounts/token
+      - apiGroups:
+          - ""
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - secrets
+  validations:
+    - expression: has(request.subResource) && request.subResource == 'token' && request.userInfo.username.startsWith('system:node:')
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not get a token for the API gateway\''s service account '' + (has(request.subResource) && request.subResource == ''token'' ? request.name : object.metadata.annotations[''kubernetes.io/service-account.name'']) + '' (ADR-0007, ADR-0008)'''
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-workloads
+spec:
+  failurePolicy: Fail
+  matchConditions:
+    - expression: request.userInfo.username != 'system:serviceaccount:stakater-template-operator:template-operator-template-operator-v2' && !request.userInfo.username.startsWith('system:serviceaccount:istio-system:') && !(request.userInfo.username in ["system:serviceaccount:kube-system:deployment-controller","system:serviceaccount:kube-system:replicaset-controller","system:serviceaccount:kube-system:statefulset-controller","system:serviceaccount:kube-system:daemon-set-controller","system:serviceaccount:kube-system:job-controller","system:serviceaccount:kube-system:cronjob-controller","system:serviceaccount:kube-system:replication-controller","system:serviceaccount:openshift-infra:deploymentconfig-controller","system:kube-controller-manager"])
+      name: not-template-operator-the-mesh-or-a-controller
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: stakater.com/tenant
+          operator: Exists
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+          - replicationcontrollers
+          - services
+      - apiGroups:
+          - apps
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - deployments
+          - deployments/scale
+          - replicasets
+          - statefulsets
+          - daemonsets
+      - apiGroups:
+          - batch
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - jobs
+          - cronjobs
+      - apiGroups:
+          - apps.openshift.io
+        apiVersions:
+          - '*'
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - deploymentconfigs
+  validations:
+    - expression: |-
+        object.kind == 'Service' || !(variables.serviceAccount.startsWith('mto-api-') || variables.oldServiceAccount.startsWith('mto-api-')) || (variables.update && variables.podSpec == variables.oldPodSpec && variables.labels == variables.oldLabels &&
+
+         variables.annotations.all(k, k in variables.restartKeys || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k])) &&
+         variables.oldAnnotations.all(k, k in variables.restartKeys || k in variables.annotations))
+      messageExpression: '''in a tenant namespace, the service account '' + (variables.serviceAccount.startsWith(''mto-api-'') ? variables.serviceAccount : variables.oldServiceAccount) + '' is the API gateway\''s: '' + request.userInfo.username + '' may not run a '' + object.kind + '' as it, or change the pod template of one that does (ADR-0007, ADR-0008)'''
+    - expression: object.kind == 'Service' || (variables.labels[?'istio.io/dataplane-mode'].orValue('') != 'none' || variables.oldLabels[?'istio.io/dataplane-mode'].orValue('') == 'none') && (variables.labels[?'sidecar.istio.io/inject'].orValue('') != 'true' || variables.oldLabels[?'sidecar.istio.io/inject'].orValue('') == 'true') && (variables.annotations[?'sidecar.istio.io/inject'].orValue('') != 'true' || (variables.update && variables.oldAnnotations[?'sidecar.istio.io/inject'].orValue('') == 'true')) && (!('istio.io/rev' in variables.labels) || variables.oldLabels[?'istio.io/rev'].orValue('') == variables.labels['istio.io/rev'])
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not label or annotate a pod istio.io/dataplane-mode=none or sidecar.istio.io/inject=true, '' + ''or add or change its label istio.io/rev: the pod would leave the ambient mesh and the backend lock (ADR-0007, ADR-0008)'''
+    - expression: |-
+        object.kind == 'Service' || ['ambient.istio.io/bypass-inbound-capture', 'istio.io/reroute-virtual-interfaces', 'sidecar.istio.io/status'].all(k, !(k in variables.annotations) ||
+
+         (variables.update && k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k]))
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not add or change the pod annotation ambient.istio.io/bypass-inbound-capture, '' + ''istio.io/reroute-virtual-interfaces or sidecar.istio.io/status: calls to the pod would skip the ambient mesh, and STRICT mTLS with it (ADR-0007, ADR-0008)'''
+    - expression: '[''istio.io/use-waypoint'', ''istio.io/use-waypoint-namespace'', ''gateway.istio.io/managed''].all(k, !(k in variables.labels) || (k in variables.oldLabels && variables.oldLabels[k] == variables.labels[k]))'
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not add or change the label istio.io/use-waypoint, istio.io/use-waypoint-namespace or gateway.istio.io/managed on a '' + (object.kind == ''Service'' ? ''Service'' : ''pod'') + '': the namespace\''s waypoint locks the backends (ADR-0007, ADR-0008)'''
+    - expression: |-
+        'istio.io/ingress-use-waypoint' in variables.labels ? (variables.labels['istio.io/ingress-use-waypoint'] == 'true' ||
+
+         ('istio.io/ingress-use-waypoint' in variables.oldLabels && variables.oldLabels['istio.io/ingress-use-waypoint'] == variables.labels['istio.io/ingress-use-waypoint'])) :
+        !('istio.io/ingress-use-waypoint' in variables.oldLabels && variables.oldLabels['istio.io/ingress-use-waypoint'].lowerAscii() in ['1', 't', 'true'])
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may set the label istio.io/ingress-use-waypoint on a '' + (object.kind == ''Service'' ? ''Service'' : ''pod'') + '' only to true, and may not remove it when it is true: calls from an Istio ingress gateway would skip the waypoint and the backend lock (ADR-0007, ADR-0008)'''
+    - expression: '[''gateway.networking.k8s.io/gateway-name'', ''istio.io/gateway-name''].all(k, !(k in variables.labels) || (k in variables.oldLabels && variables.oldLabels[k] == variables.labels[k]))'
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not add or change the label gateway.networking.k8s.io/gateway-name or istio.io/gateway-name on a '' + (object.kind == ''Service'' ? ''Service'' : ''pod'') + '': a gateway\''s Service selects its pods by it, so the pod would get the callers\'' calls (ADR-0008)'''
+    - expression: object.kind != 'Service' || !object.metadata.name.startsWith('mto-api-') || (variables.update && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec))
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not create the Service '' + object.metadata.name + '' or change its spec: the mesh makes it for the API gateway (ADR-0008)'''
+    - expression: object.kind != 'Deployment' || variables.update || !object.metadata.name.startsWith('mto-api-')
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not create the Deployment '' + object.metadata.name + '': the mesh makes it for the API gateway or the waypoint, and does not take over one it did not make (ADR-0007, ADR-0008)'''
+    - expression: |-
+        !variables.update || !(object.kind in ['Deployment', 'Service']) || !object.metadata.name.startsWith('mto-api-') || ((has(object.metadata.labels) && 'gateway.istio.io/managed' in object.metadata.labels) ==
+
+         (has(oldObject.metadata.labels) && 'gateway.istio.io/managed' in oldObject.metadata.labels) &&
+         (!has(object.metadata.labels) || object.metadata.labels[?'gateway.istio.io/managed'].orValue('') ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels[?'gateway.istio.io/managed'].orValue('') : '')))
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not remove or change the label gateway.istio.io/managed of the '' + object.kind + '' '' + object.metadata.name + '': the mesh keeps only the objects that carry it (ADR-0007, ADR-0008)'''
+    - expression: |-
+        !variables.update || !(object.kind in ['Deployment', 'Scale']) || object.metadata.name != 'mto-api-gateway-waypoint' || ((has(object.spec) && has(object.spec.replicas) && object.spec.replicas > 0 ||
+
+          !(has(oldObject.spec) && has(oldObject.spec.replicas) && oldObject.spec.replicas > 0)) &&
+         (!(has(object.spec) && has(object.spec.paused) && object.spec.paused) ||
+          has(oldObject.spec) && has(oldObject.spec.paused) && oldObject.spec.paused))
+      messageExpression: '''in a tenant namespace, '' + request.userInfo.username + '' may not scale the waypoint mto-api-gateway-waypoint to 0 or pause it: '' + ''a new waypoint with no ready pod leaves the backend lock off (ADR-0007, ADR-0008)'''
+  variables:
+    - expression: request.operation == 'UPDATE'
+      name: update
+    - expression: 'object.kind in [''Pod'', ''Service''] ? object : object.kind == ''CronJob'' ? object.spec.jobTemplate.spec.template : has(object.spec) && has(object.spec.template) ? object.spec.template : {}'
+      name: template
+    - expression: 'oldObject.kind in [''Pod'', ''Service''] ? oldObject : oldObject.kind == ''CronJob'' ? oldObject.spec.jobTemplate.spec.template : has(oldObject.spec) && has(oldObject.spec.template) ? oldObject.spec.template : {}'
+      name: oldTemplate
+    - expression: 'has(variables.template.metadata) ? variables.template.metadata : {}'
+      name: meta
+    - expression: 'has(variables.oldTemplate.metadata) ? variables.oldTemplate.metadata : {}'
+      name: oldMeta
+    - expression: 'has(variables.meta.labels) ? variables.meta.labels : {}'
+      name: labels
+    - expression: 'variables.update && has(variables.oldMeta.labels) ? variables.oldMeta.labels : {}'
+      name: oldLabels
+    - expression: 'object.kind != ''Service'' && has(variables.template.spec) ? variables.template.spec : {}'
+      name: podSpec
+    - expression: 'oldObject.kind != ''Service'' && has(variables.oldTemplate.spec) ? variables.oldTemplate.spec : {}'
+      name: oldPodSpec
+    - expression: 'has(variables.podSpec.serviceAccountName) ? variables.podSpec.serviceAccountName : has(variables.podSpec.serviceAccount) ? variables.podSpec.serviceAccount : ''default'''
+      name: serviceAccount
+    - expression: '!variables.update ? '''' : has(variables.oldPodSpec.serviceAccountName) ? variables.oldPodSpec.serviceAccountName : has(variables.oldPodSpec.serviceAccount) ? variables.oldPodSpec.serviceAccount : ''default'''
+      name: oldServiceAccount
+    - expression: 'object.kind == ''Pod'' ? [] : [''kubectl.kubernetes.io/restartedAt'', ''openshift.openshift.io/restartedAt'']'
+      name: restartKeys
+    - expression: 'has(variables.meta.annotations) ? variables.meta.annotations : {}'
+      name: annotations
+    - expression: 'has(variables.oldMeta.annotations) ? variables.oldMeta.annotations : {}'
+      name: oldAnnotations
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -3837,6 +4225,12 @@ spec:
     {{- $name := toString .instance.name }}
     {{- $label := $p.tenantLabelKey }}
     {{- $tenant := toString (index $p.tenantOf $ns | default "") }}
+    {{- /* The tenant's version: the one its gateway request names (from the parent). */ -}}
+    {{- $version := toString (index (default dict $p.tenantVersion) $tenant | default "") }}
+    {{- /* Version 1.1.0 and later (ADR-0015): every object a version renders
+           carries the label api-gateway.stakater.com/version. Version 1.0.0
+           renders exactly as before. */ -}}
+    {{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
     {{- $gwNs := "" }}
     {{- $hosts := list }}
     {{- $allowed := list }}
@@ -3866,7 +4260,8 @@ spec:
       name: {{ printf "api.%s" $name | quote }}
       namespace: {{ $ns | quote }}
       labels:
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     data:
       {{- if $why }}
       status: refused
@@ -3904,7 +4299,8 @@ spec:
       name: {{ $backend | quote }}
       namespace: {{ $ns | quote }}
       labels:
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
         {{ $label }}: {{ $tenant | quote }}
       annotations:
         api-gateway.stakater.com/api: {{ $name | quote }}
@@ -3924,7 +4320,8 @@ spec:
       name: {{ printf "api.%s" $name | quote }}
       namespace: {{ $ns | quote }}
       labels:
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
         {{ $label }}: {{ $tenant | quote }}
       annotations:
         api-gateway.stakater.com/api: {{ $name | quote }}
@@ -4025,6 +4422,14 @@ spec:
         team: team-core
         team-a: team-a-test
         team-b: team-b-dev
+    - disableOverride: true
+      name: tenantVersion
+      type: object
+      value:
+        "1234": 1.0.0
+        team: 1.0.0
+        team-a: 1.0.0
+        team-b: 1.0.0
     - disableOverride: true
       name: hostsOf
       type: object
@@ -4136,6 +4541,11 @@ spec:
     {{- $label := $p.tenantLabelKey }}
     {{- $base := $p.baseDomain }}
     {{- $tenant := toString (index $p.tenantOf $ns | default "") }}
+    {{- $version := toString $p.version }}
+    {{- /* Version 1.1.0 and later (ADR-0015): every object a version renders
+           carries the label api-gateway.stakater.com/version. Version 1.0.0
+           renders exactly as before. */ -}}
+    {{- $v11 := and (has $version (default list $p.versionsShipped)) (semverCompare ">=1.1.0" $version) }}
     {{- $me := printf "%s/%s" $ns $name }}
     {{- $owner := toString (index $p.owner $tenant | default "") }}
     {{- $why := "" }}
@@ -4143,9 +4553,11 @@ spec:
     {{- $why = printf "namespace %s does not belong to a tenant that may request an API gateway" $ns }}
     {{- else if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name)) (gt (len $name) 63) }}
     {{- $why = "the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)" }}
-    {{- else if not (has (toString $p.version) $p.versionsAllowed) }}
-    {{- /* The value is not quoted back: it may have been read with valueFrom. */ -}}
-    {{- $why = printf "the version is not one the platform allows (%s)" (join ", " $p.versionsAllowed) }}
+    {{- else if not (has $version (default list $p.versionsShipped)) }}
+    {{- /* The value is not quoted back: it may have been read with valueFrom. A
+           shipped version the platform no longer allows still renders (with a
+           notice), so a narrowed list never removes a gateway. */ -}}
+    {{- $why = printf "the version is not one this release ships (%s)" (join ", " (default list $p.versionsShipped)) }}
     {{- else if ne $owner $me }}
     {{- $why = printf "tenant %s already has its API gateway, from TemplateInstance %s; a tenant has one" $tenant (default "(none yet: the platform has not seen this request; it retries)" $owner) }}
     {{- end }}
@@ -4172,7 +4584,8 @@ spec:
       name: {{ printf "mto-api-gateway-status.%s" $name | quote }}
       namespace: {{ $ns | quote }}
       labels:
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     data:
       {{- if $why }}
       status: refused
@@ -4183,6 +4596,12 @@ spec:
       gateway: mto-api-gateway
       version: {{ toString $p.version | quote }}
       hostnames: {{ join "," $hosts | quote }}
+      {{- if not (has $version $p.versionsAllowed) }}
+      notice: {{ printf "version %s is no longer allowed by the platform: move to one of %s" $version (join ", " $p.versionsAllowed) | quote }}
+      {{- end }}
+      {{- if $v11 }}
+      versionsAllowed: {{ join "," $p.versionsAllowed | quote }}
+      {{- end }}
       {{- end }}
     {{- if not $why }}
     ---
@@ -4193,7 +4612,12 @@ spec:
       namespace: {{ $ns | quote }}
       labels:
         {{ $label }}: {{ $tenant | quote }}
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
+        {{- with index (default dict $p.meshRevisions) $tenant | default (index (default dict $p.meshRevisions) "*") }}
+        {{- /* The mesh revision that runs this gateway (M22, ADR-0015). */}}
+        istio.io/rev: {{ . | quote }}
+        {{- end }}
       annotations:
         # On the Gateway itself: Istio ignores it in infrastructure (M13). No
         # tenant gets a load balancer; callers come through the entry point.
@@ -4243,7 +4667,8 @@ spec:
       namespace: {{ $ns | quote }}
       labels:
         {{ $label }}: {{ $tenant | quote }}
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     data:
       horizontalPodAutoscaler: |
         spec:
@@ -4269,7 +4694,8 @@ spec:
       namespace: {{ $ns | quote }}
       labels:
         {{ $label }}: {{ $tenant | quote }}
-        api-gateway.stakater.com/managed: "true"
+        api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+        api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     spec:
       secretName: {{ $l.secret | quote }}
       dnsNames:
@@ -4297,6 +4723,18 @@ spec:
       type: array
       value:
         - 1.0.0
+        - 1.1.0
+    - disableOverride: true
+      name: versionsShipped
+      type: array
+      value:
+        - 1.0.0
+        - 1.1.0
+    - disableOverride: true
+      name: meshRevisions
+      type: object
+      value:
+        '*': ""
     - disableOverride: true
       name: tenantOf
       type: object
@@ -4368,6 +4806,9 @@ spec:
       required: true
     - name: gatewayNamespace
       required: true
+    - disableOverride: true
+      name: templateVersion
+      value: 1.0.0
     - name: issuers
       value: '[]'
     - name: issuerNames
@@ -4408,7 +4849,138 @@ spec:
           - /health/live
           - /health/ready
           - /healthz
-        strictMtlsTenants: []
+        strictMtlsTenants:
+          - team-s
+        trustDomain: cluster.local
+        waypoint:
+          autoscaling:
+            maxReplicas: 5
+            minReplicas: 3
+            targetCPUUtilizationPercentage: 80
+          podDisruptionBudget:
+            minAvailable: 1
+    - disableOverride: true
+      name: rulePrefix
+      value: api
+    - disableOverride: true
+      name: claims
+      type: object
+      value:
+        allowedApis: allowed_apis
+        caller: azp
+    - disableOverride: true
+      name: headers
+      type: object
+      value:
+        caller: x-sub
+        roles: x-roles
+    - disableOverride: true
+      name: tiers
+      type: array
+      value:
+        - gold
+        - silver
+        - bronze
+    - disableOverride: true
+      name: rateLimit
+      type: object
+      value:
+        cluster: outbound|8081||ratelimit.mto-api-gateways.svc.cluster.local
+        enabled: true
+        failureModeAllow: true
+        instance: mto-extension-api-gateway
+        namespace: mto-api-gateways
+        timeout: 0.25s
+    - disableOverride: true
+      name: removedHeaders
+      type: array
+      value:
+        - x-old-client
+    - disableOverride: true
+      name: correlationHeader
+      value: x-correlation-id
+    - disableOverride: true
+      name: tracing
+      type: object
+      value:
+        enabled: true
+        samplingPercentage: 50
+    - disableOverride: true
+      name: passthroughRoutes
+      value: "false"
+    - disableOverride: true
+      name: targetPort
+      value: "443"
+    - disableOverride: true
+      name: podMonitor
+      type: object
+      value:
+        enabled: true
+        interval: 30s
+  sync:
+    mode: strict
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - mto-api-gateways
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: api-gateway-policy-v1-1-0
+  namespace: mto-api-gateways
+spec:
+  parameters:
+    - name: tenant
+      required: true
+    - name: gatewayNamespace
+      required: true
+    - disableOverride: true
+      name: templateVersion
+      value: 1.1.0
+    - name: issuers
+      value: '[]'
+    - name: issuerNames
+      value: '[]'
+    - name: apis
+      value: '[]'
+    - name: refused
+      value: '{}'
+    - name: settings
+      value: '{}'
+    - name: refusedSettings
+      value: '{}'
+    - name: namespaces
+      value: '[]'
+    - name: outsideMesh
+      value: '[]'
+    - name: meshLabels
+      value: '{}'
+    - name: lockOnly
+      value: '[]'
+    - name: routes
+      type: array
+      value: []
+    - name: services
+      type: array
+      value: []
+    - disableOverride: true
+      name: tenantLabelKey
+      value: stakater.com/tenant
+    - disableOverride: true
+      name: backendLock
+      type: object
+      value:
+        existingWaypoints: {}
+        publicPaths:
+          - /metrics
+          - /health
+          - /health/live
+          - /health/ready
+          - /healthz
+        strictMtlsTenants:
+          - team-s
         trustDomain: cluster.local
         waypoint:
           autoscaling:
@@ -4519,6 +5091,18 @@ spec:
       type: array
       value:
         - 1.0.0
+        - 1.1.0
+    - disableOverride: true
+      name: versionsShipped
+      type: array
+      value:
+        - 1.0.0
+        - 1.1.0
+    - disableOverride: true
+      name: meshRevisions
+      type: object
+      value:
+        '*': ""
     - disableOverride: true
       name: issuers
       type: object
@@ -4691,12 +5275,23 @@ metadata:
 ---
 apiVersion: v1
 data:
+  "1234": 1.0.0
+  team: 1.0.0
+  team-a: 1.0.0
+  team-b: 1.0.0
+kind: ConfigMap
+metadata:
+  name: mto-api-gateway-versions
+  namespace: mto-api-gateways
+---
+apiVersion: v1
+data:
   Upper: 'the name is not a DNS label (lowercase letters, digits and hyphens, no dots): this tenant can''t request an API gateway'
   has.dot: 'the name is not a DNS label (lowercase letters, digits and hyphens, no dots): this tenant can''t request an API gateway'
   request.1b6deea695c7: 'team-core/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.y: the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)'
   request.has-dot-ns.api-gateway: namespace has-dot-ns does not belong to a tenant that may request an API gateway
   request.n1234.b: tenant 1234 already has its API gateway, from TemplateInstance n1234/a; a tenant has one
-  request.n1234.c: version "9.9.9" is not one the platform allows (1.0.0)
+  request.n1234.c: version "9.9.9" is not one this release ships (1.0.0, 1.1.0)
   request.team-a-dev.api-gateway: tenant team-a already has its API gateway, from TemplateInstance team-a-test/edge; a tenant has one
   request.team-b-dev.bad.name: the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)
   request.team-core.extraparam: tenant team already has its API gateway, from TemplateInstance team-core/gw; a tenant has one
@@ -4871,7 +5466,7 @@ metadata:
 ---
 apiVersion: v1
 data:
-  reason: the version is not one the platform allows (1.0.0)
+  reason: the version is not one this release ships (1.0.0, 1.1.0)
   status: refused
 kind: ConfigMap
 metadata:

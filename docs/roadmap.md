@@ -218,8 +218,12 @@ As a security owner, I want a tenant user refused when it tries to change or
 impersonate its gateway, so that the gateway's namespace being the tenant's
 doesn't weaken the checks.
 
-Done: a `ValidatingAdmissionPolicy` and binding in the bootstrap chart, for
-tenant users only, refusing: a `Gateway`, `EnvoyFilter`, `WasmPlugin` or
+Done: a `ValidatingAdmissionPolicy` and binding in the bootstrap chart, in
+tenant namespaces, for platform admins and a platform's GitOps too (Template
+Operator and the mesh's control plane change the gateway's objects; exec,
+attach, port-forward and debug pass only for a user who may change admission
+bindings; a token only for a node's kubelet),
+refusing: a `Gateway`, `EnvoyFilter`, `WasmPlugin` or
 `TrafficExtension`; a `RequestAuthentication`, `AuthorizationPolicy` or
 `Telemetry` that targets a `Gateway` or selects gateway pods; a pod using a
 gateway's service account; `exec`, `attach` and `port-forward` into gateway
@@ -424,7 +428,10 @@ that removes a version in use, and names the tenant;
 `mto-api-gateway-versions`; `gateway.meshRevision` for a mesh upgrade one
 tenant at a time; live: an install changes no tenant, a team moves and moves
 back, an install that drops a version in use is refused; no dropped requests
-(ADR-0015, issue #8). Satisfies **AC-OPS-4**, **AC-OPS-5**, **AC-OPS-6**.
+(ADR-0015, issue #8). Satisfies **AC-OPS-4** (live on 1.0.0, the version
+every tenant uses; on 1.1.0 the render checks compare every object, and the
+live check calls one API), **AC-OPS-5**, **AC-OPS-6** (the rolling restarts;
+the move to another Istio revision is not run yet).
 
 ---
 

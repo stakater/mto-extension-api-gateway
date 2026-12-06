@@ -16,6 +16,47 @@ templateOperator:
 # policies: only for a render outside a cluster, never on a cluster with teams.
 admission:
   required: true
+  # Story G.8 (templates/25-tenant-admission.yaml): in a tenant namespace,
+  # admission refuses what would change or impersonate the gateway. Besides
+  # Template Operator, two kinds of writer pass:
+  # The namespace of the mesh's control plane. Its service accounts (istiod,
+  # the CNI) create each gateway's and waypoint's Deployment, Service and
+  # service account, and annotate pods.
+  meshControlPlaneNamespace: istio-system
+  # The Kubernetes and OpenShift controllers that make pods and ReplicaSets
+  # from workloads, which admission checked when a user made them. A pod made
+  # by any other writer is checked itself.
+  workloadControllers:
+    - system:serviceaccount:kube-system:deployment-controller
+    - system:serviceaccount:kube-system:replicaset-controller
+    - system:serviceaccount:kube-system:statefulset-controller
+    - system:serviceaccount:kube-system:daemon-set-controller
+    - system:serviceaccount:kube-system:job-controller
+    - system:serviceaccount:kube-system:cronjob-controller
+    - system:serviceaccount:kube-system:replication-controller
+    - system:serviceaccount:openshift-infra:deploymentconfig-controller
+    - system:kube-controller-manager
+  # The gateways outside tenant namespaces that a team's VirtualService may
+  # bind to, as "<namespace>/<name>" or "<namespace>/*", for example the
+  # platform's shared Istio ingress. Empty: a team's VirtualService may bind
+  # only to the mesh. A listed gateway lets every team publish any Service of
+  # the cluster through it, past the backend locks: calls from a gateway skip
+  # the backends' waypoint, and a team can route through a Service of its
+  # own. List one only if the platform accepts that (docs/test-cluster.md,
+  # known limits).
+  virtualServiceGateways: []
+  # Ingress classes the mesh's ingress serves: the IngressClass names whose
+  # controller is istio.io/ingress-controller, and meshConfig.ingressClass
+  # (the kubernetes.io/ingress.class annotation). A team may not create an
+  # Ingress of such a class. This guard needs meshConfig.ingressControllerMode
+  # STRICT (Istio's default) or OFF: in DEFAULT mode istiod also serves an
+  # Ingress with no class, or of a class that does not exist.
+  ingressClasses: ["istio"]
+  # Label keys the cluster puts on every pod, the gateway pods too (for
+  # example by a mutating policy). A policy that selects pods only by these
+  # keys and the gateway pods' own keys may select a gateway pod, so it is
+  # refused like a policy for the whole namespace.
+  extraGatewayPodLabelKeys: []
 
 # Tenant owners and editors create their gateway and api requests
 # (TemplateInstances). With true, the chart adds a ClusterRole for
@@ -45,6 +86,14 @@ gateway:
   # Required. Each tenant's listener serves *.<tenant>.<baseDomain>.
   baseDomain: ""
   port: 443
+  # The Istio revision each tenant's gateway uses (M22), rendered as the
+  # label istio.io/rev on its Gateway, so a mesh upgrade moves one tenant at a
+  # time. default is the revision for every tenant; tenants sets the revision
+  # of one tenant, for example {team-a: canary}.
+  # Empty: the mesh's default revision, and no label.
+  meshRevision:
+    default: ""
+    tenants: {}
   # Extra host names granted per tenant, each on its own listener:
   #   team-a: [api.team-a.example.org]
   # A host name inside baseDomain, granted to two tenants, or overlapping
@@ -69,11 +118,28 @@ gateway:
         kind: ClusterIssuer
         name: ""
 
+# The live preflight (templates/70-preflight.yaml): a Helm hook Job before
+# every install, upgrade and rollback (an Argo CD PreSync hook), with
+# read-only rights.
+# It fails the install when a gateway request names a version the install
+# does not allow, and names the tenant. The image needs sh and kubectl; the
+# default is the OpenShift cluster's own CLI image (not tested on OpenShift
+# yet). Set runAsUser only when the image runs as root and the cluster is not
+# OpenShift.
+preflight:
+  enabled: true
+  image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+  runAsUser: null
+
 # The versions of the extension's templates that teams may name in the
 # required `version` parameter of their gateway request (ADR-0015). This
-# release ships 1.0.0 only.
+# release ships 1.0.0 and 1.1.0 (1.1.0 adds the label
+# api-gateway.stakater.com/version to every object a tenant's version
+# renders). Empty: every version the release ships. A list allows only those.
+# The preflight refuses an install that removes a version a gateway request
+# still names, and names the tenant.
 versions:
-  allowed: ["1.0.0"]
+  allowed: []
 
 istio:
   # The Istio root namespace: the token floor and the default deny live here,

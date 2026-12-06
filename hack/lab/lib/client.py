@@ -52,8 +52,12 @@ def get(c, path, host, token, extra=()):
 def main():
     mode = sys.argv[1]
     if mode == "req":
-        c, path = conn(sys.argv[2], sys.argv[3])
-        r, body = get(c, path, sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "", sys.argv[5:])
+        try:
+            c, path = conn(sys.argv[2], sys.argv[3])
+            r, body = get(c, path, sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "", sys.argv[5:])
+        except Exception as e:  # a refused, reset or timed-out call is a result; a bare "ERR" means kubectl exec failed
+            print(json.dumps({"status": f"ERR conn: {type(e).__name__}: {e}"[:160]}))
+            return
         out = {"status": r.status}
         try:
             j = json.loads(body)

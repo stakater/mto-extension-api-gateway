@@ -27,3 +27,9 @@ telemetry:
   accessLogProviders: [envoy]
 headers:
   removed: [x-old-client]
+# The preflight Job (G.28): a kubectl image that runs here, pinned; it runs as
+# root by default, so the lab names a user.
+preflight:
+  enabled: true
+  image: docker.io/alpine/k8s:1.33.4@sha256:b0523f0a244ddc4c8e055aa335c040d3d78b3ead5528f4544395f7f9f69c7b68
+  runAsUser: 65534

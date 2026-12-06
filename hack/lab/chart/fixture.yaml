@@ -1,5 +1,4 @@
-# The drop-1 fixture: tenant team-y (the free edition allows two tenants, and
-# the G.19 admission checks made team-y and team-z), with its gateway
+# The drop-1 fixture: tenant team-y (the free edition allows two tenants), with its gateway
 # namespace team-y-gw and its API namespace team-y-api, both in the ambient
 # mesh; team-y-api names the extension's waypoint, so the backend lock works
 # there (story G.4); a self-signed issuer for the gateway's certificate.
@@ -23,3 +22,18 @@ spec:
         - namespaces: [team-y-api]
           labels: { istio.io/use-waypoint: mto-api-gateway-waypoint }
   quota: lab-small
+---
+# The second tenant: check_routes (a route of another tenant) and the G.7
+# tenant deletion (AC-LIFE-3) use it; check_lifecycle_g7 deletes it and makes
+# it again.
+apiVersion: tenantoperator.stakater.com/v1beta3
+kind: Tenant
+metadata: { name: team-z }
+spec:
+  quota: lab-small
+  accessControl:
+    owners: { users: [alice] }
+    editors: { users: [bob] }
+    viewers: { users: [carol] }
+  namespaces:
+    withTenantPrefix: [dev, test]

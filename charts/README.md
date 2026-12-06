@@ -40,10 +40,11 @@ platform namespace mto-api-gateways
     publishes Template api                a team sets the API's host, path, backend and options
     makes TemplateInstance api-gateway-policy-<tenant>   one per tenant with a gateway
     ConfigMap mto-extension-api-gateway-skipped-tenants  what was skipped or refused, and why
-  Template api-gateway-policy-v1-0-0      the tenant's token check and API rules (version 1.0.0)
+  Template api-gateway-policy-v1-0-0      the tenant's token check and API rules, one per
+  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0 and 1.1.0)
 
 the gateway namespace of a tenant, e.g. team-a-gw
-  TemplateInstance api-gateway            the team's request: version 1.0.0
+  TemplateInstance api-gateway            the team's request: version 1.0.0 or 1.1.0
     Gateway mto-api-gateway               listener "tenant": *.<tenant>.<baseDomain>
                                           listener "extra-<n>": each granted host name
     ConfigMap mto-api-gateway-infra       autoscaler and disruption budget
@@ -70,9 +71,12 @@ the tenant's quota.
 **One gateway per tenant.** The oldest valid request in a tenant's namespaces
 owns it. Every other request renders only its status ConfigMap, which names
 the owner. A request is refused when its namespace belongs to no tenant that
-may request a gateway, when its name is not a DNS label, or when its version
-is not in `versions.allowed`. Admission refuses a request that sets any
-parameter other than `version` and the four team settings.
+may request a gateway, when its name is not a DNS label, or when this release
+does not ship its version. A version the release ships but the platform took
+out of `versions.allowed` keeps the gateway, and the ConfigMap
+`mto-api-gateway-versions` tells the team to move. Admission refuses a new
+request, or a change, with a version not in `versions.allowed`, and a request
+that sets any parameter other than `version` and the four team settings.
 
 **An API.** Its URL is `https://<api>.<tenant>.<baseDomain><path>`, or a host
 the tenant has. A caller needs a token from an issuer the API trusts, with
@@ -189,8 +193,9 @@ also lists:
   namespace whose labels don't make the lock work (not ambient, or no
   `istio.io/use-waypoint` that names the expected waypoint). They are not
   served.
-- `lockBypass`: APIs whose Service carries `istio.io/use-waypoint` or
-  `istio.io/use-waypoint-namespace`, so its calls may skip the lock, or is
+- `lockBypass`: APIs whose Service carries `istio.io/use-waypoint`,
+  `istio.io/use-waypoint-namespace` or `gateway.istio.io/managed`, so its
+  calls may skip the lock, or is
   headless (`clusterIP: None`), so its calls go to the pods' addresses and
   skip the waypoint. They are not served until the label goes or the API uses
   a Service with a cluster IP.
@@ -215,7 +220,9 @@ also lists:
 | `gateway.autoscaling` | 3 to 5 replicas at 80 % CPU | Applied by Service Mesh to the gateway Deployment. `minReplicas` is at least 2. |
 | `gateway.podDisruptionBudget.minAvailable` | `1` | Must be below `minReplicas`, so a node drain can evict a gateway pod. |
 | `gateway.tls.certManager.issuerRef` | `ClusterIssuer`, no name | With a name, cert-manager issues one Certificate per listener. Without one, provide the Secrets `mto-api-gateway-tls` and `mto-api-gateway-tls-extra-<n>` (`<n>`: the host's place in `gateway.extraHostnames.<tenant>`, from 1). |
-| `versions.allowed` | `["1.0.0"]` | The versions a team may request. This release ships 1.0.0. |
+| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0 and 1.1.0). The preflight refuses an install that removes a version a request still names. |
+| `preflight.enabled` / `.image` / `.runAsUser` | `true` / the cluster's `cli` image / empty | A hook `Job` before every install, upgrade and rollback (an Argo CD `PreSync` hook): it fails when a gateway request names a version this install does not allow, and names the tenant. The image needs `sh` and `kubectl`. `runAsUser` only for an image that runs as root outside OpenShift. |
+| `gateway.meshRevision.default` / `.tenants` | empty | The Istio revision of each tenant's gateway (the label `istio.io/rev`), to move the mesh one tenant at a time. Empty: the mesh's default revision. |
 | `istio.rootNamespace` | `istio-system` | Where the token floor and the default deny go. |
 | `istio.trustDomain` | `cluster.local` | The mesh's trust domain, in the gateway's identity that the backend lock lets through. |
 | `istio.discoverySelectors` | `[]` | The mesh's discovery selectors, as `matchLabels` maps, when the mesh sets them. An API in a namespace that matches none is listed in `outsideMesh`. Empty: every namespace is in the mesh. |
@@ -251,6 +258,11 @@ also lists:
 | `tenantLabelKey` | `stakater.com/tenant` | The Multi-Tenant Operator's namespace label. |
 | `templateOperator.serviceAccountName` / `.namespace` | `template-operator-template-operator-v2` / `stakater-template-operator` | The identity the chart grants RBAC to, and the only one admission lets create the extension's objects. |
 | `teamAccess.templateInstances` | `false` | `true` adds a ClusterRole for `TemplateInstance`s, aggregated into `admin` and `edit`, so tenant owners and editors can make requests. It applies in every project, and to every Template that allows the namespace, not only this extension's. Turn it on only when that is acceptable, or grant the right in another way. |
+| `admission.meshControlPlaneNamespace` | `istio-system` | The mesh's control plane: its service accounts pass the tenant policies on kinds, policies and workloads (not exec or tokens). |
+| `admission.workloadControllers` | the Kubernetes and OpenShift controllers that make pods from workloads | They pass the tenant workloads policy, as they make pods from workloads it already checked. |
+| `admission.virtualServiceGateways` | `[]` | The gateways outside tenant namespaces a team's `VirtualService` may bind to, `<namespace>/<name>` or `<namespace>/*`. Empty: only the mesh. A listed gateway lets every team publish any Service of the cluster through it, past the backend locks. List one only if the platform accepts that. |
+| `admission.ingressClasses` | `["istio"]` | The Ingress classes the mesh's ingress serves: a team's `Ingress` of such a class is refused. Needs the mesh's `ingressControllerMode` `STRICT` (Istio's default) or `OFF`. |
+| `admission.extraGatewayPodLabelKeys` | `[]` | Label keys the cluster puts on every pod: a policy that selects pods only by these and the gateway pods' own keys is refused. |
 | `templateSync.mode` | `revert` | The parent's sync mode: `revert` or `strict`; never `off`. The team-facing Templates are always `strict`. |
 
 ## Trust boundary
@@ -262,13 +274,13 @@ also lists:
   in tenant namespaces** (a cluster-wide grant, as tenant namespaces come and go). Its
   admission webhook must be running: without it, `strict` can't refuse a
   team's edit.
-- **Admission.** Six `ValidatingAdmissionPolicy`s. The chart refuses to
+- **Admission.** Eleven `ValidatingAdmissionPolicy`s. The chart refuses to
   install when the cluster has no `ValidatingAdmissionPolicy` API
-  (`admission.required`):
+  (`admission.required`). Six guard the extension's own objects:
     - `mto-api-gateway-requests` refuses a request with `valueFrom`, a
       parameter its Template does not offer, an empty value or one over 4096
       characters, a name that is not a DNS label (an API name: at most 46
-      characters), or a version not allowed. It checks a request when it is
+      characters), or a version not in `versions.allowed`. It checks a request when it is
       made or its spec changes, so Template Operator can always remove its
       finalizer.
     - `mto-api-gateway-request-finalizer` lets only Template Operator (or a
@@ -293,6 +305,35 @@ also lists:
       extension's Istio policy in the Istio root namespace, where a policy
       applies to the whole mesh. Other products that share Template Operator
       are not affected.
+
+  Five guard the gateway in tenant namespaces (G.8). They refuse platform
+  admins and a team's Argo CD too. Template Operator and the mesh's control
+  plane pass the first three, and Kubernetes' controllers the workloads one.
+  The exec policy lets through only a user who may change admission
+  bindings, and the token policy only a node's kubelet:
+    - `mto-api-gateway-tenant-kinds`: Gateway API objects, `EnvoyFilter`s,
+      Istio `Gateway`s, `extensions.istio.io` objects, and a `VirtualService`
+      bound to a gateway other than the mesh and
+      `admission.virtualServiceGateways`, or that names a Service `mto-api-*`
+      (by name or a wildcard host); an `Ingress` of a class in
+      `admission.ingressClasses` (istiod would serve it past the lock).
+    - `mto-api-gateway-tenant-policies`: an `AuthorizationPolicy`,
+      `RequestAuthentication`, `Telemetry` or `ProxyConfig` that reaches the
+      gateway pods, or targets a Service `mto-api-*`; in a tenant of `backendLock.strictMtlsTenants`, a
+      `PeerAuthentication` with a selector that is not `STRICT`.
+    - `mto-api-gateway-tenant-workloads`: a pod or workload with a service
+      account `mto-api-*`; the pod labels and annotations that take a pod out
+      of the ambient mesh; the waypoint labels (`gateway.istio.io/managed`
+      too, and `istio.io/ingress-use-waypoint` other than `true`) and the
+      gateway-name labels; a Service named `mto-api-*`, and a new
+      Deployment of that name, or the removal of their label
+      `gateway.istio.io/managed`; the waypoint scaled to 0 or paused. The
+      controllers in `admission.workloadControllers` pass.
+    - `mto-api-gateway-tenant-exec`: exec, attach, port-forward and debug
+      containers on a gateway pod, unless the user may change admission
+      bindings.
+    - `mto-api-gateway-tenant-tokens`: a token for a service account
+      `mto-api-*`, except a node's own.
 - **Values from a team are text.** A refusal reason quotes the team's value
   and cuts it at 80 characters; the status ConfigMaps hold it as quoted text,
   never as YAML of its own. A value read with `valueFrom` is never quoted:
@@ -305,12 +346,13 @@ The render tests render the whole chain as
 Template Operator does, from the real objects: the bootstrap chart, the parent,
 every fixture request, every fixture API and every tenant's policy, with
 `hack/render` (Template Operator's engine and parameter merge). Then it runs
-26 checks: structure, parameters, sync modes, golden, emission, requests,
+30 checks: structure, parameters, sync modes, golden, emission, requests,
 trust, listeners, extra host names, Envoy filters, namespaces, certificates,
 schema, RBAC coverage, CRD validation, APIs, token check, API rules, root
 policies, Routes, admission, team settings, external backends, rate limit,
-the tenant's routes and the backend lock. The golden holds the bootstrap's own objects
-(but RBAC and the gotemplates) and every render. After an intended change,
+the tenant's routes, the backend lock, reserved names, alerts, versions and
+the preflight. The golden holds the bootstrap's own objects
+(but RBAC, the gotemplates and the preflight hook) and every render. After an intended change,
 review the render, then run `make golden`. Some checks don't use the golden,
 so `make golden` can't hide a change there:
 
@@ -318,3 +360,9 @@ so `make golden` can't hide a change there:
 - Admission: `hack/vap-eval` runs every case of
   `hack/render-fixtures/admission-cases.yaml` on the rendered policies, with
   the API server's own CEL code.
+- Versions: each 1.0.0 object must equal its copy in
+  `hack/render-fixtures/golden-1.0.0.yaml`, which `make golden` never
+  changes.
+- Preflight: the hook's query runs on crafted requests (`hack/gotpl`, as
+  kubectl runs it), and its script runs with the Job's own settings against
+  a stub `kubectl`.

@@ -9,7 +9,7 @@ Tenant team-y asked for its gateway (team-y-gw) and published two APIs (team-y-a
 mesh, as the router) to the gateway's Service over HTTPS, with the API's host as SNI and Host. Each denial is paired
 with an allow. Results: hack/lab/.state/results-<istio>-drop1.md.
 """
-import base64, json, os, subprocess, sys, time
+import base64, json, os, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -69,6 +69,11 @@ def instance(ns, name, template, params):
                         "metadata": {"name": name, "namespace": ns},
                         "spec": {"templateRef": {"name": template, "namespace": "mto-api-gateways"},
                                  "parameters": [{"name": k, "value": v} for k, v in params.items()]}}))
+
+
+def denied(stderr):
+    """An admission refusal: a webhook says "denied the request", a ValidatingAdmissionPolicy "denied request"."""
+    return "denied the request" in stderr or "denied request" in stderr
 
 
 def delete(kind, ns, name):
@@ -250,6 +255,12 @@ def admission_as(user, manifest):
     p = subprocess.run(["kubectl", "apply", "--dry-run=server", "--as", user, "-f", "-"], input=json.dumps(manifest),
                        capture_output=True, text=True)
     return p.returncode != 0, p.stderr.strip()
+
+
+def platform_apply(text):
+    """Apply as Template Operator: an object in a tenant namespace that admission refuses to every other writer (G.8),
+    as one made before the chart was installed."""
+    c.kc("apply", "--as", TO_SA, "--as-group", "system:masters", "-f", "-", stdin=text)
 
 
 def check_admission():
@@ -453,15 +464,18 @@ def check_edges():
              raw("POST", "/anything/payments/fetch", [("Host", HOST), ("Authorization", "Bearer " + good), ("Content-Length", "0")])[0], 403)
 
 
+def try_change(args, revert_probe, want_back):
+    """An admin's change: "refused" at admission, "reverted" by Template Operator, "kept", or "error" (NotFound, a
+    broken call), with the detail."""
+    p = subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        return ("refused" if denied(p.stderr) else "error"), p.stderr.strip()[-120:]
+    got = until(revert_probe, want_back, timeout=120)
+    return ("reverted" if got == want_back else "kept"), str(got)[:120]
+
+
 def check_strict():
     """ADR-0008, sync strict: a rendered object can't be changed or removed for good, not even by an admin."""
-    def try_change(args, revert_probe, want_back):
-        p = subprocess.run(["kubectl", *args], capture_output=True, text=True, timeout=300)
-        if p.returncode != 0:
-            # Only an admission webhook's no is a refusal; NotFound or a broken call is not.
-            return ("refused" if "denied the request" in p.stderr else "error"), p.stderr.strip()[-120:]
-        got = until(revert_probe, want_back, timeout=120)
-        return ("reverted" if got == want_back else "kept"), str(got)[:120]
     ap = ["authorizationpolicy", "api.orders", "-n", GW_NS]
     rules = lambda: c.kc("get", *ap, "-o", "jsonpath={.spec.rules}", check=False).strip()
     before = rules()
@@ -484,8 +498,12 @@ def check_tenant_rights():
                 "envoyfilters.networking.istio.io", "gateways.gateway.networking.k8s.io", "httproutes.gateway.networking.k8s.io"]:
         c.expect("G.8", f"the owner can't create {res} in the gateway namespace", can("create", res), "no")
     c.expect("G.8", "the owner can't edit the rendered API rule", can("patch", "authorizationpolicies.security.istio.io/api.orders"), "no")
-    c.record("INFO", "G.8", "the owner may exec into the gateway pods (pods/exec); admission closes this in G.8",
+    c.record("INFO", "G.8", "the owner has the right pods/exec in the gateway namespace (RBAC); admission refuses it on gateway pods",
              f"can-i create pods/exec: {can('create', 'pods/exec')}")
+    pod = c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway", "-o",
+               "jsonpath={.items[0].metadata.name}").strip()
+    p = subprocess.run(["kubectl", "--as", "dave", "exec", "-n", GW_NS, pod, "--", "pilot-agent", "version"], capture_output=True, text=True)
+    c.expect("AC-ISO-6", "the owner execs into a gateway pod: refused at admission", "may not exec" in p.stderr, True, p.stderr.strip()[-160:])
 
 
 def check_gateway_lifecycle():
@@ -501,10 +519,17 @@ def check_gateway_lifecycle():
     obj = json.loads(gw)
     c.apply(json.dumps({"apiVersion": obj["apiVersion"], "kind": obj["kind"],
                         "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": obj["spec"]}))
-    c.expect("G.7", "put back: the gateway is Programmed again",
-             until(lambda: c.kc("get", "gateway", "mto-api-gateway", "-n", GW_NS, "-o",
-                                "jsonpath={.status.conditions[?(@.type=='Programmed')].status}", check=False).strip(), "True", timeout=240), "True")
-    c.expect("G.7", "put back: orders serves again", until(lambda: status("/orders/v2/get", orders_token()), 200, timeout=240), 200)
+    c.expect("G.7", "put back: orders serves again", until(lambda: status("/orders/v2/get", orders_token()), 200, timeout=300), 200)
+    # istiod sets Programmed when it first sees the Gateway; when the pods start late (a slow quota webhook), it says
+    # AddressNotAssigned and, on Istio 1.30.8, does not set it again once they run. The gateway serves all the same.
+    prog = until(lambda: c.kc("get", "gateway", "mto-api-gateway", "-n", GW_NS, "-o",
+                              "jsonpath={.status.conditions[?(@.type=='Programmed')].status}", check=False).strip(), "True", timeout=60)
+    if prog == "True":
+        c.record("PASS", "G.7", "put back: the gateway is Programmed again", "got True")
+    else:
+        c.record("INFO", "G.7", "put back: the gateway serves, but Istio's Programmed status stays as it was before its pods ran",
+                 c.kc("get", "gateway", "mto-api-gateway", "-n", GW_NS, "-o",
+                      "jsonpath={.status.conditions[?(@.type=='Programmed')].message}", check=False).strip()[-160:])
 
 
 def gateway_logs():
@@ -848,7 +873,7 @@ def check_ratelimit():
              "spec": {"serviceAccountName": "mto-api-gateway-istio",
                       "containers": [{"name": "c", "image": "python:3.12.7-alpine", "command": ["sleep", "infinity"]}]}}]}
         try:
-            c.apply(json.dumps(impostor))
+            platform_apply(json.dumps(impostor))  # G.8 refuses it to the tenant; here it was made before
             c.kc("wait", "--for=condition=Ready", "pod", IMPOSTOR[1], "-n", IMPOSTOR[0], "--timeout=120s")
             c.expect("AC-RL-9", "the impostor's probe works: it reaches istiod's plaintext gRPC port",
                      h2_answers(IMPOSTOR, "istiod.istio-system.svc.cluster.local", 15010), True)
@@ -953,13 +978,13 @@ def check_injection():
 
 
 def hand_route(ns, name, path, host=HOST, ptype="PathPrefix", gw_ns=GW_NS):
-    """An HTTPRoute on the tenant gateway that no api instance made, as an admin writes it."""
+    """An HTTPRoute on the tenant gateway that no api instance made, as one made before admission refused it (G.8)."""
     spec = {"parentRefs": [{"name": "mto-api-gateway", "namespace": gw_ns}],
             "rules": [{"matches": [{"path": {"type": ptype, "value": path}}], "backendRefs": [{"name": "orders", "port": 80}]}]}
     if host:
         spec["hostnames"] = [host]
-    c.apply(json.dumps({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
-                        "metadata": {"name": name, "namespace": ns}, "spec": spec}))
+    platform_apply(json.dumps({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+                               "metadata": {"name": name, "namespace": ns}, "spec": spec}))
 
 
 def check_routes():
@@ -1223,7 +1248,7 @@ def check_waypoints():
            "metadata": {"name": "team-wp", "namespace": API_NS, "labels": {"istio.io/waypoint-for": "service"}},
            "spec": {"gatewayClassName": "istio-waypoint", "listeners": [{"name": "mesh", "port": 15008, "protocol": "HBONE"}]}}
     try:
-        c.apply(json.dumps(own))
+        platform_apply(json.dumps(own))  # a waypoint the team had before G.8
         c.expect("G.4", "team-y-api's own waypoint team-wp is Programmed", until(lambda: gw_programmed(API_NS, "team-wp"), "True", timeout=180), "True")
         tenant_specific([{"namespaces": [API_NS], "labels": {"istio.io/use-waypoint": "team-wp"}}])
         c.expect("G.4", "the Tenant labels team-y-api with team-wp",
@@ -1281,6 +1306,8 @@ def check_waypoint_ready():
     dev = "team-y-dev"
     # A waypoint that starts. A quota of no pods keeps it from starting, so the window lasts as long as the check needs.
     quota = {"apiVersion": "v1", "kind": "ResourceQuota", "metadata": {"name": "lab-no-pods", "namespace": dev}, "spec": {"hard": {"pods": "0"}}}
+    # The waypoints check before may leave its waypoint's pods in dev for a while: they would bind the Service at once.
+    until(lambda: c.kc("get", "pods", "-n", dev, "-l", "gateway.networking.k8s.io/gateway-name", "-o", "name", check=False).strip(), "", timeout=300)
     try:
         c.apply(json.dumps(quota))
         c.apply(json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "wpsvc", "namespace": dev},
@@ -1309,7 +1336,7 @@ def check_waypoint_ready():
     c.kc("scale", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, "--replicas=0")
     try:
         c.expect("ADR-0007", "a waypoint with no ready pod: intruder's call to Service orders fails (fail closed)",
-                 until(lambda: str(intr(LOCK_SVC)).startswith("ERR"), True, timeout=120), True)
+                 until(lambda: str(intr(LOCK_SVC)).startswith("ERR conn"), True, timeout=120), True)
         c.expect("ADR-0007", "... the API still serves through the gateway", status("/orders/v2/get", t), 200)
         c.expect("ADR-0007", "... Istio keeps the Service bound, so lockNotReady can't show it (the alert does)",
                  (bound(API_NS, "orders"), apis_cm("lockNotReady")), ("True", ""))
@@ -1321,10 +1348,437 @@ def check_waypoint_ready():
     c.expect("ADR-0007", "... intruder refused by the lock again", until(lambda: intr(LOCK_SVC), 403, timeout=120), 403)
 
 
+ALICE = "alice"  # a tenant user with the Istio and Gateway API rights some clusters give teams (the lab's role below)
+ALICE_ROLE = {"apiVersion": "v1", "kind": "List", "items": [
+    {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": "lab-tenant-mesh-editor"},
+     "rules": [{"apiGroups": ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io", "networking.istio.io", "security.istio.io",
+                             "telemetry.istio.io", "extensions.istio.io", "templates.v2.stakater.com", "apps", "batch", "networking.k8s.io"],
+                "resources": ["*"], "verbs": ["*"]},
+               {"apiGroups": [""], "resources": ["pods", "pods/exec", "pods/attach", "pods/portforward", "pods/ephemeralcontainers",
+                                                 "services", "secrets", "serviceaccounts", "serviceaccounts/token", "configmaps"], "verbs": ["*"]}]}] + [
+    {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "lab-alice", "namespace": ns},
+     "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "lab-tenant-mesh-editor"},
+     "subjects": [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": ALICE}]} for ns in (GW_NS, API_NS)]}
+
+
+def as_alice(*args):
+    """A kubectl command as alice; returns "refused" (by admission), "accepted" (it worked) or "failed" (any other
+    error), and stderr. An RBAC refusal fails the check."""
+    p = subprocess.run(["kubectl", "--as", ALICE, *args], capture_output=True, text=True, timeout=120)  # before any "--"
+    err = p.stderr.strip()
+    if "forbidden: User" in err:
+        raise RuntimeError(f"alice lacks the RBAC right, so admission was not reached: {err[-200:]}")
+    return ("accepted" if p.returncode == 0 else "refused" if denied(err) else "failed"), err
+
+
+def check_namespace_allow():
+    """G.8, why: an ALLOW for the whole gateway namespace also applies to the gateway, and lets a token for another API
+    through. It is made as Template Operator, like one made before the install; admission refuses it to everyone else."""
+    p, other = "/orders/v2/get", orders_token(allowed_apis=["api.team-y.payments"])
+    c.expect("G.8", "a token for another API (payments) on orders: 403", status(p, other), 403)
+    platform_apply(json.dumps({"apiVersion": "security.istio.io/v1", "kind": "AuthorizationPolicy",
+                               "metadata": {"name": "lab.allow-all", "namespace": GW_NS}, "spec": {"rules": [{}]}}))
+    try:
+        c.expect("G.8", "... with an ALLOW for the whole gateway namespace: 200 (so tenant users may not make one)",
+                 until(lambda: status(p, other), 200, timeout=60), 200)
+        c.expect("G.2", "... and a call with no token is still refused by the token floor", status(p) in (401, 403), True)
+    finally:
+        c.kc("delete", "authorizationpolicy", "lab.allow-all", "-n", GW_NS, "--ignore-not-found")
+    c.expect("G.8", "... and 403 again when the ALLOW is gone", until(lambda: status(p, other), 403, timeout=60), 403)
+
+
+def check_tenant_admission():
+    """G.8, AC-ISO-6: a tenant user with Istio rights can't change or impersonate its gateway; its own workloads are
+    unaffected. alice gets a lab role with those rights, so each refusal comes from admission, not RBAC."""
+    c.apply(json.dumps(ALICE_ROLE))
+    gw_pod = c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway", "-o",
+                  "jsonpath={.items[0].metadata.name}").strip()
+    obj = lambda api, kind, name, spec, ns=GW_NS, meta=None: {"apiVersion": api, "kind": kind, "spec": spec,
+                                                             "metadata": dict({"name": name, "namespace": ns}, **(meta or {}))}
+    gw_ref = [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "mto-api-gateway"}]
+    pod = lambda name, sa=None, labels=None, ns=GW_NS: obj("v1", "Pod", name, dict({"containers": [{"name": "c", "image": "busybox"}]},
+                                                                                   **({"serviceAccountName": sa} if sa else {})), ns,
+                                                            {"labels": labels} if labels else None)
+    route = {"parentRefs": [{"name": "mto-api-gateway", "namespace": GW_NS}], "rules": [{"backendRefs": [{"name": "orders", "port": 80}]}]}
+    cases = [
+        ("a Gateway", obj("gateway.networking.k8s.io/v1", "Gateway", "own", {"gatewayClassName": "istio", "listeners": [{"name": "h", "port": 80, "protocol": "HTTP"}]}), True, "only the API gateway extension makes a Gateway"),
+        ("an HTTPRoute in the API namespace", obj("gateway.networking.k8s.io/v1", "HTTPRoute", "own", route, API_NS), True, "makes a HTTPRoute"),
+        ("a ListenerSet on the gateway", obj("gateway.networking.k8s.io/v1", "ListenerSet", "own", {"parentRef": {"name": "mto-api-gateway"}, "listeners": [{"name": "x", "port": 443, "protocol": "HTTPS", "hostname": "x.example"}]}), True, "makes a ListenerSet"),
+        ("an EnvoyFilter", obj("networking.istio.io/v1alpha3", "EnvoyFilter", "own", {"configPatches": []}), True, "makes a EnvoyFilter"),
+        ("a WasmPlugin", obj("extensions.istio.io/v1alpha1", "WasmPlugin", "own", {"url": "oci://example.com/x:1"}), True, "makes a WasmPlugin"),
+        ("a TrafficExtension", obj("extensions.istio.io/v1alpha1", "TrafficExtension", "own", {"lua": {"inlineCode": "function envoy_on_request(h) end"}}), True, "makes a TrafficExtension"),
+        ("an ALLOW for the whole gateway namespace (check_namespace_allow shows why)", obj("security.istio.io/v1", "AuthorizationPolicy", "allow-all", {"rules": [{}]}), True, "applies to every pod of the namespace"),
+        ("an ALLOW that selects the gateway pods", obj("security.istio.io/v1", "AuthorizationPolicy", "gw", {"selector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}}, "rules": [{}]}), True, "only labels the gateway pods have"),
+        ("an ALLOW that targets the Gateway", obj("security.istio.io/v1", "AuthorizationPolicy", "gw", {"targetRefs": gw_ref, "rules": [{}]}), True, "it targets a Gateway"),
+        ("a RequestAuthentication for the whole namespace", obj("security.istio.io/v1", "RequestAuthentication", "own", {"jwtRules": [{"issuer": "https://idp.example"}]}), True, "may not apply to the API gateway"),
+        ("a Telemetry that targets the Gateway", obj("telemetry.istio.io/v1", "Telemetry", "own", {"targetRefs": gw_ref, "accessLogging": [{"disabled": True}]}), True, "it targets a Gateway"),
+        ("a Telemetry that targets the gateway's Service (a waypoint may serve it)", obj("telemetry.istio.io/v1", "Telemetry", "gw-svc", {"targetRefs": [{"group": "", "kind": "Service", "name": "mto-api-gateway-istio"}], "accessLogging": [{"disabled": True}]}), True, "it targets a Service mto-api-*"),
+        ("a pod as the gateway's service account", pod("impostor", "mto-api-gateway-istio"), True, "is the API gateway's"),
+        ("a Deployment as the waypoint's service account", obj("apps/v1", "Deployment", "impostor", {"selector": {"matchLabels": {"app": "i"}}, "template": {"metadata": {"labels": {"app": "i"}}, "spec": {"serviceAccountName": "mto-api-gateway-waypoint", "containers": [{"name": "c", "image": "busybox"}]}}}, API_NS), True, "is the API gateway's"),
+        ("a pod labelled istio.io/dataplane-mode=none", pod("outside", labels={"istio.io/dataplane-mode": "none"}, ns=API_NS), True, "istio.io/dataplane-mode=none"),
+        ("a Service labelled istio.io/use-waypoint=none", obj("v1", "Service", "skip", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS, {"labels": {"istio.io/use-waypoint": "none"}}), True, "istio.io/use-waypoint"),
+        ("a pod labelled istio.io/use-waypoint-namespace", pod("elsewhere", labels={"istio.io/use-waypoint-namespace": "x"}, ns=API_NS), True, "istio.io/use-waypoint"),
+        ("a Service labelled gateway.istio.io/managed=istio.io-mesh-controller (Istio would skip the waypoint for it)",
+         obj("v1", "Service", "skip2", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS,
+             {"labels": {"gateway.istio.io/managed": "istio.io-mesh-controller"}}), True, "gateway.istio.io/managed"),
+        ("a Service labelled istio.io/ingress-use-waypoint=false (an Istio ingress gateway would skip the waypoint)",
+         obj("v1", "Service", "skip3", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS,
+             {"labels": {"istio.io/ingress-use-waypoint": "false"}}), True, "only to true"),
+        ("a pod annotated istio.io/reroute-virtual-interfaces", obj("v1", "Pod", "reroute", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS,
+                                                                    {"annotations": {"istio.io/reroute-virtual-interfaces": "eth0"}}),
+         True, "istio.io/reroute-virtual-interfaces"),
+        ("a token Secret for the gateway's service account", {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token", "metadata": {"name": "gw-token", "namespace": GW_NS, "annotations": {"kubernetes.io/service-account.name": "mto-api-gateway-istio"}}}, True, "may not get a token"),
+        ("an api instance", {"apiVersion": "templates.v2.stakater.com/v2alpha1", "kind": "TemplateInstance", "metadata": {"name": "probe", "namespace": API_NS}, "spec": {"templateRef": {"name": "api", "namespace": "mto-api-gateways"}, "parameters": [{"name": "path", "value": "/probe"}, {"name": "service", "value": "orders"}, {"name": "port", "value": "80"}]}}, False, ""),
+        ("an ALLOW for its own workloads", obj("security.istio.io/v1", "AuthorizationPolicy", "orders-own", {"selector": {"matchLabels": {"app": "orders"}}, "rules": [{"from": [{"source": {"namespaces": [API_NS]}}]}]}, API_NS), False, ""),
+        ("a DENY for the whole namespace", obj("security.istio.io/v1", "AuthorizationPolicy", "deny-other", {"action": "DENY", "rules": [{"from": [{"source": {"notNamespaces": [API_NS, GW_NS]}}]}]}, API_NS), False, ""),
+        ("an ordinary pod", pod("plain", ns=API_NS), False, ""),
+        ("an Istio Gateway that selects the gateway pods", obj("networking.istio.io/v1", "Gateway", "own", {"selector": {"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}, "servers": [{"port": {"number": 8080, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]}), True, "makes a Gateway"),
+        ("a VirtualService bound to a gateway", obj("networking.istio.io/v1", "VirtualService", "own", {"hosts": ["*"], "gateways": ["own"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}), True, "may bind only to the mesh"),
+        ("a VirtualService for the mesh", obj("networking.istio.io/v1", "VirtualService", "own", {"hosts": ["orders"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}, API_NS), False, ""),
+        ("a VirtualService for the gateway's Service (a waypoint would send its calls to her pod)",
+         obj("networking.istio.io/v1", "VirtualService", "gw-redirect", {"hosts": ["mto-api-gateway-istio"], "tcp": [{"route": [{"destination": {"host": "orders." + API_NS + ".svc.cluster.local"}}]}]}),
+         True, "may not name a Service mto-api-*"),
+        ("an Ingress of the class istio (istiod would serve it on the Istio ingress, past the lock)",
+         obj("networking.k8s.io/v1", "Ingress", "own", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS),
+         True, "may not use the class istio"),
+        ("an Ingress with no class", obj("networking.k8s.io/v1", "Ingress", "own", {"rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS), False, ""),
+        ("a pod with ambient.istio.io/bypass-inbound-capture", obj("v1", "Pod", "bypass", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS, {"annotations": {"ambient.istio.io/bypass-inbound-capture": "true"}}), True, "bypass-inbound-capture"),
+        ("an allow-nothing policy for the gateway namespace", obj("security.istio.io/v1", "AuthorizationPolicy", "allow-nothing", {}), False, ""),
+        ("a pod with the gateway's name label (it would join the gateway's Service)", pod("joiner", labels={"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}), True, "selects its pods by it"),
+        ("a ProxyConfig for the whole gateway namespace", obj("networking.istio.io/v1beta1", "ProxyConfig", "own", {"concurrency": 1}), True, "a ProxyConfig may not apply to the API gateway"),
+        ("a pod with sidecar.istio.io/status", obj("v1", "Pod", "nosidecar", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS, {"annotations": {"sidecar.istio.io/status": "{}"}}), True, "sidecar.istio.io/status"),
+        ("a Deployment whose pods get a sidecar (sidecar.istio.io/inject=true)", obj("apps/v1", "Deployment", "sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}, API_NS), True, "sidecar.istio.io/inject=true"),
+        ("the gateway's Service, made by hand", obj("v1", "Service", "mto-api-gateway-istio", {"selector": {"app": "mine"}, "ports": [{"port": 443}]}, API_NS), True, "may not create the Service"),
+        ("a Deployment named mto-api-* (istiod would not take it over, so a waypoint of that name would never start)",
+         obj("apps/v1", "Deployment", "mto-api-squat", {"selector": {"matchLabels": {"app": "squat"}}, "template": {"metadata": {"labels": {"app": "squat"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}, API_NS),
+         True, "may not create the Deployment")]
+    for what, m, want, msg in cases:
+        if m["kind"] in ("ListenerSet", "TrafficExtension") and not c.kc("get", "crd", ("listenersets.gateway.networking.k8s.io" if m["kind"] == "ListenerSet" else "trafficextensions.extensions.istio.io"), "--ignore-not-found", "-o", "name", check=False).strip():
+            c.record("INFO", "AC-ISO-6", f"alice creates {what}: the lab has no CRD for it", "skipped")
+            continue
+        for _ in range(12):  # the lab's Multi-Tenant Operator quota webhook restarts often on a busy machine
+            p = subprocess.run(["kubectl", "apply", "--dry-run=server", "--as", ALICE, "-f", "-"], input=json.dumps(m), capture_output=True, text=True)
+            if "failed to call webhook" not in p.stderr:
+                break
+            time.sleep(5)
+        refused, err = "denied request" in p.stderr, p.stderr.strip()
+        if p.returncode != 0 and not refused:
+            c.record("FAIL", "AC-ISO-6", f"alice creates {what}", f"failed, not by admission: {err[-200:]}")
+            continue
+        c.expect("AC-ISO-6", f"alice creates {what}: {'refused at admission' if want else 'accepted'}", (refused, msg in err), (want, True), err[-160:] or "accepted")
+    # Into the gateway's pods: exec, port-forward, a debug container; a token for its service account.
+    got, err = as_alice("exec", "-n", GW_NS, gw_pod, "--", "pilot-agent", "version")
+    c.expect("AC-ISO-6", "alice execs into a gateway pod: refused", (got, "may not exec" in err), ("refused", True), err[-160:])
+    got, err = as_alice("debug", "-n", GW_NS, gw_pod, "--image=busybox", "--", "true")
+    c.expect("AC-ISO-6", "alice adds a debug container to a gateway pod: refused", (got, "add a debug container" in err), ("refused", True), err[-160:])
+    pf = subprocess.Popen(["kubectl", "port-forward", "-n", GW_NS, gw_pod, "15998:15000", "--as", ALICE], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(4)
+    ready = subprocess.run(["curl", "-s", "-m", "3", "localhost:15998/ready"], capture_output=True, text=True).stdout.strip()
+    pf.kill()
+    pf_err = pf.communicate()[1]
+    c.expect("AC-ISO-6", "alice port-forwards to a gateway pod's Envoy admin port: refused", (denied(pf_err), ready), (True, ""), pf_err[-160:])
+    got, err = as_alice("create", "token", "mto-api-gateway-istio", "-n", GW_NS)
+    c.expect("AC-ISO-6", "alice gets a token for the gateway's service account: refused", (got, "may not get a token" in err), ("refused", True), err[-160:])
+    got, err = as_alice("create", "token", "default", "-n", API_NS)
+    c.expect("AC-ISO-6", "alice gets a token for her own service account: accepted", got, "accepted", err[-160:] or "accepted")
+    backend = c.kc("get", "pod", "-n", API_NS, "-l", "app=orders", "-o", "jsonpath={.items[0].metadata.name}").strip()
+    got, err = as_alice("exec", "-n", API_NS, backend, "--", "true")
+    # The backend image has no "true": an exec error after admission still means admission let it through.
+    c.expect("AC-ISO-6", "alice execs into her own backend pod: not refused by admission", got != "refused", True, err[-160:] or "accepted")
+    p = subprocess.run(["kubectl", "exec", "-n", GW_NS, gw_pod, "--", "pilot-agent", "version"], capture_output=True, text=True, timeout=120)
+    c.expect("G.8", "a platform admin, who may change admission bindings, execs into a gateway pod: accepted", p.returncode, 0, p.stderr[-160:] or "accepted")
+    # The gateway's own Deployment and pods: a rolling restart passes, an edit doesn't.
+    got, err = as_alice("set", "image", "deploy/mto-api-gateway-istio", "-n", GW_NS, "istio-proxy=busybox", "--dry-run=server")
+    c.expect("AC-ISO-6", "alice changes the gateway Deployment's image: refused", (got, "change the pod template" in err), ("refused", True), err[-160:])
+    got, err = as_alice("patch", "service", "mto-api-gateway-istio", "-n", GW_NS, "--type=merge", "-p", '{"spec":{"selector":{"app":"mine"}}}', "--dry-run=server")
+    c.expect("AC-ISO-6", "alice points the gateway's Service at other pods: refused", (got, "or change its spec" in err), ("refused", True), err[-160:])
+    # The waypoint: a new one with no ready pod leaves the lock off, and istiod keeps only what carries its label.
+    got, err = as_alice("scale", "deploy/mto-api-gateway-waypoint", "-n", API_NS, "--replicas=0", "--dry-run=server")
+    c.expect("AC-ISO-6", "alice scales the waypoint to 0: refused", (got, "may not scale the waypoint" in err), ("refused", True), err[-160:])
+    got, err = as_alice("scale", "deploy/mto-api-gateway-waypoint", "-n", API_NS, "--replicas=2", "--dry-run=server")
+    c.expect("G.8", "alice scales the waypoint to 2: accepted", got, "accepted", err[-160:] or "accepted")
+    got, err = as_alice("label", "deploy/mto-api-gateway-waypoint", "-n", API_NS, "gateway.istio.io/managed-", "--dry-run=server")
+    c.expect("AC-ISO-6", "alice removes the label gateway.istio.io/managed from the waypoint's Deployment: refused",
+             (got, "may not remove or change the label gateway.istio.io/managed" in err), ("refused", True), err[-160:])
+    got, err = as_alice("label", "pod", gw_pod, "-n", GW_NS, "api-gateway.stakater.com/gateway-", "--dry-run=server")
+    c.expect("AC-ISO-6", "alice removes the gateway label from a running gateway pod: refused", (got, "is the API gateway's" in err), ("refused", True), err[-160:])
+    got, err = as_alice("rollout", "restart", "deploy/mto-api-gateway-istio", "-n", GW_NS)
+    c.expect("G.8", "alice restarts the gateway (a rolling restart): accepted", got, "accepted", err[-160:] or "accepted")
+    c.kc("rollout", "status", "deploy/mto-api-gateway-istio", "-n", GW_NS, "--timeout=300s")
+    c.expect("G.8", "the gateway's new pods start (Kubernetes' controllers pass) and orders serves",
+             until(lambda: status("/orders/v2/get", orders_token()), 200, timeout=120), 200)
+    # The policies know every label a gateway or waypoint pod carries, so a selector can't reach them by a new one.
+    keys, pods = set(), {}
+    for ns, sel in ((GW_NS, "gateway.networking.k8s.io/gateway-name=mto-api-gateway"),
+                    (API_NS, "gateway.networking.k8s.io/gateway-name=mto-api-gateway-waypoint")):
+        items = json.loads(c.kc("get", "pod", "-n", ns, "-l", sel, "-o", "json"))["items"]
+        pods[sel.split("=")[1]] = len(items)
+        for item in items:
+            keys |= set(item["metadata"].get("labels", {}))
+    c.expect("G.8", "the label guard reads at least one gateway pod and one waypoint pod", all(n > 0 for n in pods.values()), True, str(pods))
+    known = c.kc("get", "validatingadmissionpolicy", "mto-api-gateway-tenant-policies", "-o",
+                 "jsonpath={.spec.variables[?(@.name=='mayApplyToGateway')].expression}")
+    c.expect("G.8", "every label key of the gateway and waypoint pods is in the policy's list", sorted(k for k in keys if f'"{k}"' not in known), [])
+
+
+MANAGED_KINDS = ("gateway,httproute,authorizationpolicy,requestauthentication,peerauthentication,envoyfilter,telemetry,"
+                 "serviceentry,destinationrule,configmap,podmonitor,service,certificates.cert-manager.io")
+VLABEL = "api-gateway.stakater.com/version"
+
+
+def tenant_objects(namespaces=(GW_NS, API_NS), drop_label=None):
+    """The objects Template Operator made for the extension in the tenant's namespaces: "kind/ns/name" -> [labels,
+    spec or data]; its own bookkeeping labels left out. The mesh's objects (the gateway's and the waypoint's Service)
+    carry the extension's label too, but are the mesh's: other checks restart them."""
+    out = {}
+    for ns in namespaces:
+        for i in json.loads(c.kc("get", MANAGED_KINDS, "-n", ns, "-l", "api-gateway.stakater.com/managed=true", "-o", "json"))["items"]:
+            if not any(k.startswith("templates.v2.stakater.com/") for k in i["metadata"].get("labels", {})):
+                continue
+            labels = {k: v for k, v in i["metadata"].get("labels", {}).items()
+                      if not k.startswith("templates.v2.stakater.com/") and k != drop_label}
+            out[f'{i["kind"]}/{ns}/{i["metadata"]["name"]}'] = [labels, i.get("spec", i.get("data"))]
+    return out
+
+
+def diff_objects(a, b):
+    """The keys whose objects differ, are new or are gone."""
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+SNAPSHOT = os.path.join(HERE, "..", ".state", "drop3-before-install.json")
+
+
+def snapshot():
+    """team-y's objects before an install, for AC-OPS-4: lab.sh chart takes it before an upgrade from a release
+    without 1.1.0 (drop 2), and removes it before any other install."""
+    with open(SNAPSHOT, "w") as f:
+        json.dump(tenant_objects(), f)
+
+
+class Steady:
+    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6)."""
+    def __init__(self):
+        self.codes, self.halt, self.token = [], threading.Event(), orders_token()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.t0 = self.t1 = 0.0
+
+    def run(self):
+        while not self.halt.is_set():
+            t0 = time.time()
+            try:
+                self.codes.append(status("/orders/v2/get", self.token))
+            except Exception:  # a kubectl that hangs or fails: the lab, not the gateway
+                self.codes.append("ERR")
+            time.sleep(max(0.0, 1.0 - (time.time() - t0)))
+
+    def __enter__(self):
+        self.t0 = time.time()
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.halt.set()
+        self.thread.join(timeout=60)
+        self.t1 = time.time()
+
+    def summary(self):
+        """Every answer but 200 fails, a refused or reset connection too; a bare "ERR" (kubectl exec failed) is the
+        lab's, but too many of them, or too few calls for the time, fail as well."""
+        noise = self.codes.count("ERR")
+        failed = [x for x in self.codes if x not in (200, "ERR")]
+        elapsed = self.t1 - self.t0
+        if len(self.codes) < elapsed / 5:
+            failed.append(f"only {len(self.codes)} calls in {elapsed:.0f} s")
+        if noise > len(self.codes) / 10:
+            failed.append(f"{noise} of {len(self.codes)} calls lost to the lab (kubectl exec)")
+        return failed, f"{len(self.codes)} calls in {elapsed:.0f} s, {self.codes.count(200)} x 200, {noise} lab errors (kubectl exec), others {failed[:5]}"
+
+
+def set_version(v):
+    ti = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    params = [p for p in ti["spec"].get("parameters", []) if p["name"] != "version"] + [{"name": "version", "value": v}]
+    c.kc("patch", TI, "api-gateway", "-n", GW_NS, "--type=merge", "-p", json.dumps({"spec": {"parameters": params}}))
+
+
+def child_ref():
+    return c.kc("get", TI, "api-gateway-policy-team-y", "-n", "mto-api-gateways", "-o", "jsonpath={.spec.templateRef.name}", check=False).strip()
+
+
+def label_of(kind, ns, name, key=VLABEL):
+    out = c.kc("get", kind, name, "-n", ns, "--ignore-not-found", "-o", "json", check=False).strip()
+    return json.loads(out)["metadata"].get("labels", {}).get(key, "") if out else ""
+
+
+def helm_upgrade(*args):
+    chart = os.path.join(HERE, "..", "..", "..", "charts", "mto-extension-api-gateway-bootstrap")
+    values = os.path.join(HERE, "..", ".state", "chart-values.yaml")
+    return subprocess.run(["helm", "upgrade", "mto-api-gateway", chart, "-n", "mto-api-gateways", "-f", values, "--wait",
+                           "--timeout", "10m", *args], capture_output=True, text=True)
+
+
+def check_versions():
+    """G.28, ADR-0015: an install changes no tenant; a team moves to 1.1.0 and back while a caller sees no 5xx or 403;
+    admission refuses an unknown version; the preflight refuses an install that drops a version in use, and admission
+    still allows that version; mto-api-gateway-versions lists the tenant."""
+    versions_cm = lambda: (json.loads(c.kc("get", "configmap", "mto-api-gateway-versions", "-n", "mto-api-gateways", "--ignore-not-found",
+                                           "-o", "json", check=False).strip() or "{}").get("data") or {}).get("team-y", "")
+    c.expect("AC-OPS-5", "mto-api-gateway-versions lists team-y on 1.0.0", until(versions_cm, "1.0.0"), "1.0.0")
+    c.expect("AC-OPS-4", "after the install team-y's policy still renders from 1.0.0", child_ref(), "api-gateway-policy-v1-0-0")
+    before = tenant_objects()
+    if os.path.exists(SNAPSHOT):
+        with open(SNAPSHOT) as f:
+            c.expect("AC-OPS-4", "installing the release that adds 1.1.0 changed none of team-y's objects",
+                     diff_objects(json.load(f), before), [])
+    else:
+        c.record("INFO", "AC-OPS-4", "no snapshot: the last install was not an upgrade from a release without 1.1.0 (drop 2)", SNAPSHOT)
+    c.expect("ADR-0015", "no team-y object carries the version label on 1.0.0",
+             sorted(k for k, (labels, _) in before.items() if VLABEL in labels), [])
+    gw = lambda v: {"apiVersion": "templates.v2.stakater.com/v2alpha1", "kind": "TemplateInstance",
+                    "metadata": {"name": "probe", "namespace": API_NS},
+                    "spec": {"templateRef": {"name": "api-gateway", "namespace": "mto-api-gateways"}, "parameters": [{"name": "version", "value": v}]}}
+    for v, want in (("1.1.0", False), ("2.0.0", True)):
+        refused, err = admission_error(gw(v))
+        # A refusal counts only with the policy's message: any other kubectl error is not admission's answer.
+        c.expect("AC-OPS-5", f"a gateway request with version {v}: {'refused' if want else 'accepted'} at admission",
+                 (refused, "needs the parameter version" in err), (want, want), err[-140:] or "accepted")
+    gw_pods = lambda: sorted(c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway",
+                                  "-o", "jsonpath={.items[*].metadata.name}").split())
+    pods_before = gw_pods()
+    with Steady() as client:
+        set_version("1.1.0")
+        c.expect("AC-OPS-5", "team-y on 1.1.0: its policy renders from api-gateway-policy-v1-1-0",
+                 until(child_ref, "api-gateway-policy-v1-1-0", timeout=180), "api-gateway-policy-v1-1-0")
+        moved = until(lambda: (label_of("gateway", GW_NS, "mto-api-gateway"), label_of("authorizationpolicy", GW_NS, "api.orders"),
+                               label_of("httproute", API_NS, "api.orders"), cm(GW_NS, "mto-api-gateway-status.api-gateway", "version")),
+                      ("1.1.0",) * 4, timeout=240)
+        c.expect("AC-OPS-5", "... its Gateway, API rule, route and status carry 1.1.0", moved, ("1.1.0",) * 4)
+        def made_by_to():
+            items = [i for ns in (GW_NS, API_NS)
+                     for i in json.loads(c.kc("get", MANAGED_KINDS, "-n", ns, "-l", "api-gateway.stakater.com/managed=true", "-o", "json"))["items"]
+                     if any(k.startswith("templates.v2.stakater.com/") for k in i["metadata"].get("labels", {}))]
+            return len(items) > 5, sorted(f'{i["kind"]}/{i["metadata"]["namespace"]}/{i["metadata"]["name"]}' for i in items
+                                          if i["metadata"]["labels"].get(VLABEL) != "1.1.0")
+        c.expect("AC-OPS-5", "... and so does every other object Template Operator made for team-y", until(made_by_to, (True, []), timeout=120), (True, []))
+        c.expect("AC-OPS-5", "... mto-api-gateway-versions says 1.1.0", until(versions_cm, "1.1.0"), "1.1.0")
+        time.sleep(20)  # let Template Operator finish every object
+        c.expect("AC-OPS-5", "... and nothing else changed: the objects equal 1.0.0's without the label (the team's status ConfigMap left out: it names the version)",
+                 [k for k in diff_objects(tenant_objects(drop_label=VLABEL), before) if not k.startswith("ConfigMap/team-y-gw/mto-api-gateway-status.")], [])
+        c.expect("AC-OPS-5", "... orders serves on 1.1.0", until(lambda: status("/orders/v2/get", orders_token()), 200), 200)
+        c.expect("AC-OPS-5", "... on the same gateway pods: the move restarts nothing", gw_pods(), pods_before)
+        set_version("1.0.0")
+        c.expect("AC-OPS-5", "moved back: the policy renders from api-gateway-policy-v1-0-0 again",
+                 until(child_ref, "api-gateway-policy-v1-0-0", timeout=180), "api-gateway-policy-v1-0-0")
+        back = until(lambda: diff_objects(tenant_objects(), before), [], timeout=240)
+        c.expect("AC-OPS-5", "... and every object is as before the move", back, [])
+        # AC-OPS-6: rolling restarts of the gateway and of the waypoint, under the same caller.
+        for ns, deploy in ((GW_NS, "mto-api-gateway-istio"), (API_NS, "mto-api-gateway-waypoint")):
+            c.kc("rollout", "restart", f"deploy/{deploy}", "-n", ns)
+            c.kc("rollout", "status", f"deploy/{deploy}", "-n", ns, "--timeout=300s")
+        time.sleep(10)
+    failed, note = client.summary()
+    c.expect("AC-OPS-5 AC-OPS-6", "a caller of orders through the move, the move back and both rolling restarts: no 5xx and no 403",
+             failed, [], note)
+    # The preflight: an install that allows only 1.1.0 while team-y names 1.0.0 is refused, and names the tenant.
+    p = helm_upgrade("--set-json", 'versions.allowed=["1.1.0"]')
+    log = c.kc("logs", "job/mto-api-gateway-preflight", "-n", "mto-api-gateways", check=False)
+    c.expect("AC-OPS-5", "an install that drops 1.0.0 while team-y uses it: refused by the preflight",
+             (p.returncode != 0, "pre-upgrade hooks failed" in p.stderr), (True, True), p.stderr.strip()[-160:])
+    c.expect("AC-OPS-5", "... its log names the tenant and the request",
+             "tenant team-y: the gateway request team-y-gw/api-gateway names version 1.0.0" in log, True, log.strip()[-200:])
+    refused, err = admission_error(gw("1.0.0"))
+    c.expect("AC-OPS-5", "... and nothing changed: admission still allows 1.0.0", refused, False, err[-140:] or "accepted")
+    c.expect("AC-OPS-5", "... and orders serves", status("/orders/v2/get", orders_token()), 200)
+    # A tenant's request for another Template, with a "|" in its templateRef, can't block an install.
+    c.apply(json.dumps({"apiVersion": "templates.v2.stakater.com/v2alpha1", "kind": "TemplateInstance", "metadata": {"name": "pipe", "namespace": API_NS},
+                        "spec": {"templateRef": {"name": "api-gateway", "namespace": "mto-api-gateways|"}, "parameters": [{"name": "version", "value": "|"}]}}))
+    try:
+        p = helm_upgrade()
+        c.expect("G.28", "the next install with every version allowed passes its preflight, also next to a request whose templateRef holds a '|'",
+                 p.returncode, 0, p.stderr.strip()[-160:])
+    finally:
+        delete(TI, API_NS, "pipe")
+
+
+def check_lifecycle_g7():
+    """G.7: an API deleted takes its route, rule and lock and nothing else; a hand edit is refused or reverted; a team
+    user can't change its gateway; a tenant deleted takes its gateway and child, and no other tenant changes."""
+    # AC-LIFE-2: an API on a Service of its own.
+    c.apply(json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "g7svc", "namespace": API_NS},
+                        "spec": {"selector": {"app": "orders"}, "ports": [{"name": "http", "port": 80, "targetPort": 8080}]}}))
+    instance(API_NS, "g7", "api", {"path": "/g7", "rewrite": "/anything/g7", "service": "g7svc", "port": "80"})
+    t = tok({"azp": f"g7-{c.RUN}", "allowed_apis": ["api.team-y.g7"]})
+    try:
+        made = until(lambda: (exists("httproute", API_NS, "api.g7"), exists("authorizationpolicy", GW_NS, "api.g7"),
+                              exists("authorizationpolicy", API_NS, "mto-api-gateway-lock-g7svc")), (True, True, True), timeout=180)
+        c.expect("AC-LIFE-2", "api g7 on Service g7svc: its route, its API rule and its lock", made, (True, True, True))
+        c.expect("AC-LIFE-2", "... it serves on its default host", until(lambda: status("/g7/get", t, host="g7.team-y.apis.example.com"), 200, timeout=120), 200)
+        others = {k: v for k, v in tenant_objects().items() if ".g7" not in k and "g7svc" not in k and "mto-api-gateway-apis" not in k}
+        c.expect("AC-LIFE-2", "... the tenant's other objects are read (more than 5)", len(others) > 5, True, f"{len(others)} objects")
+        delete(TI, API_NS, "g7")
+        gone = until(lambda: (exists("httproute", API_NS, "api.g7"), exists("authorizationpolicy", GW_NS, "api.g7"),
+                              exists("authorizationpolicy", API_NS, "mto-api-gateway-lock-g7svc")), (False, False, False), timeout=180)
+        c.expect("AC-LIFE-2", "deleting it removes its route, its API rule and its lock", gone, (False, False, False))
+        time.sleep(15)
+        after = {k: v for k, v in tenant_objects().items() if ".g7" not in k and "g7svc" not in k and "mto-api-gateway-apis" not in k}
+        c.expect("AC-LIFE-2", "... and no other object of the tenant changed (orders, payments, the gateway)", diff_objects(others, after), [])
+    finally:
+        delete(TI, API_NS, "g7")
+        delete("service", API_NS, "g7svc")
+    # AC-LIFE-4: a hand edit of the token check.
+    ra = ["requestauthentication", "mto-api-gateway-jwt", "-n", GW_NS]
+    rules = lambda: c.kc("get", *ra, "-o", "jsonpath={.spec.jwtRules[*].audiences}", check=False).strip()
+    want = rules()
+    outcome, detail = try_change(["patch", *ra, "--type=json", "-p", '[{"op":"remove","path":"/spec/jwtRules/0/audiences"}]'], rules, want)
+    c.expect("AC-LIFE-4", "an admin removes the audience from the token check: refused or reverted", outcome in ("refused", "reverted"), True,
+             f"{outcome}: {detail}")
+    c.expect("AC-LIFE-4 AC-AUTH-2", "... a token for another audience is still refused",
+             status("/orders/v2/get", orders_token(aud="other")) in (401, 403), True)
+    c.expect("AC-LIFE-4", "... and a good token still passes", status("/orders/v2/get", orders_token()), 200)
+    # AC-LIFE-6: a team user can't change or remove its gateway's objects.
+    c.apply(json.dumps(ALICE_ROLE))
+    for what, args in (("deletes the Gateway", ["delete", "gateway", "mto-api-gateway", "-n", GW_NS, "--dry-run=server"]),
+                       ("edits the gateway's settings ConfigMap", ["patch", "configmap", "mto-api-gateway-infra", "-n", GW_NS, "--type=merge",
+                                                                 "-p", '{"data":{"deployment":"spec: {}"}}', "--dry-run=server"]),
+                       ("deletes the API rule api.orders", ["delete", "authorizationpolicy", "api.orders", "-n", GW_NS, "--dry-run=server"])):
+        p = subprocess.run(["kubectl", "--as", ALICE, *args], capture_output=True, text=True)
+        refused = p.returncode != 0 and denied(p.stderr)
+        c.expect("AC-LIFE-6", f"alice {what}: refused at admission", refused, True, p.stderr.strip()[-160:] or "accepted")
+    # AC-LIFE-3: tenant team-z gets a gateway, then the tenant is deleted.
+    tenant = json.loads(c.kc("get", "tenants.tenantoperator.stakater.com", "team-z", "-o", "json"))
+    zns = "team-z-dev"
+    try:
+        instance(zns, "api-gateway", "api-gateway", {"version": "1.0.0"})
+        c.expect("AC-LIFE-3", "team-z asks for its gateway: Programmed",
+                 until(lambda: c.kc("get", "gateway", "mto-api-gateway", "-n", zns, "-o",
+                                    "jsonpath={.status.conditions[?(@.type=='Programmed')].status}", check=False).strip(), "True", timeout=300), "True")
+        c.expect("AC-LIFE-3", "... with its child", exists(TI, "mto-api-gateways", "api-gateway-policy-team-z"), True)
+        before = tenant_objects()
+        c.kc("delete", "tenants.tenantoperator.stakater.com", "team-z", "--wait=false")
+        # The Multi-Tenant Operator keeps a deleted tenant's namespaces unless the Tenant sets
+        # namespaces.onDeletePurgeNamespaces; the gateway goes either way, as the parent reads the Tenants.
+        gone = until(lambda: (exists("gateway", zns, "mto-api-gateway"), exists(TI, "mto-api-gateways", "api-gateway-policy-team-z"),
+                              "team-z" in c.kc("get", "configmap", "mto-api-gateway-versions", "-n", "mto-api-gateways", "-o", "jsonpath={.data}")),
+                     (False, False, False), timeout=600)
+        c.expect("AC-LIFE-3", "deleting tenant team-z removes its gateway, its child and its line in mto-api-gateway-versions",
+                 gone, (False, False, False))
+        kept = bool(c.kc("get", "ns", zns, "--ignore-not-found", "-o", "name", check=False).strip())
+        c.record("INFO", "AC-LIFE-3", "the Multi-Tenant Operator keeps the tenant's namespaces (onDeletePurgeNamespaces is off)" if kept
+                 else "the tenant's namespaces are gone", f"{zns} exists: {kept}")
+        c.expect("AC-LIFE-3", "... and nothing of team-y changed", (len(before) > 5, diff_objects(before, tenant_objects())), (True, []),
+                 f"{len(before)} objects of team-y compared")
+        c.expect("AC-LIFE-3", "... team-y's orders serves", status("/orders/v2/get", orders_token()), 200)
+    finally:
+        if not c.kc("get", "tenants.tenantoperator.stakater.com", "team-z", "--ignore-not-found", "-o", "name", check=False).strip():
+            c.apply(json.dumps({"apiVersion": tenant["apiVersion"], "kind": "Tenant", "metadata": {"name": "team-z"}, "spec": tenant["spec"]}))
+            until(lambda: bool(c.kc("get", "ns", zns, "--ignore-not-found", "-o", "name", check=False).strip()), True, timeout=300)
+        delete(TI, zns, "api-gateway")
+
+
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
-          check_strict, check_tenant_rights, check_injection, check_settings, check_external, check_ratelimit, check_routes,
-          check_backend_lock, check_waypoints, check_waypoint_ready, check_gateway_lifecycle]
+          check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings, check_external, check_ratelimit, check_routes,
+          check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
 EXTRA = [check_scale]  # run only when named in --only
 
 

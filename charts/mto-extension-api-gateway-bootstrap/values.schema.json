@@ -29,11 +29,51 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "required"
+        "required",
+        "meshControlPlaneNamespace",
+        "workloadControllers"
       ],
       "properties": {
         "required": {
           "type": "boolean"
+        },
+        "meshControlPlaneNamespace": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63
+        },
+        "workloadControllers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^system:[a-z0-9:.-]+$"
+          }
+        },
+        "virtualServiceGateways": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/([a-z0-9]([-a-z0-9.]*[a-z0-9])?|\\*)$"
+          }
+        },
+        "ingressClasses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+            "maxLength": 253
+          }
+        },
+        "extraGatewayPodLabelKeys": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$",
+            "maxLength": 316
+          }
         }
       }
     },
@@ -108,6 +148,29 @@
         "tls"
       ],
       "properties": {
+        "meshRevision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "default",
+            "tenants"
+          ],
+          "properties": {
+            "default": {
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+              "maxLength": 63
+            },
+            "tenants": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "maxLength": 63
+              }
+            }
+          }
+        },
         "baseDomain": {
           "type": "string",
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
@@ -209,6 +272,30 @@
         }
       }
     },
+    "preflight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "image"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runAsUser": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
     "versions": {
       "type": "object",
       "additionalProperties": false,
@@ -218,7 +305,7 @@
       "properties": {
         "allowed": {
           "type": "array",
-          "minItems": 1,
+          "uniqueItems": true,
           "items": {
             "type": "string",
             "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"

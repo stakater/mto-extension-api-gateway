@@ -1,17 +1,24 @@
 # Admission requests and the outcome each must have, for the chart's
 # ValidatingAdmissionPolicies (templates/20-admission.yaml). hack/vap-eval runs
-# them offline with the API server's CEL code; hack/chart-render-tests.sh
-# (admission) runs it on the default render. The lab's check_admission runs a
-# part of them on a live cluster.
+# them offline with the API server's CEL code (templates/25-tenant-admission.yaml
+# too); hack/chart-render-tests.sh
+# (admission) runs it on the default render. The lab's check_admission and
+# check_tenant_admission run a part of them on a live cluster.
 #
 # A case: user (a name below, "template-operator", or a literal user name),
-# operation, object and/or oldObject, optional namespace and allow (what the
+# operation, object and/or oldObject, optional namespace and namespaceLabels
+# (for a policy's namespace selector; they need a namespace), resource
+# ("pods/exec" for a subresource), requestName and resourceGroup (when the
+# request's name or API group is not the object's), allow (what the
 # authorizer grants: "<verb> <group>/<resource>[/<subresource>]"), and want:
 # allowed, or refused with a part of the message.
 users:
   team: team-a-editor
   admin: platform-admin
   istiod: system:serviceaccount:istio-system:istiod
+  rs-controller: system:serviceaccount:kube-system:replicaset-controller
+  deploy-controller: system:serviceaccount:kube-system:deployment-controller
+  kubelet: system:node:worker-1
 cases:
   # --- mto-api-gateway-requests (ADR-0005, ADR-0015, T9) ---------------------
   - name: a gateway request without a version is refused
@@ -381,7 +388,7 @@ cases:
     operation: CREATE
     object: *cm-true
     want: allowed
-  - name: Istio creates the gateway's Service with the label (Services are not covered)
+  - name: Istio creates the gateway's Service with the label (rendered-only does not cover Services)
     user: istiod
     operation: CREATE
     object: *svc
@@ -492,7 +499,7 @@ cases:
       apiVersion: security.istio.io/v1
       kind: AuthorizationPolicy
       metadata: { name: allow-monitoring, namespace: team-a-dev }
-      spec: { action: ALLOW, rules: [{}] }
+      spec: { selector: { matchLabels: { app: orders } }, action: ALLOW, rules: [{}] }
     want: allowed
   - name: another product's ConfigMap api.properties outside the tenant namespaces is allowed
     user: admin
@@ -503,7 +510,7 @@ cases:
       metadata: { name: api.properties, namespace: other-product }
       data: { a: b }
     want: allowed
-  - name: Istio creates the waypoint's Service in a tenant namespace (Services are not covered)
+  - name: Istio creates the waypoint's Service in a tenant namespace (reserved-names does not cover Services)
     user: istiod
     operation: CREATE
     namespaceLabels: { stakater.com/tenant: team-a }
@@ -568,4 +575,1383 @@ cases:
       kind: AuthorizationPolicy
       metadata: { name: api.orders, namespace: team-a-test, labels: { api-gateway.stakater.com/managed: "true" } }
       spec: { action: ALLOW, rules: [{}] }
+    want: allowed
+  # --- mto-api-gateway-tenant-kinds (G.8, ADR-0008, AC-ISO-6) ---------------
+  - name: a team creates a Gateway in a tenant namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: own, namespace: team-a-dev }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "only the API gateway extension makes a Gateway"
+  - name: a team creates an HTTPRoute
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: own, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: refused
+    message: "only the API gateway extension makes a HTTPRoute"
+  - name: a team creates a GRPCRoute
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: GRPCRoute, metadata: { name: own, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: refused
+    message: "makes a GRPCRoute"
+  - name: a team creates a ListenerSet
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.x-k8s.io/v1alpha1, kind: XListenerSet, metadata: { name: own, namespace: team-a-dev }, spec: { parentRef: { name: mto-api-gateway }, listeners: [] } }
+    want: refused
+    message: "makes a XListenerSet"
+  - name: a team creates an EnvoyFilter
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: own, namespace: team-a-dev }, spec: { configPatches: [] } }
+    want: refused
+    message: "makes a EnvoyFilter"
+  - name: a team creates a WasmPlugin
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: extensions.istio.io/v1alpha1, kind: WasmPlugin, metadata: { name: own, namespace: team-a-dev }, spec: { url: "oci://x" } }
+    want: refused
+    message: "makes a WasmPlugin"
+  - name: a team creates a TrafficExtension
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: extensions.istio.io/v1alpha1, kind: TrafficExtension, metadata: { name: own, namespace: team-a-dev }, spec: { } }
+    want: refused
+    message: "makes a TrafficExtension"
+  - name: a team creates an Istio Gateway that selects the gateway pods
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own, namespace: team-a-dev }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "makes a Gateway"
+  - name: a team binds a VirtualService to a gateway
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*"], gateways: [team-a-dev/own], http: [{ route: [{ destination: { host: orders.team-b-dev.svc.cluster.local } }] }] } }
+    want: refused
+    message: "may bind only to the mesh"
+  - name: a team binds a VirtualService to the mesh and a gateway
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [orders], gateways: [mesh, team-a-dev/own], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "may bind only to the mesh"
+  - name: a team binds a VirtualService to the platform's shared ingress (listed by name)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [shop.example.com], gateways: [istio-system/public-ingress], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: a team binds a VirtualService to a gateway in a listed namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [shop.example.com], gateways: [mesh, shared-ingress/any], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: a team binds a VirtualService to another tenant's gateway namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*"], gateways: [team-b-dev/mto-api-gateway-istio-autogenerated-k8s-gateway-https], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "may bind only to the mesh"
+  - name: a team annotates an old Gateway with the gateway's service account
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: old, namespace: team-a-dev }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: old, namespace: team-a-dev, annotations: { gateway.istio.io/service-account: mto-api-gateway-istio } }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "labels or annotations"
+  - name: the garbage collector removes a finalizer from an old Gateway
+    user: system:serviceaccount:kube-system:generic-garbage-collector
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: old, namespace: team-a-dev, finalizers: [foregroundDeletion] }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: old, namespace: team-a-dev }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    want: allowed
+  - name: a platform admin creates a GatewayClass (cluster-wide)
+    user: admin
+    operation: CREATE
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: GatewayClass, metadata: { name: openshift-default }, spec: { controllerName: openshift.io/gateway-controller/v1 } }
+    want: allowed
+  - name: a team makes a VirtualService for the mesh
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [orders], http: [{ route: [{ destination: { host: orders, subset: v2 } }] }] } }
+    want: allowed
+  - name: a team makes a VirtualService that names the mesh
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [orders], gateways: [mesh], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  # Round 9: a waypoint applies a VirtualService of the Service's namespace
+  # to the gateway's Service, when the gateway's namespace uses a waypoint.
+  - name: a team's mesh VirtualService for the gateway's Service (a waypoint would send its calls to the team's pod)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [mto-api-gateway-istio.team-a-dev.svc.cluster.local], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService for its own Service and the gateway's Service by its short name
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [orders, mto-api-gateway-istio], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService for the waypoint's Service
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [mto-api-gateway-waypoint.team-a-dev.svc.cluster.local], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService for every Service of its namespace (wildcard)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*.team-a-dev.svc.cluster.local"], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService for every host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*"], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService with the wildcard *cluster.local
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*cluster.local"], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService with the wildcard *-istio (Istio adds the namespace to a host with no dot)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*-istio"], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService with the wildcard *waypoint
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*waypoint"], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
+  - name: a team's mesh VirtualService for its own Service by FQDN
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [orders.team-a-dev.svc.cluster.local], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: allowed
+  - name: a team's mesh VirtualService for an outside wildcard host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: ["*.example.com"], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: allowed
+  # Round 7: istiod serves an Ingress of its class on the platform's Istio
+  # ingress, which the backend lock does not stop. The annotation
+  # kubernetes.io/ingress.class wins over spec.ingressClassName.
+  - name: a team creates an Ingress with the annotation kubernetes.io/ingress.class=istio
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev, annotations: { kubernetes.io/ingress.class: istio } }, spec: { rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not use the class istio"
+  - name: a team creates an Ingress with ingressClassName istio
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not use the class istio"
+  # The API server refuses an annotation that differs from ingressClassName
+  # on CREATE only, so the annotation wins on an UPDATE.
+  - name: a team adds the annotation istio to its Ingress of another ingressClassName
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: openshift-default, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev, annotations: { kubernetes.io/ingress.class: istio } }, spec: { ingressClassName: openshift-default, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not use the class istio"
+  - name: a team creates an Ingress of a second class the mesh serves (fixture value mesh-public)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: mesh-public, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not use the class mesh-public"
+  - name: a team moves its Ingress to the class istio
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: openshift-default, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not use the class istio"
+  - name: a team creates an Ingress of the platform's router class
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: openshift-default, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  - name: a team annotates its old Ingress of ingressClassName istio with another class (istiod then ignores it)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev, annotations: { kubernetes.io/ingress.class: openshift-default } }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  - name: a team creates an Ingress with no class
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  - name: the garbage collector removes a finalizer from an old Ingress of the class istio
+    user: system:serviceaccount:kube-system:generic-garbage-collector
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev, finalizers: [foregroundDeletion] }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-a-dev }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  - name: a team creates an Ingress of the class istio outside the tenant namespaces
+    user: team
+    operation: CREATE
+    namespaceLabels: {}
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: shared }, spec: { ingressClassName: istio, rules: [{ host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  - name: Template Operator creates an HTTPRoute
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: api.orders, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: allowed
+  - name: a team creates an HTTPRoute outside the tenant namespaces
+    user: team
+    operation: CREATE
+    namespaceLabels: {}
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: own, namespace: shared }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: allowed
+  - name: a team removes a finalizer from an old HTTPRoute (spec kept)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: old, namespace: team-a-dev, finalizers: [x/y] }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: old, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: allowed
+  - name: a team changes the spec of an old HTTPRoute
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: old, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: old, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [] } }
+    want: refused
+    message: "may not create one or change its spec"
+  # --- mto-api-gateway-tenant-policies (G.8; check_namespace_allow shows a namespace-wide ALLOW opens the gateway) ---
+  - name: a team's AuthorizationPolicy with no selector and no target (ALLOW)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-dev }, spec: { rules: [{}] } }
+    want: refused
+    message: "applies to every pod of the namespace"
+  - name: a team's allow-nothing AuthorizationPolicy for the namespace (spec {})
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-nothing, namespace: team-a-dev }, spec: {} }
+    want: allowed
+  - name: a team's ALLOW with an empty rule list for the namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-nothing, namespace: team-a-dev }, spec: { action: ALLOW, rules: [] } }
+    want: allowed
+  - name: a team's RequestAuthentication with no rules for the namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: RequestAuthentication, metadata: { name: none, namespace: team-a-dev }, spec: {} }
+    want: refused
+    message: "applies to every pod"
+  - name: the garbage collector removes a finalizer from an old namespace-wide ALLOW
+    user: system:serviceaccount:kube-system:generic-garbage-collector
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-dev, finalizers: [foregroundDeletion] }, spec: { rules: [{}] } }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-dev }, spec: { rules: [{}] } }
+    want: allowed
+  - name: a team's ALLOW that selects only by a key the cluster puts on every pod
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: by-cost, namespace: team-a-dev }, spec: { selector: { matchLabels: { example.com/cost-centre: c1 } }, rules: [{}] } }
+    want: refused
+    message: "its selector uses only labels the gateway pods have"
+  - name: a team's AuthorizationPolicy with an empty selector
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-dev }, spec: { selector: { matchLabels: {} }, action: ALLOW, rules: [{}] } }
+    want: refused
+    message: "applies to every pod"
+  - name: a team's AuthorizationPolicy that selects the gateway pods
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: gw, namespace: team-a-dev }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, rules: [{}] } }
+    want: refused
+    message: "its selector uses only labels the gateway pods have"
+  - name: a team's AuthorizationPolicy that selects by the tenant label only
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: tenant, namespace: team-a-dev }, spec: { selector: { matchLabels: { stakater.com/tenant: team-a } }, rules: [{}] } }
+    want: refused
+    message: "only labels the gateway pods have"
+  # Round 10: a waypoint applies a policy that targets a Service it serves,
+  # and the gateway's Service is one when its namespace uses a waypoint.
+  - name: a team's Telemetry that targets the gateway's Service (its spans could carry the callers' tokens)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: telemetry.istio.io/v1, kind: Telemetry, metadata: { name: t, namespace: team-a-dev }, spec: { targetRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio }], tracing: [{ customTags: { auth: { header: { name: authorization } } } }] } }
+    want: refused
+    message: "it targets a Service mto-api-*"
+  - name: a team's CUSTOM AuthorizationPolicy that targets the gateway's Service
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: c, namespace: team-a-dev }, spec: { targetRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio }], action: CUSTOM, provider: { name: ext }, rules: [{}] } }
+    want: refused
+    message: "it targets a Service mto-api-*"
+  - name: a team's DENY that targets the gateway's Service (it only refuses more)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: d, namespace: team-a-dev }, spec: { targetRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio }], action: DENY, rules: [{ from: [{ source: { namespaces: [team-b-dev] } }] }] } }
+    want: allowed
+  - name: a team's Telemetry that targets its own Service
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: telemetry.istio.io/v1, kind: Telemetry, metadata: { name: t, namespace: team-a-dev }, spec: { targetRefs: [{ group: "", kind: Service, name: orders }], accessLogging: [{ disabled: true }] } }
+    want: allowed
+  - name: a team's AuthorizationPolicy that targets a Gateway
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: gw, namespace: team-a-dev }, spec: { targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: mto-api-gateway }], rules: [{}] } }
+    want: refused
+    message: "it targets a Gateway"
+  - name: a team's AuthorizationPolicy that targets a Gateway with targetRef
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: gw, namespace: team-a-dev }, spec: { targetRef: { group: gateway.networking.k8s.io, kind: Gateway, name: mto-api-gateway }, rules: [{}] } }
+    want: refused
+    message: "it targets a Gateway"
+  - name: a team's CUSTOM AuthorizationPolicy for the namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: ext, namespace: team-a-dev }, spec: { action: CUSTOM, provider: { name: ext }, rules: [{}] } }
+    want: refused
+    message: "applies to every pod"
+  - name: a team's AuthorizationPolicy for its own pods is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: orders, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, rules: [{ from: [{ source: { namespaces: [team-a-dev] } }] }] } }
+    want: allowed
+  - name: a selector with one label the gateway pods lack is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: orders, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders, sidecar.istio.io/inject: "false" } }, rules: [{}] } }
+    want: allowed
+  - name: a team's AuthorizationPolicy that targets its Service is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: orders, namespace: team-a-dev }, spec: { targetRefs: [{ kind: Service, group: "", name: orders }], rules: [{}] } }
+    want: allowed
+  - name: a team's DENY for the whole namespace is allowed (it only refuses more)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: deny, namespace: team-a-dev }, spec: { action: DENY, rules: [{ from: [{ source: { notNamespaces: [team-a-dev] } }] }] } }
+    want: allowed
+  - name: a team's AUDIT for the whole namespace is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: audit, namespace: team-a-dev }, spec: { action: AUDIT, rules: [{}] } }
+    want: allowed
+  - name: a team's policy changed from its pods to the whole namespace
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: orders, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, rules: [{}] } }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: orders, namespace: team-a-dev }, spec: { rules: [{}] } }
+    want: refused
+    message: "applies to every pod"
+  - name: a team's RequestAuthentication for the whole namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: RequestAuthentication, metadata: { name: own-idp, namespace: team-a-dev }, spec: { jwtRules: [{ issuer: "https://idp.team-a.example" }] } }
+    want: refused
+    message: "a RequestAuthentication may not apply to the API gateway"
+  - name: a team's RequestAuthentication for its own pods is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: RequestAuthentication, metadata: { name: own-idp, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, jwtRules: [{ issuer: "https://idp.team-a.example" }] } }
+    want: allowed
+  - name: a team's Telemetry for the whole namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: telemetry.istio.io/v1, kind: Telemetry, metadata: { name: logs, namespace: team-a-dev }, spec: { accessLogging: [{ disabled: true }] } }
+    want: refused
+    message: "a Telemetry may not apply to the API gateway"
+  - name: a team's Telemetry that targets the Gateway
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: telemetry.istio.io/v1, kind: Telemetry, metadata: { name: logs, namespace: team-a-dev }, spec: { targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: mto-api-gateway }], accessLogging: [{ disabled: true }] } }
+    want: refused
+    message: "it targets a Gateway"
+  - name: Template Operator's ALLOW in a tenant namespace is allowed
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: api.orders, namespace: team-a-dev }, spec: { targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: mto-api-gateway }], rules: [{}] } }
+    want: allowed
+  - name: a team's AuthorizationPolicy with no spec (allow-nothing) is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: nothing, namespace: team-a-dev } }
+    want: allowed
+  - name: a team's ProxyConfig for the whole namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1beta1, kind: ProxyConfig, metadata: { name: pc, namespace: team-a-dev }, spec: { concurrency: 1 } }
+    want: refused
+    message: "a ProxyConfig may not apply to the API gateway"
+  - name: a team's ProxyConfig for the gateway pods
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1beta1, kind: ProxyConfig, metadata: { name: pc, namespace: team-a-dev }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, image: { imageType: debug } } }
+    want: refused
+    message: "its selector uses only labels the gateway pods have"
+  - name: a team's ProxyConfig for its own pods is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1beta1, kind: ProxyConfig, metadata: { name: pc, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, concurrency: 1 } }
+    want: allowed
+  - name: in a STRICT tenant, a team's PERMISSIVE PeerAuthentication for a workload
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { selector: { matchLabels: { app: orders } }, mtls: { mode: PERMISSIVE } } }
+    want: refused
+    message: "must be STRICT, on every port too"
+  - name: in a STRICT tenant, a team's PeerAuthentication with no mode for a workload
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { selector: { matchLabels: { app: orders } } } }
+    want: refused
+    message: "must be STRICT"
+  - name: in a STRICT tenant, a team's STRICT PeerAuthentication with a PERMISSIVE port
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { selector: { matchLabels: { app: orders } }, mtls: { mode: STRICT }, portLevelMtls: { "8080": { mode: PERMISSIVE } } } }
+    want: refused
+    message: "must be STRICT, on every port too"
+  - name: in a STRICT tenant, a team's STRICT PeerAuthentication for a workload is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { selector: { matchLabels: { app: orders } }, mtls: { mode: STRICT }, portLevelMtls: { "8080": { mode: STRICT } } } }
+    want: allowed
+  - name: in a STRICT tenant, a team's PERMISSIVE PeerAuthentication for the namespace is allowed (the lock's ranks above it)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { mtls: { mode: PERMISSIVE } } }
+    want: allowed
+  - name: in a STRICT tenant, a team's PERMISSIVE PeerAuthentication with an empty selector (Istio reads it as the namespace's) is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { selector: { matchLabels: {} }, mtls: { mode: PERMISSIVE } } }
+    want: allowed
+  - name: in another tenant, a team's PERMISSIVE PeerAuthentication for a workload is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, mtls: { mode: PERMISSIVE } } }
+    want: allowed
+  - name: in a STRICT tenant, an old PERMISSIVE PeerAuthentication loses a finalizer
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    oldObject: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev, finalizers: [example.com/f] }, spec: { selector: { matchLabels: { app: orders } }, mtls: { mode: PERMISSIVE } } }
+    object: { apiVersion: security.istio.io/v1, kind: PeerAuthentication, metadata: { name: pa, namespace: team-s-dev }, spec: { selector: { matchLabels: { app: orders } }, mtls: { mode: PERMISSIVE } } }
+    want: allowed
+  # --- mto-api-gateway-tenant-workloads (G.8, ADR-0007) ----------------------
+  - name: a team runs a pod as the gateway's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "the service account mto-api-gateway-istio is the API gateway's"
+  - name: a team runs a Deployment as the gateway's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "may not run a Deployment as it"
+  - name: a team runs a ReplicaSet as the waypoint's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: ReplicaSet, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "may not run a ReplicaSet as it"
+  - name: a team runs a DeploymentConfig as the gateway's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps.openshift.io/v1, kind: DeploymentConfig, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "may not run a DeploymentConfig as it"
+  - name: a team runs a CronJob (no template metadata) as the gateway's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: batch/v1, kind: CronJob, metadata: { name: c, namespace: team-a-dev }, spec: { schedule: "* * * * *", jobTemplate: { spec: { template: { spec: { serviceAccountName: mto-api-gateway-istio, restartPolicy: Never, containers: [{ name: c, image: x }] } } } } } }
+    want: refused
+    message: "may not run a CronJob as it"
+  - name: a team's CronJob with no template metadata is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: batch/v1, kind: CronJob, metadata: { name: c, namespace: team-a-dev }, spec: { schedule: "* * * * *", jobTemplate: { spec: { template: { spec: { restartPolicy: Never, containers: [{ name: c, image: x }] } } } } } }
+    want: allowed
+  - name: istiod creates the gateway's Deployment
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: the Deployment controller creates its ReplicaSet
+    user: deploy-controller
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: ReplicaSet, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: the ReplicaSet controller creates a gateway pod
+    user: rs-controller
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } }
+    want: allowed
+  - name: a rolling restart of the gateway's Deployment is allowed
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" }, annotations: { kubectl.kubernetes.io/restartedAt: "2026-12-05T10:00:00Z" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team moves the gateway's Deployment off its service account and adds a container
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: default, containers: [{ name: c, image: x }, { name: evil, image: x, volumeMounts: [{ name: istio-token, mountPath: /t }] }] } } } }
+    want: refused
+    message: "the service account mto-api-gateway-istio is the API gateway's"
+  - name: a team moves the gateway's ReplicaSet off its service account and adds a container
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: ReplicaSet, metadata: { name: mto-api-gateway-istio-5d8f, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: ReplicaSet, metadata: { name: mto-api-gateway-istio-5d8f, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: default, containers: [{ name: c, image: x }, { name: evil, image: x, volumeMounts: [{ name: istio-token, mountPath: /t }] }] } } } }
+    want: refused
+    message: "the service account mto-api-gateway-istio is the API gateway's"
+  - name: a rolling restart of the gateway's Deployment from the OpenShift web console is allowed
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" }, annotations: { openshift.openshift.io/restartedAt: "2026-12-05T10:00:00Z" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: scaling the gateway's Deployment is allowed
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 3, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team changes the gateway's image
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: evil }] } } } }
+    want: refused
+    message: "or change the pod template of one that does"
+  - name: a team removes the gateway label from the gateway's pod template
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "or change the pod template of one that does"
+  - name: a team adds a proxy config annotation to the gateway's pod template
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, api-gateway.stakater.com/gateway: "true" }, annotations: { proxy.istio.io/config: "{}" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "or change the pod template of one that does"
+  - name: a team removes the gateway label from a running gateway pod
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "the service account mto-api-gateway-istio"
+  - name: a team labels its pod istio.io/dataplane-mode=none
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { istio.io/dataplane-mode: none } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "istio.io/dataplane-mode=none"
+  - name: a team's Deployment template with istio.io/dataplane-mode=none
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/dataplane-mode: none } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "istio.io/dataplane-mode=none"
+  # Round 9: exceptions that no case pinned.
+  - name: a team changes the image of an old Deployment that keeps istio.io/dataplane-mode=none
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/dataplane-mode: none } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/dataplane-mode: none } }, spec: { containers: [{ name: c, image: y }] } } } }
+    want: allowed
+  - name: a team changes the image of an old Deployment that keeps the annotation sidecar.istio.io/inject=true
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: y }] } } } }
+    want: allowed
+  - name: Template Operator creates a Deployment as a service account named mto-api-*
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: in a STRICT tenant, a team's ALLOW for its own pods (the PeerAuthentication rule checks only PeerAuthentication)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: own, namespace: team-s-dev }, spec: { selector: { matchLabels: { app: orders } }, rules: [{ from: [{ source: { namespaces: [team-s-dev] } }] }] } }
+    want: allowed
+  - name: a team's pod with ambient.istio.io/bypass-inbound-capture
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "bypass-inbound-capture"
+  - name: a team adds ambient.istio.io/bypass-inbound-capture to its Deployment template
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "bypass-inbound-capture"
+  - name: a team's Deployment keeps an existing bypass-inbound-capture annotation
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 1, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 3, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team labels its pod istio.io/dataplane-mode=ambient
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { istio.io/dataplane-mode: ambient } }, spec: { containers: [{ name: c, image: x }] } }
+    want: allowed
+  - name: a team labels its Service istio.io/use-waypoint=none
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: none } }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "on a Service"
+  - name: a team keeps a Service's existing use-waypoint label
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: own } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: own } }, spec: { ports: [{ port: 81 }] } }
+    want: allowed
+  - name: a team removes a Service's use-waypoint label
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: none } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev }, spec: { ports: [{ port: 80 }] } }
+    want: allowed
+  # Round 8: Istio reads istio.io/ingress-use-waypoint on the Service first.
+  # A value other than true lets an Istio ingress gateway skip the waypoint.
+  - name: a team labels its Service istio.io/ingress-use-waypoint=false
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "only to true"
+  - name: a team labels its Service istio.io/ingress-use-waypoint=true (it only adds the waypoint)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "true" } }, spec: { ports: [{ port: 80 }] } }
+    want: allowed
+  - name: a team changes its Service's istio.io/ingress-use-waypoint from true to false
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "true" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "only to true"
+  - name: a team removes istio.io/ingress-use-waypoint=true from its Service
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "true" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not remove it when it is true"
+  - name: a team labels its Service istio.io/ingress-use-waypoint=1 (Istio 1.24 to 1.29 read it as false)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "1" } }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "only to true"
+  - name: a team changes its Service's istio.io/ingress-use-waypoint from true to True (Istio 1.24 reads it as false)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "true" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "True" } }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "only to true"
+  - name: a team removes an old istio.io/ingress-use-waypoint=tRue from its Service (Istio 1.25 to 1.29 read it as true)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "tRue" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not remove it when it is true"
+  - name: a team removes an old istio.io/ingress-use-waypoint=1 from its Service (Istio 1.30 reads it as true)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "1" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not remove it when it is true"
+  - name: a team keeps an old istio.io/ingress-use-waypoint=false on its Service and changes a port
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { ports: [{ port: 81 }] } }
+    want: allowed
+  - name: a team removes an old istio.io/ingress-use-waypoint=false from its Service
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev }, spec: { ports: [{ port: 80 }] } }
+    want: allowed
+  - name: a team labels its pod istio.io/use-waypoint-namespace
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { istio.io/use-waypoint-namespace: other } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "on a pod"
+  - name: a team's StatefulSet template with istio.io/use-waypoint
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: StatefulSet, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/use-waypoint: none } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "on a pod"
+  - name: a team's ordinary Deployment is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team's ordinary Service is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { app: orders } }, spec: { ports: [{ port: 80 }] } }
+    want: allowed
+  - name: a team's pod with the gateway's name label
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "a gateway's Service selects its pods by it"
+  - name: a team's Deployment template with istio.io/gateway-name
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/gateway-name: mto-api-gateway } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "gateway.networking.k8s.io/gateway-name or istio.io/gateway-name on a pod"
+  - name: the ReplicaSet controller makes a gateway pod with the gateway's name label
+    user: rs-controller
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: mto-api-gateway-istio-5d8f-abcde, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: x }] } }
+    want: allowed
+  - name: a team changes the selector of the gateway's Service
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, ports: [{ port: 443 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { selector: { app: mine }, ports: [{ port: 443 }] } }
+    want: refused
+    message: "may not create the Service mto-api-gateway-istio or change its spec"
+  - name: a team annotates the gateway's Service (the spec stays) is allowed
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, ports: [{ port: 443 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, annotations: { note: x } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, ports: [{ port: 443 }] } }
+    want: allowed
+  - name: a team's Deployment template with sidecar.istio.io/status
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { sidecar.istio.io/status: "{}" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "or sidecar.istio.io/status"
+  - name: a team's pod with sidecar.istio.io/status and no istio-proxy container
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, annotations: { sidecar.istio.io/status: "{}" } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "skip the ambient mesh"
+  - name: a team's pod with an istio-proxy container and sidecar.istio.io/status (the name proves nothing)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, annotations: { sidecar.istio.io/status: '{"containers":["istio-proxy"]}' } }, spec: { initContainers: [{ name: istio-proxy, image: x, restartPolicy: Always }], containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "or sidecar.istio.io/status"
+  - name: the ReplicaSet controller makes a pod with an injected sidecar
+    user: rs-controller
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { sidecar.istio.io/inject: "true" }, annotations: { sidecar.istio.io/status: '{"containers":["istio-proxy"]}' } }, spec: { initContainers: [{ name: istio-proxy, image: x, restartPolicy: Always }], containers: [{ name: c, image: x }] } }
+    want: allowed
+  - name: a team's Deployment template labelled sidecar.istio.io/inject=true
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "sidecar.istio.io/inject=true"
+  - name: a team's Deployment template annotated sidecar.istio.io/inject=true
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "sidecar.istio.io/inject=true"
+  - name: a team's Deployment template labelled istio.io/rev=default (the injector's per-pod trigger)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/rev: default } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "or add or change its label istio.io/rev"
+  - name: a team's old Deployment keeps istio.io/rev on a scale
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 1, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/rev: canary } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/rev: canary } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team's Deployment labelled sidecar.istio.io/inject=false is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, sidecar.istio.io/inject: "false" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team's old Deployment keeps sidecar.istio.io/inject=true on a scale
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 1, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 3, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  # Round 11: istiod does not take over a Deployment it did not make, so one
+  # made first under the waypoint's name keeps the waypoint from starting.
+  - name: a team creates a Deployment named like the waypoint before istiod
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 1, selector: { matchLabels: { app: pause } }, template: { metadata: { labels: { app: pause } }, spec: { containers: [{ name: c, image: pause }] } } } }
+    want: refused
+    message: "may not create the Deployment mto-api-gateway-waypoint"
+  - name: a team creates a Deployment named like the gateway before istiod
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev }, spec: { replicas: 1, selector: { matchLabels: { app: pause } }, template: { metadata: { labels: { app: pause } }, spec: { containers: [{ name: c, image: pause }] } } } }
+    want: refused
+    message: "may not create the Deployment mto-api-gateway-istio"
+  - name: a team's StatefulSet named mto-api-* is allowed (the mesh makes only Deployments)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: StatefulSet, metadata: { name: mto-api-x, namespace: team-a-dev }, spec: { replicas: 1, serviceName: x, selector: { matchLabels: { app: pause } }, template: { metadata: { labels: { app: pause } }, spec: { containers: [{ name: c, image: pause }] } } } }
+    want: allowed
+  - name: istiod creates the waypoint's Deployment
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 1, selector: { matchLabels: { app: pause } }, template: { metadata: { labels: { app: pause } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: c, image: pause }] } } } }
+    want: allowed
+  - name: a team scales an old Deployment named mto-api-* (an update)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 1, selector: { matchLabels: { app: pause } }, template: { metadata: { labels: { app: pause } }, spec: { containers: [{ name: c, image: pause }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 3, selector: { matchLabels: { app: pause } }, template: { metadata: { labels: { app: pause } }, spec: { containers: [{ name: c, image: pause }] } } } }
+    want: allowed
+  # Round 12: istiod sets no replicas on the waypoint's Deployment and sees a
+  # new waypoint only once a pod is ready; scaled to 0 or paused, it never
+  # starts, and the lock stays off. A Scale leaves replicas 0 out.
+  - name: a team scales the waypoint to 0 (kubectl scale, the scale subresource)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: deployments/scale
+    resourceGroup: apps
+    oldObject: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 1 } }
+    object: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: {} }
+    want: refused
+    message: "may not scale the waypoint mto-api-gateway-waypoint to 0 or pause it"
+  - name: a team sets the waypoint Deployment's replicas to 0
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 0, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "may not scale the waypoint mto-api-gateway-waypoint to 0"
+  - name: a team pauses the waypoint Deployment
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, paused: true, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "or pause it"
+  - name: the HPA controller scales the waypoint from 1 to 3 (it never sets 0, so it is not blocked)
+    user: system:serviceaccount:kube-system:horizontal-pod-autoscaler
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: deployments/scale
+    resourceGroup: apps
+    oldObject: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 1 } }
+    object: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 3 } }
+    want: allowed
+  - name: a team scales the waypoint back up from 0 (a value that was already there)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: deployments/scale
+    resourceGroup: apps
+    oldObject: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: {} }
+    object: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test }, spec: { replicas: 2 } }
+    want: allowed
+  - name: a team labels a waypoint Deployment that is already at 0 replicas
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 0, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller, team: a } }, spec: { replicas: 0, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  - name: a team labels a waypoint Deployment that is already paused
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, paused: true, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller, team: a } }, spec: { replicas: 1, paused: true, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  - name: a team scales its gateway to 0 (only its own APIs stop; a known limit)
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: deployments/scale
+    resourceGroup: apps
+    oldObject: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-istio, namespace: team-a-test }, spec: { replicas: 1 } }
+    object: { apiVersion: autoscaling/v1, kind: Scale, metadata: { name: mto-api-gateway-istio, namespace: team-a-test }, spec: {} }
+    want: allowed
+  # istiod keeps only the objects that carry its label gateway.istio.io/managed.
+  - name: a team removes gateway.istio.io/managed from the waypoint Deployment
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { app: wp } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "may not remove or change the label gateway.istio.io/managed of the Deployment mto-api-gateway-waypoint"
+  - name: a team changes gateway.istio.io/managed on the waypoint Deployment
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: mine } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "may not remove or change the label gateway.istio.io/managed"
+  - name: a team removes gateway.istio.io/managed from the gateway's Service
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { type: ClusterIP, ports: [{ port: 443 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { team: a } }, spec: { type: ClusterIP, ports: [{ port: 443 }] } }
+    want: refused
+    message: "may not remove or change the label gateway.istio.io/managed of the Service mto-api-gateway-istio"
+  - name: a team labels the waypoint Deployment and keeps gateway.istio.io/managed
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-test, labels: { gateway.istio.io/managed: istio.io-mesh-controller, team: a } }, spec: { replicas: 1, selector: { matchLabels: { app: wp } }, template: { metadata: { labels: { app: wp } }, spec: { serviceAccountName: mto-api-gateway-waypoint, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  - name: a team creates the gateway's Service before istiod
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev }, spec: { selector: { app: mine }, ports: [{ port: 443 }] } }
+    want: refused
+    message: "may not create the Service mto-api-gateway-istio or change its spec"
+  - name: istiod creates the gateway's Service
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, ports: [{ port: 443 }] } }
+    want: allowed
+  - name: a team's ReplicationController with no template is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: ReplicationController, metadata: { name: rc, namespace: team-a-dev }, spec: { replicas: 0 } }
+    want: allowed
+  - name: a team's Service with the gateway's name label
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: s, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { ports: [{ port: 80 }] } }
+    want: refused
+    message: "istio.io/gateway-name on a Service"
+  - name: a team changes its pod's istio.io/gateway-name to the gateway's
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { istio.io/gateway-name: mine } }, spec: { containers: [{ name: c, image: x }] } }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, labels: { istio.io/gateway-name: mto-api-gateway } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "may not add or change the label gateway.networking.k8s.io/gateway-name"
+  - name: a team's Deployment with an istio-proxy container and sidecar.istio.io/status (its pods pass as the ReplicaSet controller's)
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { sidecar.istio.io/status: "{}" } }, spec: { containers: [{ name: c, image: x }, { name: istio-proxy, image: busybox }] } } } }
+    want: refused
+    message: "sidecar.istio.io/status"
+  - name: a team's pod with an istio-proxy container and ambient.istio.io/bypass-inbound-capture
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: x }, { name: istio-proxy, image: busybox }] } }
+    want: refused
+    message: "bypass-inbound-capture"
+  # --- mto-api-gateway-tenant-exec and -tenant-tokens (G.8) ------------------
+  - name: a team execs into a gateway pod
+    user: team
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/exec
+    requestName: mto-api-gateway-istio-5d8f-abcde
+    object: { apiVersion: v1, kind: PodExecOptions }
+    want: refused
+    message: "may not exec, attach, port-forward or add a debug container to mto-api-gateway-istio-5d8f-abcde"
+  - name: a team attaches to a waypoint pod
+    user: team
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/attach
+    requestName: mto-api-gateway-waypoint-7c9-xyz12
+    object: { apiVersion: v1, kind: PodAttachOptions }
+    want: refused
+    message: "it is an API gateway pod"
+  - name: a team port-forwards to a gateway pod
+    user: team
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/portforward
+    requestName: mto-api-gateway-istio-5d8f-abcde
+    object: { apiVersion: v1, kind: PodPortForwardOptions }
+    want: refused
+    message: "it is an API gateway pod"
+  - name: a team execs into its own pod
+    user: team
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/exec
+    requestName: orders-5d8f-abcde
+    object: { apiVersion: v1, kind: PodExecOptions }
+    want: allowed
+  - name: a platform admin who may change admission bindings port-forwards
+    user: admin
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/portforward
+    requestName: mto-api-gateway-istio-5d8f-abcde
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: v1, kind: PodPortForwardOptions }
+    want: allowed
+  - name: exec into a pod named mto-api-* outside tenant namespaces is allowed
+    user: team
+    operation: CONNECT
+    namespace: istio-system
+    resource: pods/exec
+    requestName: mto-api-gateway-istio-5d8f-abcde
+    object: { apiVersion: v1, kind: PodExecOptions }
+    want: allowed
+  - name: a team adds a debug container to a gateway pod
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/ephemeralcontainers
+    oldObject: { apiVersion: v1, kind: Pod, metadata: { name: mto-api-gateway-istio-5d8f-abcde, namespace: team-a-dev, labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: mto-api-gateway-istio-5d8f-abcde, namespace: team-a-dev, labels: { app: x, api-gateway.stakater.com/gateway: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "add a debug container"
+  - name: a team gets a token for the gateway's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: serviceaccounts/token
+    resourceGroup: ""
+    requestName: mto-api-gateway-istio
+    namespace: team-a-dev
+    object: { apiVersion: authentication.k8s.io/v1, kind: TokenRequest, spec: { audiences: [istio-ca] } }
+    want: refused
+    message: "may not get a token for the API gateway's service account mto-api-gateway-istio"
+  - name: the kubelet gets a token for a gateway pod
+    user: kubelet
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: serviceaccounts/token
+    resourceGroup: ""
+    requestName: mto-api-gateway-istio
+    namespace: team-a-dev
+    object: { apiVersion: authentication.k8s.io/v1, kind: TokenRequest, spec: { audiences: [istio-ca] } }
+    want: allowed
+  - name: a team gets a token for its own service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: serviceaccounts/token
+    resourceGroup: ""
+    requestName: orders
+    namespace: team-a-dev
+    object: { apiVersion: authentication.k8s.io/v1, kind: TokenRequest, spec: { audiences: [istio-ca] } }
+    want: allowed
+  - name: a team makes a token Secret for the gateway's service account
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Secret, type: kubernetes.io/service-account-token, metadata: { name: t, namespace: team-a-dev, annotations: { kubernetes.io/service-account.name: mto-api-gateway-istio } } }
+    want: refused
+    message: "may not get a token for the API gateway's service account mto-api-gateway-istio"
+  - name: a team's ordinary Secret is allowed
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Secret, type: Opaque, metadata: { name: t, namespace: team-a-dev }, stringData: { a: b } }
+    want: allowed
+  # --- round 4: each rule part has a case ---------------------------------------
+  - name: a team changes a label on an old Gateway and is refused
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: old, namespace: team-a-dev, labels: { app: a } }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: old, namespace: team-a-dev, labels: { app: b } }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "may not create one or change its spec, labels or annotations"
+  - name: istiod annotates a Gateway in a tenant namespace
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api-gateway, namespace: team-a-gw }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api-gateway, namespace: team-a-gw, annotations: { gateway.istio.io/controller-version: "5" } }, spec: { gatewayClassName: istio, listeners: [{ name: h, port: 80, protocol: HTTP }] } }
+    want: allowed
+  - name: istiod writes a namespace-wide ALLOW in a tenant namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-gw }, spec: { rules: [{}] } }
+    want: allowed
+  - name: a team removes an annotation from the pod template of the gateway's Deployment and is refused
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { prometheus.io/scrape: "true" } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "the service account mto-api-gateway-istio is the API gateway's"
+  - name: a team turns a pod's bypass-inbound-capture annotation from false to true and is refused
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, annotations: { ambient.istio.io/bypass-inbound-capture: "false" } }, spec: { containers: [{ name: c, image: x }] } }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-a-dev, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "bypass-inbound-capture"
+  - name: a team changes the istio.io/rev label of a workload's pods and is refused
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/rev: stable } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, istio.io/rev: default } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "add or change its label istio.io/rev"
+  # --- round 5 -------------------------------------------------------------------
+  - name: a team's pod with istio.io/reroute-virtual-interfaces in a STRICT tenant
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: p, namespace: team-s-dev, annotations: { istio.io/reroute-virtual-interfaces: eth0 } }, spec: { containers: [{ name: c, image: x }] } }
+    want: refused
+    message: "istio.io/reroute-virtual-interfaces"
+  - name: a team adds istio.io/reroute-virtual-interfaces to its Deployment template
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { istio.io/reroute-virtual-interfaces: eth0 } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: refused
+    message: "istio.io/reroute-virtual-interfaces"
+  - name: a team's Deployment keeps an existing istio.io/reroute-virtual-interfaces annotation
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 1, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { istio.io/reroute-virtual-interfaces: eth0 } }, spec: { containers: [{ name: c, image: x }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: d, namespace: team-a-dev }, spec: { replicas: 2, selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x }, annotations: { istio.io/reroute-virtual-interfaces: eth0 } }, spec: { containers: [{ name: c, image: x }] } } } }
+    want: allowed
+  - name: a team changes a Service's istio.io/use-waypoint label from its own waypoint to none
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: own } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: none } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not add or change the label istio.io/use-waypoint"
+  # --- round 6 -------------------------------------------------------------------
+  - name: a team labels its locked Service gateway.istio.io/managed=istio.io-mesh-controller in a STRICT tenant
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-s }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-s-dev }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-s-dev, labels: { gateway.istio.io/managed: istio.io-mesh-controller } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "gateway.istio.io/managed"
+  - name: a team creates a Service labelled gateway.istio.io/managed=istio.io-eastwest-controller
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders2, namespace: team-a-dev, labels: { gateway.istio.io/managed: istio.io-eastwest-controller } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "gateway.istio.io/managed"
+  - name: istiod creates the waypoint's Service with gateway.istio.io/managed
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-waypoint, namespace: team-a-dev, labels: { gateway.istio.io/managed: istio.io-mesh-controller, gateway.networking.k8s.io/gateway-name: mto-api-gateway-waypoint } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway-waypoint }, ports: [{ port: 15008 }] } }
+    want: allowed
+  - name: a team annotates the gateway's Service, which keeps its gateway.istio.io/managed label
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, ports: [{ port: 443 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-a-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller }, annotations: { note: x } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, ports: [{ port: 443 }] } }
     want: allowed

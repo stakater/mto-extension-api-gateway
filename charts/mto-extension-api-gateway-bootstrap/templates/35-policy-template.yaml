@@ -1,14 +1,17 @@
-# The child Template of version 1.0.0 (ADR-0013, ADR-0015): one per version
-# the release ships, named api-gateway-policy-v<version>. The parent makes one
+# The child Templates (ADR-0013, ADR-0015): one per version the release
+# ships, named api-gateway-policy-v<version>, from the same gotemplate, which
+# reads its own version (templateVersion). The parent makes one
 # TemplateInstance of it per tenant with a gateway, in this namespace only; it
 # renders the tenant's token check, header filter, API rules and status into
 # the tenant's gateway namespace. The platform's values are disableOverride
 # defaults; the parent gives only the tenant's own data.
+{{- range $version := include "mto-extension-api-gateway-bootstrap.shippedVersions" . | fromJsonArray }}
+{{- with $ }}
 ---
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: Template
 metadata:
-  name: {{ include "mto-extension-api-gateway-bootstrap.policyTemplate" "1.0.0" }}
+  name: {{ include "mto-extension-api-gateway-bootstrap.policyTemplate" $version }}
   namespace: {{ .Release.Namespace }}
 spec:
   targetNamespaces:
@@ -23,6 +26,9 @@ spec:
       required: true
     - name: gatewayNamespace
       required: true
+    - name: templateVersion
+      value: {{ $version | quote }}
+      disableOverride: true
     # From the parent, as JSON text: an instance's value is always text. The
     # empty defaults keep Template Operator's dry run of this Template valid.
     - name: issuers
@@ -116,3 +122,5 @@ spec:
       disableOverride: true
   gotemplate: |
 {{ .Files.Get "files/policy-gotemplate.tpl" | indent 4 }}
+{{- end }}
+{{- end }}

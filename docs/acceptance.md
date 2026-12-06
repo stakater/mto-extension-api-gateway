@@ -46,8 +46,9 @@ Fixture:
   `reports.team-a.apis.example.com` (`/reports/v1`), `billing` in `team-b-dev` on
   `billing.team-b.apis.example.com`, and `a-orders` in `team-core` on
   `a-orders.team.apis.example.com`.
-- Routes without the annotation, written by an admin (tenants can't write
-  routes, AC-ISO-6), attached to `team-a`'s gateway: `plain` (on
+- Routes without the annotation, made as Template Operator before the
+  install (only Template Operator writes a route in a tenant namespace,
+  AC-ISO-6), attached to `team-a`'s gateway: `plain` (on
   `plain.team-a.apis.example.com`) and `plain-extra` (on
   `api.team-a.example.org`), both in `team-a-dev`.
 - APIs whose backend can't be locked: `legacy` in `team-a-dev`
@@ -65,14 +66,14 @@ Fixture:
 ## Tenant separation
 
 **AC-ISO-1 — A route can't attach to another tenant's gateway.** *(R+L)* An
-`HTTPRoute` in `team-b-dev`, written by an admin (tenants can't write routes,
-AC-ISO-6), with a `parentRef` to `team-a`'s gateway
+`HTTPRoute` in `team-b-dev`, made as Template Operator before the install
+(only Template Operator writes a route in a tenant namespace, AC-ISO-6), with a `parentRef` to `team-a`'s gateway
 (`mto-api-gateway` in `team-a-dev`) is not accepted (route status
 `Accepted=False`); a request for its host through `team-a`'s gateway gets no
 route. `billing`, attached to `team-b`, is accepted.
 
 **AC-ISO-2 — A host outside the tenant's hostnames is never served.** *(L)* A
-route in `team-a-dev`, written by an admin, for `x.team-b.apis.example.com`
+route in `team-a-dev`, made as Template Operator before the install, for `x.team-b.apis.example.com`
 doesn't attach
 (`Accepted=False`, listed as `unattached`); a request for that host through
 the real entry point never reaches `team-a`'s backend. `orders` attaches and
@@ -218,7 +219,8 @@ fixture caller is refused on `plain` (`403`); `plain` is listed as "not an
 API" in `team-a`'s `mto-api-gateway-apis` ConfigMap.
 
 **AC-AUTH-6 — An extra policy can't let in a request without a valid token.**
-*(L)* As a cluster admin (past admission), add to `team-a-dev`, one at a time:
+*(L)* Made as Template Operator (past admission, like an object made before
+the install), add to `team-a-dev`, one at a time:
 an `AuthorizationPolicy` `ALLOW` for any request on `team-a`'s gateway; a
 second `RequestAuthentication` for another issuer. In every case a request
 without a token, or with the other issuer's token, never gets a `2xx`; `shop`
@@ -421,9 +423,9 @@ backend lock; `payments`, `billing` and `a-orders` are unchanged.
 `team-b` removes its gateway (`gw` in `team-b-dev`) and its child; nothing in
 `team-a` or `team` changes.
 
-**AC-LIFE-4 — A hand edit is reverted.** *(L)* Editing `team-a`'s
-`RequestAuthentication` (for example, removing the audience) is reverted by
-Template Operator; AC-AUTH-2 passes afterwards.
+**AC-LIFE-4 — A hand edit is refused or reverted.** *(L)* Editing `team-a`'s
+`RequestAuthentication` (for example, removing the audience) is refused at
+admission or reverted by Template Operator; AC-AUTH-2 passes afterwards.
 
 **AC-LIFE-5 — A tenant has one gateway.** *(R+L)* `extra` in `team-a-test`
 renders no `Gateway`; its `extra-status` says `refused` and names
@@ -457,7 +459,7 @@ a `PodDisruptionBudget` keeps one pod during a node drain.
 list: `stray` as `outside-mesh`, `legacy` as `invalid`, a second `api`
 instance named `orders` in `team-a-test` as a duplicate (the older one keeps
 serving), `plain` as not an API, overlapping paths on one host as a
-`path-conflict`, an admin's route for a host outside the tenant's hostnames
+`path-conflict`, a route made before the install for a host outside the tenant's hostnames
 as `unattached`. The skipped-tenants ConfigMap lists a
 tenant whose name is not a DNS label, an extra hostname inside the base
 domain, and two tenants' overlapping extra hostnames.
