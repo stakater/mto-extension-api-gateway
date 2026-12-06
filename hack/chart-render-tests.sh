@@ -75,8 +75,9 @@
 #                    label both select. Mutation-tested.
 #  20. routes      — with passthroughRoutes, one passthrough Route per API host;
 #                    without, none.
-#  21. admission   — the eleven admission policies (six for the extension's
-#                    requests and names, five for tenant namespaces, G.8)
+#  21. admission   — the twelve admission policies (six for the extension's
+#                    requests and names, six for tenant namespaces, G.8 and
+#                    G.18)
 #                    render only where the API server serves
 #                    ValidatingAdmissionPolicy v1, pin the versions, check
 #                    requests only when their spec changes, and name Template
@@ -131,6 +132,17 @@
 #  30. preflight    — design §9: the hook Job, read-only, the allowed versions,
 #                    off with preflight.enabled=false; no lookup, no hook on a
 #                    Template; its script against a stub kubectl.
+#  31. entry        — story G.18, ADR-0009: shared-host prefixes and internal
+#                    hosts, each refused grant listed with its reason; on
+#                    1.2.0 the listener "entry" (no host name, the service
+#                    CA's certificate) and one reencrypt Route per grant; an
+#                    API on a shared host only under its tenant's prefixes, on
+#                    an internal host only through internalHost; each API rule
+#                    and rate limit entry covers every host of its API; 1.0.0
+#                    renders as before; 1.2.0 with no grant is 1.1.0 but the
+#                    version; the Route policy refuses a tenant's own Route
+#                    or Ingress on a shared or internal host
+#                    (entry-admission-cases.yaml). Mutation-tested.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -151,6 +163,7 @@ VAP=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 PODMON=monitoring.coreos.com/v1/PodMonitor
 CHILD=api-gateway-policy-v1-0-0
 CHILD11=api-gateway-policy-v1-1-0  # ADR-0015: one child Template per shipped version
+CHILD12=api-gateway-policy-v1-2-0
 CHECK_TPL="$BOOTSTRAP/files/api-check.tpl"
 SETTINGS_TPL="$BOOTSTRAP/files/settings-check.tpl"
 PARENT_TPL="$BOOTSTRAP/files/parent-gotemplate.tpl"
@@ -215,7 +228,7 @@ bootstrap "$WORK/bootstrap.yaml" --api-versions "$VAP"
 bootstrap "$WORK/bootstrap-novap.yaml" --set admission.required=false
 bootstrap "$WORK/bootstrap-certs.yaml" --api-versions "$VAP" --set gateway.tls.certManager.issuerRef.name=platform-ca
 bootstrap "$WORK/bootstrap-list.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a}'
-bootstrap "$WORK/bootstrap-routes.yaml" --api-versions "$VAP" --set entryPoint.passthroughRoutes=true
+bootstrap "$WORK/bootstrap-routes.yaml" --api-versions "$VAP" --api-versions route.openshift.io/v1/Route --set entryPoint.passthroughRoutes=true
 
 pick() { # pick <file> <kind> <name> -> the one object
   K="$2" N="$3" "$YQ" e 'select(.kind == strenv(K) and .metadata.name == strenv(N))' "$1"
@@ -273,6 +286,8 @@ pick "$WORK/bootstrap.yaml" Template "$CHILD" > "$WORK/child.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD" > "$WORK/child-routes.tpl"
 pick "$WORK/bootstrap.yaml" Template "$CHILD11" > "$WORK/child-v11.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD11" > "$WORK/child-routes-v11.tpl"
+pick "$WORK/bootstrap.yaml" Template "$CHILD12" > "$WORK/child-v12.tpl"
+pick "$WORK/bootstrap-routes.yaml" Template "$CHILD12" > "$WORK/child-routes-v12.tpl"
 
 # render_tenants <dir> <params> <parent> <parent-certs>: every tenant object of
 # the fixture, as Template Operator renders it: each team and api request, then
@@ -298,7 +313,7 @@ render_tenants() {
     render_or_deny "$want" "$d/team-certs.tpl" "$d/team/$ns.$name.ti" "$d/team-certs/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
     cat "$d/team/$ns.$name.yaml" >> "$d/team.yaml"
     cat "$d/team-certs/$ns.$name.yaml" >> "$d/team-certs.yaml"
-  done < "$FIXTURES/team-instances.txt"
+  done < "${TEAM_LIST:-$FIXTURES/team-instances.txt}"
   while read -r ns name want; do
     case "$ns" in ''|'#'*) continue ;; esac
     PARAMS="$p" fixture_ti "$ns" "$name" api > "$d/api/$ns.$name.ti"
@@ -306,7 +321,7 @@ render_tenants() {
     [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
     render_or_deny "$want" "$d/api.tpl" "$d/api/$ns.$name.ti" "$d/api/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
     cat "$d/api/$ns.$name.yaml" >> "$d/api.yaml"
-  done < "$FIXTURES/api-instances.txt"
+  done < "${API_LIST:-$FIXTURES/api-instances.txt}"
   # The cluster's routes and Services, as each child's instance reads them by
   # the tenant label (story G.3): the api renders' own, and the fixture's.
   "$YQ" e 'select(.kind == "HTTPRoute" or .kind == "Service")' "$d/api.yaml" > "$d/objects.yaml"
@@ -318,6 +333,7 @@ render_tenants() {
     case "$("$YQ" e '.spec.templateRef.name' "$d/child/$c.ti")" in
       "$CHILD") sfx="" ;;
       "$CHILD11") sfx="-v11" ;;
+      "$CHILD12") sfx="-v12" ;;
       *) echo "FAIL setup: child $c is on no known version"; exit 1 ;;
     esac
     render "$WORK/child$sfx.tpl" "$d/child/$c.ti" "$d/child/$c.yaml"
@@ -334,7 +350,7 @@ children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK
 # --- 1. structure -------------------------------------------------------------
 
 boot_kinds=$(per_doc 'select(.kind == "Template" or .kind == "TemplateInstance" or .kind == "AuthorizationPolicy") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
-want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
+want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
 "$YQ" e '.spec.gotemplate' "$WORK/parent.yaml.tpl" > "$WORK/embedded-parent.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "teamGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-team.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "apiGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-api.tpl"
@@ -519,7 +535,7 @@ while read -r ns name want; do
 done < "$FIXTURES/team-instances.txt"
 total_gw=$(count 'select(.kind == "Gateway")' "$WORK/team.yaml")
 [ "$total_gw" = "$n_ok" ] && [ "$n_ok" -gt 0 ] || { req_ok=1; req_msg="$req_msg gateways=$total_gw want $n_ok;"; }
-grep -q 'the version is not one this release ships (1.0.0, 1.1.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
+grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
 # No tenant gets a load balancer (M13): the annotation is on the Gateway itself.
 not_cip=$(per_doc 'select(.kind == "Gateway" and .metadata.annotations["networking.istio.io/service-type"] != "ClusterIP") | .metadata.namespace' "$WORK/team.yaml" "$WORK/team-certs.yaml" | csv)
 [ -z "$not_cip" ] || { req_ok=1; req_msg="$req_msg gateways without service-type ClusterIP: [$not_cip];"; }
@@ -555,7 +571,8 @@ listener_violations() { # listener_violations <render> -> one line per bad liste
         or (.allowedRoutes.namespaces.selector.matchExpressions // [] | length) != 0
         or (.allowedRoutes.kinds | length) != 1
         or .allowedRoutes.kinds[0].kind != \"HTTPRoute\"
-        or (.hostname // \"\") == \"\"
+        or ((.hostname // \"\") == \"\" and .name != \"entry\")
+        or (.name == \"entry\" and (.hostname // \"\") != \"\")
         or (.name == \"tenant\" and .hostname != \"*.\" + \$t + \".$BASE\"))
     | \$g + \"/\" + .name" "$1"
 }
@@ -754,6 +771,9 @@ V=(-f "$VALUES")
 must_fail "no issuer" "auth.issuers is empty" --set gateway.baseDomain="$BASE"
 must_fail "an empty base domain" "gateway.baseDomain" "${V[@]}" --set gateway.baseDomain=
 must_fail "a base domain with a wildcard" "gateway.baseDomain" "${V[@]}" --set gateway.baseDomain='*.example.com'
+must_fail "a shared host with no paths" "paths" "${V[@]}" --api-versions route.openshift.io/v1/Route --set-json 'gateway.sharedHosts=[{"host":"front.example.com"}]'
+must_fail "an internal domain with a wildcard" "gateway.internalDomain" "${V[@]}" --set gateway.internalDomain='*.apps.example.com'
+must_fail "internal hosts as a list" "gateway.internalHosts" "${V[@]}" --api-versions route.openshift.io/v1/Route --set-json 'gateway.internalHosts=["a.apps.example.com"]'
 must_fail "a gateway class setting" "className" "${V[@]}" --set gateway.className=openshift-default
 must_fail "sync off" "templateSync.mode" "${V[@]}" --set templateSync.mode=off
 # These reach CEL string literals and YAML keys as they are.
@@ -948,7 +968,7 @@ check rbaccover "$rbac_ok" "$rbac_msg"
 # --- 15. crd ------------------------------------------------------------------
 
 cat "$WORK/bootstrap.yaml" "$WORK/parent.yaml" "$WORK/team-certs.yaml" "$WORK/api.yaml" "$WORK/child-routes.yaml" > "$WORK/all-crs.yaml"
-want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|templates\.v2\.stakater\.com)/")))' "$WORK/all-crs.yaml")
+want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|templates\.v2\.stakater\.com|route\.openshift\.io)/")))' "$WORK/all-crs.yaml")
 if (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_crd" "$CRDS" "$WORK/all-crs.yaml") > "$WORK/crd.out" 2>&1 \
     && grep -q "^OK $want_crd " "$WORK/crd.out"; then
   check crd 0
@@ -1040,7 +1060,9 @@ rule_violations() { # rule_violations <file...> -> every API rule that is not cl
         or (.spec.rules[0].from[0].source.requestPrincipals // [] | length) == 0
         or ([.spec.rules[0].from[0].source.requestPrincipals[] | select(test("^https://[^*]+/\*$") | not)] | length) != 0
         or (.spec.rules[0].to // [] | length) == 0
-        or ([.spec.rules[0].to[].operation | select((.hosts // [] | length) != 2 or (.paths // [] | length) == 0 or (.hosts[] | test("^\*")))] | length) != 0
+        or ([.spec.rules[0].to[].operation | select((.hosts // [] | length) == 0 or (.paths // [] | length) == 0 or ([.hosts[] | select(test("^\*"))] | length) != 0
+              or ([.hosts[] | select(test(":\\*$") | not)] | length) * 2 != (.hosts | length)
+              or ([.hosts[] | select(test(":\\*$") | not) | . + ":*"] - .hosts | length) != 0)] | length) != 0
         or (.spec.rules[0].when | length) != 2
         or .spec.rules[0].when[0].key != "request.auth.claims[allowed_apis]"
         or ([.spec.rules[0].when[0].values[] | select(. != "api." + $t + "." + $api and . != "api." + $t + "." + $api + ".*" and (test("^api-[a-z0-9-]+-(gold|silver|bronze)$") | not))] | length) != 0
@@ -1111,8 +1133,8 @@ fi
 adm=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
 adm_none=$(count 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding")' "$WORK/bootstrap-novap.yaml")
 deny=$(per_doc 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + "=" + (.spec.validationActions | join(";"))' "$WORK/bootstrap.yaml" | csv)
-pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0"\]' || true)
-pols="no-adoption not-root rendered-only request-finalizer requests reserved-names tenant-exec tenant-kinds tenant-policies tenant-tokens tenant-workloads"
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0"\]' || true)
+pols="no-adoption not-root rendered-only request-finalizer requests reserved-names tenant-exec tenant-kinds tenant-policies tenant-routes tenant-tokens tenant-workloads"
 want_adm=$(for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do for p in $pols; do echo "$k/mto-api-gateway-$p"; done; done | csv)
 want_deny=$(for p in $pols; do echo "mto-api-gateway-$p=Deny"; done | csv)
 # Template Operator's identity, as the chart binds its role.
@@ -1126,7 +1148,7 @@ ro_kinds=$(vap mto-api-gateway-rendered-only '.spec.matchConstraints.resourceRul
 sc=$(vap mto-api-gateway-requests '.spec.matchConditions[] | select(.name == "spec-changes") | .expression')
 adm_msg=""
 [ "$adm" = "$want_adm" ] && [ "$adm_none" = 0 ] && [ "$deny" = "$want_deny" ] || adm_msg="with the capability [$adm]; without it $adm_none objects; actions [$deny];"
-[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\"] (every shipped version, versions.allowed empty);"
+[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\"] (every shipped version, versions.allowed empty);"
 [ "$(printf '%s\n' "$to_sa" | grep -c .)" = 1 ] || adm_msg="$adm_msg Template Operator bound as [$to_sa], want one;"
 [ "$ro" = "CREATE false request.userInfo.username == '$to_sa'" ] || adm_msg="$adm_msg rendered-only [$ro];"
 [ "$nr" = "istio-system" ] || adm_msg="$adm_msg not-root namespace [$nr];"
@@ -1159,6 +1181,32 @@ for mut in "s/(size(variables.targets) == 0 \&\& variables.selector.all(/(false 
     adm_msg="$adm_msg the G.8 mutation matched nothing: $mut;"
   elif "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
     adm_msg="$adm_msg a broken G.8 policy passes every case ($mut);"
+  fi
+done
+# G.18: a Route policy that misses a granted host, a wildcard Route or a Route
+# with no host (also one whose generated label has a dot), or lets
+# any update through (of the extension's Routes, of an Ingress's rules, of a
+# Route's host, subdomain or wildcard), must fail a case too.
+for mut in "s/|| h in variables.exact ||/|| false ||/" \
+           "s/|| h.substring(2) in variables.parents ||/|| false ||/" \
+           "s/variables.genLabel == '' ? \[\] :/true ? [] :/" \
+           "s/request.operation == 'UPDATE' \&\& (object.kind == 'Ingress' ?/(object.kind == 'Ingress' ?/" \
+           "s/^\\( *\\)oldObject.metadata.name.startsWith('mto-api-'))\$/\\1false)/" \
+           "s/((has(oldObject.metadata.labels) \&\& 'api-gateway.stakater.com\/managed' in oldObject.metadata.labels) ||/(false ||/" \
+           "s/(!variables.ours || object.spec == oldObject.spec) \&\&/true \&\&/" \
+           "s/has(object.spec.rules) == has(oldObject.spec.rules) \&\& (!has(object.spec.rules) || object.spec.rules == oldObject.spec.rules) :/true :/" \
+           "s/\[has(object.spec.host) ? object.spec.host : ''/[has(oldObject.spec.host) ? oldObject.spec.host : ''/" \
+           "s/has(object.spec.wildcardPolicy) ? object.spec.wildcardPolicy : ''\]/has(oldObject.spec.wildcardPolicy) ? oldObject.spec.wildcardPolicy : '']/" \
+           "s/|| variables.wild.exists(w, h.substring(1).endsWith(w))) :/|| false) :/" \
+           "s/ \&\& variables.genBad == '')/)/" \
+           "s/variables.genLabel.contains('.') ?/false ?/" \
+           "s/^\\( *\\)has(object.spec.wildcardPolicy) \&\& object.spec.wildcardPolicy == 'Subdomain' ?\$/\\1false ?/" \
+           "s/has(object.spec.subdomain) ? object.spec.subdomain : ''/has(oldObject.spec.subdomain) ? oldObject.spec.subdomain : ''/"; do
+  sed "$mut" "$WORK/bootstrap.yaml" > "$WORK/bootstrap-mut-vap.yaml"
+  if cmp -s "$WORK/bootstrap.yaml" "$WORK/bootstrap-mut-vap.yaml"; then
+    adm_msg="$adm_msg the G.18 mutation matched nothing: $mut;"
+  elif "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
+    adm_msg="$adm_msg a broken G.18 policy passes every case ($mut);"
   fi
 done
 # A CEL function a Kubernetes 1.30 API server refuses in a new policy (isIP
@@ -1804,7 +1852,7 @@ n_rs=$(count "select(.kind != null and .metadata.namespace != \"$NS\" and .metad
 [ "$n_rs" -gt 0 ] || rs_msg="$rs_msg no object rendered in a tenant namespace;"
 [ -n "$na_kinds" ] && [ -n "$rn_kinds" ] || rs_msg="$rs_msg the admission kinds are empty;"
 # shellcheck disable=SC2086
-v=$(reserved_violations $rendered | head -5 | csv)
+v=$(reserved_violations $rendered | awk 'NR <= 5' | csv)
 [ -z "$v" ] || rs_msg="$rs_msg $v;"
 # Mutations: a route with a team-style name; an object without the label.
 "$YQ" e '(select(.kind == "HTTPRoute") | .metadata.name) |= sub("^api\\.", "")' "$WORK/api.yaml" > "$WORK/mut-rs-name.yaml"
@@ -1931,7 +1979,7 @@ for f in "$WORK"/{team,team-certs}/team-b-dev.api-gateway.yaml "$WORK"/api/team-
 done
 [ "$nb" -ge 8 ] || ver_msg="$ver_msg only $nb team-b renders;"
 got=$(per_doc 'select(.kind == "ConfigMap" and .data.versionsAllowed) | .metadata.namespace + "=" + .data.versionsAllowed' "$WORK"/v11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
-[ "$got" = "team-b-dev=1.0.0,1.1.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
+[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
 # Every tenant on 1.1.0: every object carries the label, but the statuses of
 # the two requests that name no tenant's gateway; and so do the kinds the
 # fixture renders only for some tenants (certificates, Routes, Telemetry).
@@ -1977,8 +2025,8 @@ render_parent "$WORK/bootstrap-rev.yaml" "$WORK/parent-rev.yaml"
 pick "$WORK/parent-rev.yaml" Template api-gateway > "$WORK/team-rev.tpl"
 got=$(for r in team-b-dev.api-gateway team-a-test.edge; do render "$WORK/team-rev.tpl" "$WORK/team/$r.ti" "$WORK/rev-$r.yaml"; "$YQ" e 'select(.kind == "Gateway") | .metadata.namespace + "=" + (.metadata.labels["istio.io/rev"] // "none")' "$WORK/rev-$r.yaml"; done | csv)
 [ "$got" = "team-b-dev=canary,team-a-test=stable" ] || ver_msg="$ver_msg mesh revisions [$got];"
-# Without versions.allowed every shipped version is allowed; a narrowed list keeps the two child Templates.
-[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 2 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
+# Without versions.allowed every shipped version is allowed; a narrowed list keeps every child Template.
+[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 3 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
 # Mutations: a version gate that also opens on 1.0.0 must change team-a's
 # child; an owner election on the allowed list (not the shipped one) must drop
 # team-a's child when the list is narrowed.
@@ -2007,7 +2055,7 @@ got=$(per_doc 'select(.metadata.name == "mto-api-gateway-preflight") | .kind + "
 want="ClusterRole pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,ClusterRoleBinding pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,Job pre-install,pre-upgrade,pre-rollback 0 before-hook-creation,hook-succeeded,ServiceAccount pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded"
 [ "$got" = "$want" ] || pf_msg="$pf_msg hooks [$got];"
 allowed_env() { "$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec.containers[0].env[] | select(.name == "ALLOWED") | .value' "$1"; }
-[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
+[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
 [ "$(allowed_env "$WORK/bootstrap-narrow.yaml")" = "1.1.0" ] || pf_msg="$pf_msg narrowed ALLOWED [$(allowed_env "$WORK/bootstrap-narrow.yaml")];"
 bootstrap "$WORK/bootstrap-nopf.yaml" --api-versions "$VAP" --set preflight.enabled=false
 [ "$(count 'select(.metadata.name == "mto-api-gateway-preflight")' "$WORK/bootstrap-nopf.yaml")" = 0 ] || pf_msg="$pf_msg renders with preflight.enabled=false;"
@@ -2072,6 +2120,258 @@ out=$(pf_run "$WORK/bootstrap.yaml" fail) && rc=0 || rc=$?
 sc=$("$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec | (.securityContext.runAsNonRoot | tostring) + " " + (.containers[0].securityContext.readOnlyRootFilesystem | tostring) + " " + (.containers[0].securityContext.allowPrivilegeEscalation | tostring)' "$WORK/bootstrap.yaml")
 [ "$sc" = "true true false" ] || pf_msg="$pf_msg security context [$sc];"
 check preflight "$([ -z "$pf_msg" ] && echo 0 || echo 1)" "$pf_msg"
+
+# --- 31. entry (story G.18, ADR-0009; mutation-tested) ------------------------
+
+# The platform grants shared-host prefixes and internal hosts
+# (entry-values.yaml) and team-b moves to 1.2.0: its gateway gets the listener
+# "entry" (no host name, the service CA's certificate) and one reencrypt Route
+# per granted prefix and internal host; its APIs may use them. team-a, on
+# 1.0.0, renders as before, and the parent says why it gets no Route. Every
+# refused grant is listed. And 1.2.0 with no grant renders as 1.1.0 does, but
+# the version.
+en_msg=""
+ROUTEAPI=route.openshift.io/v1/Route
+if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" -f "$VALUES" -f "$FIXTURES/entry-values.yaml" > /dev/null 2> "$WORK/entry-noroute.err"; then
+  en_msg="$en_msg the grants render on a cluster with no Route API;"
+elif ! grep -qF "but the cluster has no Route API" "$WORK/entry-noroute.err"; then
+  en_msg="$en_msg no Route API: another error [$(grep -v '^$' "$WORK/entry-noroute.err" | tail -1)];"
+fi
+bootstrap "$WORK/bootstrap-entry.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml"
+bootstrap "$WORK/bootstrap-entry-certs.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set gateway.tls.certManager.issuerRef.name=platform-ca
+ENTRY_TI="$FIXTURES/entry-instances.yaml" "$YQ" e '(.parameters.templateInstances[] | select(.metadata.namespace == "team-b-dev" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "version") | .value) = "1.2.0"
+  | .parameters.templateInstances += load(strenv(ENTRY_TI))' "$PARAMS" > "$WORK/params-entry.yaml"
+PARAMS="$WORK/params-entry.yaml" render_parent "$WORK/bootstrap-entry.yaml" "$WORK/parent-entry.yaml"
+PARAMS="$WORK/params-entry.yaml" render_parent "$WORK/bootstrap-entry-certs.yaml" "$WORK/parent-entry-certs.yaml"
+API_LIST="$FIXTURES/entry-api-instances.txt" render_tenants "$WORK/entry" "$WORK/params-entry.yaml" "$WORK/parent-entry.yaml" "$WORK/parent-entry-certs.yaml"
+OBJECTS="$WORK/objects.yaml"
+E="$WORK/entry"
+# The parent: the refused grants, each with its reason, and team-a's version.
+en_skip() { K="$1" "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)] // \"\"" "$WORK/parent-entry.yaml"; }
+for want in 'team-a.paths|conflict.example.com /c: overlaps the prefix /c/admin of tenant team-b' \
+            'team-b.paths|conflict.example.com /c/admin: overlaps the prefix /c of tenant team-a' \
+            'team-b.paths|dup.example.com /d: the shared host is listed more than once' \
+            'team.paths|dup.example.com /e: the shared host is listed more than once' \
+            'team-b.paths|front.example.com "/bad/": not a path prefix' \
+            'team-b.paths|x.team-a.apis.example.com /x: the shared host is inside the base domain' \
+            'team-b.paths|y.wild.example.org /y: the shared host overlaps the extra host name *.wild.example.org of tenant team-b' \
+            'team-b.internalHosts|a.b.apps.cluster.example.com: not one DNS label under the internal domain' \
+            'team-b.internalHosts|outside.example.com: not one DNS label under the internal domain' \
+            'team-b.internalHosts|shared-x.apps.cluster.example.com: granted to more than one tenant (team, team-b)' \
+            'team.internalHosts|shared-x.apps.cluster.example.com: granted to more than one tenant (team, team-b)' \
+            'team-b.paths|Bad_Host.example.net /z: the shared host is not a host name' \
+            'team-b.paths|both-team-b.apps.cluster.example.com /both: the shared host is also an internal host, granted to team-b' \
+            'team-b.internalHosts|both-team-b.apps.cluster.example.com: also a shared host in gateway.sharedHosts' \
+            'team-b.internalHosts|xi.apps.cluster.example.com: overlaps the extra host name xi.apps.cluster.example.com of tenant team' \
+            'team.hostnames|overlaps the internal host xi.apps.cluster.example.com, granted to team-b' \
+            'team-a.paths|xs.example.net /xs: the shared host overlaps the extra host name xs.example.net of tenant team' \
+            'team.hostnames|overlaps the shared host xs.example.net' \
+            'team-a.paths|root.example.com /: overlaps the prefix /r of tenant team-b' \
+            'team-b.paths|root.example.com /r: overlaps the prefix / of tenant team-a' \
+            'team-b.paths|front.example.com "/x/../y": not a path prefix' \
+            'team-b.paths|long.example.com "/aaaaaaaaaa' \
+            'team-b.paths|apis.example.com /q: the shared host is inside the base domain' \
+            'team-b.paths|ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.example.com /m: the shared host is not a host name' \
+            "team-b.paths|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.net /l: the shared host is not a host name" \
+            'team-a.paths|same.example.com /s: overlaps the prefix /s of tenant team-b' \
+            'team-b.paths|same.example.com /s: overlaps the prefix /s of tenant team-a' \
+            'team-b.paths|p.tw.example.net /p: the shared host overlaps the extra host name *.tw.example.net of tenant team' \
+            'team.hostnames|overlaps the shared host p.tw.example.net' \
+            'team-a.entry|need version 1.2.0 or later of its gateway; it uses 1.0.0'; do
+  grep -qF -- "${want#*|}" <<< "$(en_skip "${want%%|*}")" || en_msg="$en_msg $want not listed;"
+done
+# An internal host with no internalDomain, and one inside the base domain.
+bootstrap "$WORK/bootstrap-entry-noidom.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set gateway.internalDomain=
+PARAMS="$WORK/params-entry.yaml" render_parent "$WORK/bootstrap-entry-noidom.yaml" "$WORK/parent-entry-noidom.yaml"
+got=$(K=team-a.internalHosts "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)] // \"\"" "$WORK/parent-entry-noidom.yaml")
+grep -qF 'orders-team-a.apps.cluster.example.com: gateway.internalDomain is not set' <<< "$got" || en_msg="$en_msg no internalDomain: [$got];"
+bootstrap "$WORK/bootstrap-entry-base.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set gateway.internalDomain="$BASE" --set-json 'gateway.internalHosts={"team-a":["orders.'"$BASE"'"]}'
+PARAMS="$WORK/params-entry.yaml" render_parent "$WORK/bootstrap-entry-base.yaml" "$WORK/parent-entry-base.yaml"
+got=$(K=team-a.internalHosts "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)] // \"\"" "$WORK/parent-entry-base.yaml")
+grep -qF "orders.$BASE: inside the base domain $BASE" <<< "$got" || en_msg="$en_msg internal host inside the base domain: [$got];"
+bootstrap "$WORK/bootstrap-entry-base2.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set gateway.internalDomain="${BASE#*.}" --set-json 'gateway.internalHosts={"team-a":["'"$BASE"'"]}'
+PARAMS="$WORK/params-entry.yaml" render_parent "$WORK/bootstrap-entry-base2.yaml" "$WORK/parent-entry-base2.yaml"
+got=$(K=team-a.internalHosts "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)] // \"\"" "$WORK/parent-entry-base2.yaml")
+grep -qF "$BASE: inside the base domain $BASE" <<< "$got" || en_msg="$en_msg internal host equal to the base domain: [$got];"
+for k in team-b.entry team.entry team-b.hostnames; do
+  case "$k" in team-b.hostnames) got=$(grep -c 'shared host\|internal host' <<< "$(en_skip "$k")" || true) ;; *) got=$(grep -c . <<< "$(en_skip "$k")" || true) ;; esac
+  [ "$got" = 0 ] || en_msg="$en_msg unexpected $k [$(en_skip "$k" | head -1)];"
+done
+got=$("$YQ" e -o=json -I=0 'select(.kind == "Template" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "sharedPathsOf" or .name == "internalHostsOf") | {(.name): .value}' "$WORK/parent-entry.yaml" | csv)
+[ "$got" = '{"sharedPathsOf":{"team-a":{"front.example.com":["/orders","/payments"]},"team-b":{"front.example.com":["/billing","/shop","/orders-v2"],"whole.example.com":["/"]}}},{"internalHostsOf":{"team-a":["orders-team-a.apps.cluster.example.com"],"team-b":["billing-team-b.apps.cluster.example.com"]}}' ] \
+  || en_msg="$en_msg the grants the parent passes [$got];"
+# Below 1.2.0 the grants change nothing (ADR-0015): team-a, on 1.0.0 and
+# then on 1.1.0, renders every object as with no grant: its gateway, its APIs
+# (a-inner and a-front refused the same way) and its child. On 1.1.0 the
+# parent says why it gets no Route.
+"$YQ" e '.gateway.sharedHosts = [] | .gateway.internalHosts = {}' "$FIXTURES/entry-values.yaml" > "$WORK/entry-values-ng.yaml"
+bootstrap "$WORK/bootstrap-entry-ng.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$WORK/entry-values-ng.yaml"
+bootstrap "$WORK/bootstrap-entry-ng-certs.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$WORK/entry-values-ng.yaml" --set gateway.tls.certManager.issuerRef.name=platform-ca
+"$YQ" e '(.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway" and (.metadata.namespace | test("^team-a-"))) | .spec.parameters[] | select(.name == "version") | .value) = "1.1.0"' "$WORK/params-entry.yaml" > "$WORK/params-entry11.yaml"
+for run in "e10ng|$WORK/params-entry.yaml|-ng" "e11g|$WORK/params-entry11.yaml|" "e11ng|$WORK/params-entry11.yaml|-ng"; do
+  IFS='|' read -r d pe b <<< "$run"
+  PARAMS="$pe" render_parent "$WORK/bootstrap-entry$b.yaml" "$WORK/parent-$d.yaml"
+  PARAMS="$pe" render_parent "$WORK/bootstrap-entry$b-certs.yaml" "$WORK/parent-$d-certs.yaml"
+  API_LIST="$FIXTURES/entry-api-instances.txt" render_tenants "$WORK/$d" "$pe" "$WORK/parent-$d.yaml" "$WORK/parent-$d-certs.yaml"
+done
+OBJECTS="$WORK/objects.yaml"
+for pair in "$E|$WORK/e10ng|1.0.0" "$WORK/e11g|$WORK/e11ng|1.1.0"; do
+  IFS='|' read -r g ng v <<< "$pair"
+  n=0
+  for f in "$g"/team/team-a-*.yaml "$g"/team-certs/team-a-*.yaml "$g"/api/team-a-*.yaml "$g"/child/api-gateway-policy-team-a.yaml "$g"/child-routes/api-gateway-policy-team-a.yaml; do
+    n=$((n + 1))
+    same "$f" "$ng/${f#"$g/"}" || en_msg="$en_msg ${f#"$g/"} changed by the grants on $v;"
+  done
+  [ "$n" -ge 10 ] || en_msg="$en_msg only $n files of team-a compared on $v;"
+done
+grep -qF 'need version 1.2.0 or later of its gateway; it uses 1.1.0' <<< "$(K=team-a.entry "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)] // \"\"" "$WORK/parent-e11g.yaml")" \
+  || en_msg="$en_msg no team-a.entry line on 1.1.0;"
+# A tenant with internal hosts only gets the entry listener too (both-team-b
+# is no longer also a shared host, so it is granted).
+bootstrap "$WORK/bootstrap-entry-io.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set-json 'gateway.sharedHosts=[]'
+PARAMS="$WORK/params-entry.yaml" render_parent "$WORK/bootstrap-entry-io.yaml" "$WORK/parent-entry-io.yaml"
+pick "$WORK/parent-entry-io.yaml" Template api-gateway > "$WORK/entry-io-team.tpl"
+render "$WORK/entry-io-team.tpl" "$E/team/team-b-dev.api-gateway.ti" "$WORK/entry-io-team-b.yaml"
+got=$("$YQ" e 'select(.kind == "Gateway") | .spec.listeners[] | .name + "=" + (.hostname // "")' "$WORK/entry-io-team-b.yaml" | csv)
+[ "$got" = "tenant=*.team-b.$BASE,entry=" ] || en_msg="$en_msg internal hosts only: listeners [$got];"
+got=$(per_doc 'select(.kind == "Route") | .spec.host + (.spec.path // "")' "$WORK/entry-io-team-b.yaml" | csv)
+[ "$got" = billing-team-b.apps.cluster.example.com,both-team-b.apps.cluster.example.com ] || en_msg="$en_msg internal hosts only: Routes [$got];"
+grep -qF 'need version 1.2.0 or later of its gateway; it uses 1.0.0' <<< "$(K=team-a.entry "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\") | .data[strenv(K)] // \"\"" "$WORK/parent-entry-io.yaml")" \
+  || en_msg="$en_msg internal hosts only: no team-a.entry line on 1.0.0;"
+# team-b's gateway: the entry listener, the annotation, the Routes, the status.
+TB="$E/team/team-b-dev.api-gateway.yaml"
+got=$("$YQ" e 'select(.kind == "Gateway") | .spec.listeners[] | .name + "=" + (.hostname // "") + "=" + .tls.certificateRefs[0].name' "$TB" | csv)
+[ "$got" = "tenant=*.team-b.$BASE=mto-api-gateway-tls,entry==mto-api-gateway-entry-tls" ] || en_msg="$en_msg team-b listeners [$got];"
+got=$("$YQ" e 'select(.kind == "Gateway") | .spec.infrastructure.annotations["service.beta.openshift.io/serving-cert-secret-name"]' "$TB")
+[ "$got" = mto-api-gateway-entry-tls ] || en_msg="$en_msg the service CA annotation [$got];"
+entry_routes() { per_doc 'select(.kind == "Route") | (.metadata.labels["api-gateway.stakater.com/managed"] // "-") + "|" + (.metadata.labels["stakater.com/tenant"] // "-") + "|" + .spec.host + "|" + (.spec.path // "") + "|" + .spec.tls.termination + "|" + .spec.tls.insecureEdgeTerminationPolicy + "|" + .spec.to.kind + "/" + .spec.to.name + "|" + (.spec.port.targetPort | tostring) + "|" + .spec.wildcardPolicy + "|" + .metadata.labels["api-gateway.stakater.com/version"] + "|" + (.metadata.name | test("^mto-api-entry-[0-9a-f]{10}$") | tostring) + "|" + ((.spec.tls | keys | sort | join(",")))' "$1" | csv; }
+want_routes="true|team-b|billing-team-b.apps.cluster.example.com||reencrypt|None|Service/mto-api-gateway-istio|443|None|1.2.0|true|insecureEdgeTerminationPolicy,termination,true|team-b|front.example.com|/billing|reencrypt|None|Service/mto-api-gateway-istio|443|None|1.2.0|true|insecureEdgeTerminationPolicy,termination,true|team-b|front.example.com|/orders-v2|reencrypt|None|Service/mto-api-gateway-istio|443|None|1.2.0|true|insecureEdgeTerminationPolicy,termination,true|team-b|front.example.com|/shop|reencrypt|None|Service/mto-api-gateway-istio|443|None|1.2.0|true|insecureEdgeTerminationPolicy,termination,true|team-b|whole.example.com|/|reencrypt|None|Service/mto-api-gateway-istio|443|None|1.2.0|true|insecureEdgeTerminationPolicy,termination"
+got=$(entry_routes "$TB")
+[ "$got" = "$want_routes" ] || en_msg="$en_msg team-b Routes [$got];"
+[ "$(per_doc 'select(.kind == "Route") | .metadata.name' "$TB" | sort -u | grep -c .)" = 5 ] || en_msg="$en_msg the Route names are not unique;"
+got=$("$YQ" e 'select(.kind == "ConfigMap" and .data.status) | .data.sharedHosts + "|" + .data.internalHosts' "$TB")
+[ "$got" = "front.example.com/billing,front.example.com/shop,front.example.com/orders-v2,whole.example.com/|billing-team-b.apps.cluster.example.com" ] || en_msg="$en_msg team-b status [$got];"
+got=$(per_doc 'select(.kind == "Certificate") | .metadata.name + "=" + (.spec.dnsNames | join(" ")) + "=" + .spec.secretName' "$E/team-certs/team-b-dev.api-gateway.yaml" | csv)
+[ "$got" = "mto-api-gateway-tls=*.team-b.$BASE=mto-api-gateway-tls" ] || en_msg="$en_msg team-b certificates [$got] (one; the entry listener's comes from the service CA);"
+bad=$(listener_violations "$E/team.yaml" | csv)
+[ -z "$bad" ] || en_msg="$en_msg listener violations [$bad];"
+# Every object of the entry renders is one that the admission policies guard
+# (check 27): the label, a reserved name, a kind they match.
+v=$(reserved_violations "$E/team.yaml" "$E/team-certs.yaml" "$E/api.yaml" "$E/child.yaml" | awk 'NR <= 5' | csv)
+[ -z "$v" ] || en_msg="$en_msg $v;"
+# No Route and no entry listener for a tenant without a grant, or before 1.2.0.
+got=$(per_doc 'select(.kind == "Route" or (.kind == "Gateway" and (.spec.listeners[] | .name == "entry"))) | .metadata.namespace' "$E/team.yaml" | sort -u | csv)
+[ "$got" = team-b-dev ] || en_msg="$en_msg Routes or entry listeners in [$got];"
+# The API requests: each status as listed, the reasons, the hosts.
+while read -r ns name want; do
+  case "$ns" in ''|'#'*) continue ;; esac
+  case "$want" in ok|refused) ;; *) continue ;; esac
+  got=$("$YQ" e "select(.kind == \"ConfigMap\" and .metadata.name == \"api.$name\") | .data.status" "$E/api/$ns.$name.yaml")
+  [ "$got" = "$want" ] || en_msg="$en_msg api $ns/$name is [$got], want $want;"
+done < "$FIXTURES/entry-api-instances.txt"
+en_reason() { "$YQ" e "select(.kind == \"ConfigMap\" and .metadata.name == \"api.$2\") | .data.reason" "$E/api/$1.$2.yaml"; }
+for want in "team-b-dev|billadmin|path /orders/x on the shared host front.example.com is not under one of tenant team-b's prefixes there (/billing, /shop, /orders-v2)" \
+            "team-b-dev|billingx|path /billingx on the shared host front.example.com is not under one of tenant team-b's prefixes there (/billing, /shop, /orders-v2)" \
+            "team-b-dev|wrongih|internalHost \"orders-team-a.apps.cluster.example.com\" is not one of tenant team-b's internal hosts (billing-team-b.apps.cluster.example.com)" \
+            "team-b-dev|ihhost|is an internal host of tenant team-b: name it in internalHost" \
+            "team-b-dev|dash|host \"-\" means the API answers only on its internal host: set internalHost" \
+            "team-b-dev|c1|on host billing-team-b.apps.cluster.example.com overlaps the path /c/d" \
+            "team-b-dev|c2|on host billing-team-b.apps.cluster.example.com overlaps the path /c " \
+            "team-b-dev|badprefix|host \"conflict.example.com\" is not one of tenant team-b's host names" \
+            "team-b-dev|badslash|path /bad/x on the shared host front.example.com is not under one of tenant team-b's prefixes there (/billing, /shop, /orders-v2)" \
+            "team-a-dev|a-inner|the parameter internalHost is not supported by this release of the API gateway" \
+            "team-a-dev|a-front|host \"front.example.com\" is not one of tenant team-a's host names (*.team-a.$BASE, api.team-a.example.org)"; do
+  IFS='|' read -r ns name text <<< "$want"
+  grep -qF -- "$text" <<< "$(en_reason "$ns" "$name")" || en_msg="$en_msg $ns/$name reason [$(en_reason "$ns" "$name" | cut -c1-160)];"
+done
+got=$(for n in billing inner both; do "$YQ" e "select(.kind == \"HTTPRoute\") | (\"$n=\" + (.spec.hostnames | join(\" \")))" "$E/api/team-b-dev.$n.yaml"; done | csv)
+[ "$got" = "billing=front.example.com,inner=billing-team-b.apps.cluster.example.com,both=both.team-b.$BASE billing-team-b.apps.cluster.example.com" ] || en_msg="$en_msg route host names [$got];"
+got=$(for n in inner both; do "$YQ" e "select(.kind == \"ConfigMap\") | (\"$n=\" + .data.url + \" \" + (.data.internalUrl // \"-\"))" "$E/api/team-b-dev.$n.yaml"; done | csv)
+[ "$got" = "inner=https://billing-team-b.apps.cluster.example.com/inner -,both=https://both.team-b.$BASE/both https://billing-team-b.apps.cluster.example.com/both" ] || en_msg="$en_msg api URLs [$got];"
+# The child (1.2.0): each API rule allows every host of its API, and only
+# those; the rate limit entry matches them; a passthrough Route only for a
+# host a listener with a host name serves.
+CB="$E/child/api-gateway-policy-team-b.yaml"
+got=$(for n in billing inner both; do echo "$n=$(N="api.$n" "$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == strenv(N)) | .spec.rules[].to[].operation.hosts[]' "$CB" | LC_ALL=C sort -u | paste -sd' ' -)"; done | csv)
+[ "$got" = "billing=front.example.com front.example.com:*,inner=billing-team-b.apps.cluster.example.com billing-team-b.apps.cluster.example.com:*,both=billing-team-b.apps.cluster.example.com billing-team-b.apps.cluster.example.com:* both.team-b.$BASE both.team-b.$BASE:*" ] \
+  || en_msg="$en_msg API rule hosts [$got];"
+bad=$(rule_violations "$CB" | csv)
+[ -z "$bad" ] || en_msg="$en_msg API rules not closed [$bad];"
+got=$("$YQ" e 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit") | .. | select(has("descriptor_value") and .descriptor_value == "both") | .headers[0].string_match.safe_regex.regex' "$CB")
+[ "$got" = '^(?i:both\.team-b\.apis\.example\.com|billing-team-b\.apps\.cluster\.example\.com)\.?(:[0-9]+)?$' ] || en_msg="$en_msg rate limit host match for both [$got];"
+got=$(per_doc 'select(.kind == "Route") | .spec.host' "$E/child-routes/api-gateway-policy-team-b.yaml" | csv)
+case ",$got," in *",front.example.com,"*|*",billing-team-b.apps.cluster.example.com,"*|*",conflict.example.com,"*) en_msg="$en_msg a passthrough Route for a shared or internal host [$got];" ;; esac
+case ",$got," in *",both.team-b.$BASE,"*) ;; *) en_msg="$en_msg no passthrough Route for both's own host [$got];" ;; esac
+grep -qF "https://both.team-b.$BASE/both and https://billing-team-b.apps.cluster.example.com/both" <<< "$("$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .data.apis' "$CB")" || en_msg="$en_msg the apis status does not list both hosts of both;"
+# A route that no api instance made, on an API's internal host and path,
+# holds the API back, as on its own host (check 25): both answers on its own
+# host and on an internal host.
+{ cat "$E/objects.yaml"; printf -- '---\n'; cat <<'Y'
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: sneak, namespace: team-b-dev }
+spec:
+  parentRefs: [{ name: mto-api-gateway, namespace: team-b-dev }]
+  hostnames: [billing-team-b.apps.cluster.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /both } }]
+      backendRefs: [{ name: other, port: 80 }]
+Y
+} > "$WORK/objects-entry-hh.yaml"
+OBJECTS="$WORK/objects-entry-hh.yaml" render "$WORK/child-v12.tpl" "$E/child/api-gateway-policy-team-b.ti" "$WORK/entry-hh.yaml"
+OBJECTS="$WORK/objects.yaml"
+got=$(apis_cm "$WORK/entry-hh.yaml" refused)
+grep -qF "team-b-dev/both: the route team-b-dev/sneak, which no api instance made, is on this API's host billing-team-b.apps.cluster.example.com and path" <<< "$got" || en_msg="$en_msg a route on an internal host does not hold the API back [$(cut -c1-160 <<< "$got")];"
+# Every new object validates against the CRDs (Route, Gateway, HTTPRoute, policies).
+cat "$TB" "$E/api.yaml" "$CB" "$E/child-routes/api-gateway-policy-team-b.yaml" > "$WORK/entry-crs.yaml"
+want_n=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|route\.openshift\.io)/")))' "$WORK/entry-crs.yaml")
+(cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_n" "$CRDS" "$WORK/entry-crs.yaml") > "$WORK/entry-crd.out" 2>&1 && grep -q "^OK $want_n " "$WORK/entry-crd.out" \
+  || en_msg="$en_msg CRD validation: $(grep -v '^OK' "$WORK/entry-crd.out" | head -2 | tr '\n' ' ')"
+# 1.2.0 with no grant: every tenant's objects are 1.1.0's, but the version.
+"$YQ" e '(.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway") | .spec.parameters[] | select(.name == "version" and .value == "1.0.0") | .value) = "1.2.0"' "$PARAMS" > "$WORK/params-all12.yaml"
+render "$WORK/parent.yaml.tpl" "$WORK/parent.yaml.ti" "$WORK/parent-all12.yaml" -resolved "$WORK/params-all12.yaml"
+render "$WORK/parent-certs.yaml.tpl" "$WORK/parent-certs.yaml.ti" "$WORK/parent-certs-all12.yaml" -resolved "$WORK/params-all12.yaml"
+render_tenants "$WORK/all12" "$WORK/params-all12.yaml" "$WORK/parent-all12.yaml" "$WORK/parent-certs-all12.yaml"
+OBJECTS="$WORK/objects.yaml"
+"$YQ" e "(select(.metadata.labels[\"$VLABEL\"] == \"1.2.0\") | .metadata.labels[\"$VLABEL\"]) = \"1.1.0\" | (select(.kind == \"ConfigMap\" and .data.version == \"1.2.0\") | .data.version) = \"1.1.0\"" "$WORK"/all12/{team,team-certs,api,child,child-routes}.yaml > "$WORK/all12/as11.yaml"
+cat "$WORK"/all11/{team,team-certs,api,child,child-routes}.yaml > "$WORK/all11/all.yaml"
+sorted_docs "$WORK/all12/as11.yaml" > "$WORK/all12/as11.sorted.yaml"
+sorted_docs "$WORK/all11/all.yaml" > "$WORK/all11/all.sorted.yaml"
+same "$WORK/all12/as11.sorted.yaml" "$WORK/all11/all.sorted.yaml" || en_msg="$en_msg 1.2.0 with no grant differs from 1.1.0 by more than the version: $(diff "$WORK/all11/all.sorted.yaml" "$WORK/all12/as11.sorted.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+# Mutations: a version gate that opens on 1.0.0 must change team-a's gateway;
+# a shared-host path check that never refuses must let billadmin through; an
+# edge Route or one that also takes plain HTTP must fail the Route check.
+sed 's/\$v12 := and \$v11 (semverCompare ">=1.2.0" \$version)/$v12 := true/' "$E/team.tpl" > "$WORK/mut-entry-gate.tpl"
+if cmp -s "$WORK/mut-entry-gate.tpl" "$E/team.tpl"; then en_msg="$en_msg mutation gate: the pattern no longer matches;"
+else
+  render "$WORK/mut-entry-gate.tpl" "$E/team/team-a-test.edge.ti" "$WORK/mut-entry-gate.yaml"
+  ! same "$WORK/mut-entry-gate.yaml" "$WORK/team/team-a-test.edge.yaml" || en_msg="$en_msg a gate that opens on 1.0.0 passes (mutation not caught);"
+fi
+sed 's/{{- if not \$under -}}/{{- if false -}}/' "$E/api.tpl" > "$WORK/mut-entry-prefix.tpl"
+if cmp -s "$WORK/mut-entry-prefix.tpl" "$E/api.tpl"; then en_msg="$en_msg mutation prefix: the pattern no longer matches;"
+else
+  render "$WORK/mut-entry-prefix.tpl" "$E/api/team-b-dev.billadmin.ti" "$WORK/mut-entry-prefix.yaml"
+  [ "$("$YQ" e 'select(.kind == "ConfigMap") | .data.status' "$WORK/mut-entry-prefix.yaml")" = ok ] || en_msg="$en_msg mutation prefix: billadmin still refused, so the check above proves nothing;"
+fi
+for m in 's/termination: reencrypt/termination: edge/' 's/insecureEdgeTerminationPolicy: None/insecureEdgeTerminationPolicy: Allow/' 's/name: mto-api-gateway-istio/name: other/' 's/^  path: "\/billing"/  path: "\/"/'; do
+  sed "$m" "$TB" > "$WORK/mut-entry-route.yaml"
+  if cmp -s "$WORK/mut-entry-route.yaml" "$TB"; then en_msg="$en_msg mutation [$m]: the pattern no longer matches;"
+  else [ "$(entry_routes "$WORK/mut-entry-route.yaml")" != "$want_routes" ] || en_msg="$en_msg mutation [$m] not caught;"; fi
+done
+# The Route policy with the shared and internal hosts (entry-admission-cases.yaml).
+to_sa_e=$(per_doc 'select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and .metadata.name != "mto-api-gateway-preflight") | .subjects[] | "system:serviceaccount:" + .namespace + ":" + .name' "$WORK/bootstrap-entry.yaml" | LC_ALL=C sort -u)
+if ! "$WORK/vap-eval" -policies "$WORK/bootstrap-entry.yaml" -cases "$FIXTURES/entry-admission-cases.yaml" -to "$to_sa_e" > "$WORK/vap-eval-entry.out" 2>&1; then
+  en_msg="$en_msg admission: $(grep -v '^PASS' "$WORK/vap-eval-entry.out" | head -3 | tr '\n' ' ')"
+fi
+[ "$(grep -c '^PASS' "$WORK/vap-eval-entry.out" || true)" = "$("$YQ" e '.cases | length' "$FIXTURES/entry-admission-cases.yaml")" ] || en_msg="$en_msg not every entry admission case passed;"
+sed "s/? \[variables.genLabel + '.' + \"apps.cluster.example.com\"\] :/? [] :/" "$WORK/bootstrap-entry.yaml" > "$WORK/bootstrap-entry-mut.yaml"
+if cmp -s "$WORK/bootstrap-entry.yaml" "$WORK/bootstrap-entry-mut.yaml"; then en_msg="$en_msg mutation generated host: the pattern no longer matches;"
+elif "$WORK/vap-eval" -policies "$WORK/bootstrap-entry-mut.yaml" -cases "$FIXTURES/entry-admission-cases.yaml" -to "$to_sa_e" > /dev/null 2>&1; then
+  en_msg="$en_msg a Route policy that skips the generated host on internalDomain passes (mutation not caught);"
+fi
+sed 's/^\(  *\)- name: entry$/\1- name: entry\n\1  hostname: "*.team-b.apis.example.com"/' "$TB" > "$WORK/mut-entry-host.yaml"
+[ -n "$(listener_violations "$WORK/mut-entry-host.yaml")" ] || en_msg="$en_msg an entry listener with a host name passes (mutation not caught);"
+check entry "$([ -z "$en_msg" ] && echo 0 || echo 1)" "$en_msg"
 
 echo
 if [ "$fails" -gt 0 ]; then

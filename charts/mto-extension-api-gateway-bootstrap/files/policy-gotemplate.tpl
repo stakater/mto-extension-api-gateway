@@ -50,6 +50,11 @@
        carries the label api-gateway.stakater.com/version. Version 1.0.0
        renders exactly as before. */ -}}
 {{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
+{{- /* Version 1.2.0 and later (ADR-0009, story G.18): an API may answer on
+       more than one host (its host and its internal host), and only hosts a
+       listener with a host name serves get a passthrough Route. Before 1.2.0
+       an API has its one host. */ -}}
+{{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
 {{- $label := $p.tenantLabelKey }}
 {{- $allowedClaim := $p.claims.allowedApis }}
 {{- $callerClaim := $p.claims.caller }}
@@ -57,6 +62,15 @@
 {{- $issuers := mustFromJson $p.issuers }}
 {{- $issuerNames := mustFromJson $p.issuerNames }}
 {{- $apis := mustFromJson $p.apis }}
+{{- range $a := $apis }}
+{{- if and $v12 (hasKey $a "hosts") }}
+{{- $_ := set $a "hostList" $a.hosts }}
+{{- $_ := set $a "passthroughList" (default list $a.listenerHosts) }}
+{{- else }}
+{{- $_ := set $a "hostList" (list $a.host) }}
+{{- $_ := set $a "passthroughList" (list $a.host) }}
+{{- end }}
+{{- end }}
 {{- $refused := mustFromJson $p.refused }}
 {{- $settings := mustFromJson $p.settings }}
 {{- $refusedSettings := mustFromJson $p.refusedSettings }}
@@ -148,9 +162,12 @@
        API's calls, which the API's rule lets through: the API is held back. */ -}}
 {{- range $a := $apis }}
 {{- $hostHit := not $hosts }}
+{{- $hitHost := default $a.host (first $a.hostList) }}
 {{- range $h := $hosts }}
 {{- $hn := toString $h }}
-{{- if or (eq $hn $a.host) (and (hasPrefix "*." $hn) (hasSuffix (trimPrefix "*" $hn) $a.host)) }}{{ $hostHit = true }}{{ end }}
+{{- range $ah := $a.hostList }}
+{{- if and (not $hostHit) (or (eq $hn $ah) (and (hasPrefix "*." $hn) (hasSuffix (trimPrefix "*" $hn) $ah))) }}{{ $hostHit = true }}{{ $hitHost = $ah }}{{ end }}
+{{- end }}
 {{- end }}
 {{- $am := list }}
 {{- if $a.ops }}{{ range $op := $a.ops }}{{ $am = append $am (printf "E:%s" (index (splitList " " $op) 1)) }}{{ end }}{{ else }}{{ $am = append $am (printf "P:%s" $a.path) }}{{ end }}
@@ -166,7 +183,7 @@
 {{- end }}
 {{- $aid := printf "%s/%s" $a.namespace $a.name }}
 {{- if and $hostHit $pathHit (not (hasKey $withheld $aid)) }}
-{{- $_ := set $withheld $aid (printf "the route %s, which no api instance made, is on this API's host %s and path, so it may get the API's calls: the API is not served until that route goes or moves (ADR-0005)" $rid $a.host) }}
+{{- $_ := set $withheld $aid (printf "the route %s, which no api instance made, is on this API's host %s and path, so it may get the API's calls: the API is not served until that route goes or moves (ADR-0005)" $rid $hitHost) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -587,7 +604,8 @@ spec:
                       - name: ":authority"
                         string_match:
                           safe_regex:
-                            regex: {{ printf "^(?i:%s)\\.?(:[0-9]+)?$" (regexQuoteMeta $a.host) | quote }}
+                            {{- $hostRes := list }}{{ range $ah := $a.hostList }}{{ $hostRes = append $hostRes (regexQuoteMeta $ah) }}{{ end }}
+                            regex: {{ printf "^(?i:%s)\\.?(:[0-9]+)?$" (join "|" $hostRes) | quote }}
                       - name: ":path"
                         string_match:
                           safe_regex:
@@ -646,13 +664,13 @@ spec:
         {{- range $op := $a.ops }}
         {{- $parts := splitList " " $op }}
         - operation:
-            hosts: [{{ $a.host | quote }}, {{ printf "%s:*" $a.host | quote }}]
+            hosts: [{{ $hq := list }}{{ range $ah := $a.hostList }}{{ $hq = concat $hq (list ($ah | quote) (printf "%s:*" $ah | quote)) }}{{ end }}{{ join ", " $hq }}]
             methods: [{{ index $parts 0 | quote }}]
             paths: [{{ index $parts 1 | quote }}]
         {{- end }}
         {{- else }}
         - operation:
-            hosts: [{{ $a.host | quote }}, {{ printf "%s:*" $a.host | quote }}]
+            hosts: [{{ $hq := list }}{{ range $ah := $a.hostList }}{{ $hq = concat $hq (list ($ah | quote) (printf "%s:*" $ah | quote)) }}{{ end }}{{ join ", " $hq }}]
             {{- if eq $a.path "/" }}
             paths: ["/*"]
             {{- else }}
@@ -724,22 +742,23 @@ spec:
 {{- if eq (toString $p.passthroughRoutes) "true" }}
 {{- $seen := dict }}
 {{- range $a := $apis }}
-{{- if not (hasKey $seen $a.host) }}
-{{- $_ := set $seen $a.host true }}
+{{- range $rh := $a.passthroughList }}
+{{- if not (hasKey $seen $rh) }}
+{{- $_ := set $seen $rh true }}
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
-  name: {{ printf "mto-api-route-%s" (sha256sum $a.host | trunc 10) | quote }}
+  name: {{ printf "mto-api-route-%s" (sha256sum $rh | trunc 10) | quote }}
   namespace: {{ $gwNs | quote }}
   labels:
     api-gateway.stakater.com/managed: "true"{{ if $v11 }}
     api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
-    api-gateway.stakater.com/host: {{ $a.host | quote }}
+    api-gateway.stakater.com/host: {{ $rh | quote }}
 spec:
-  host: {{ $a.host | quote }}
+  host: {{ $rh | quote }}
   to:
     kind: Service
     name: mto-api-gateway-istio
@@ -750,6 +769,7 @@ spec:
     termination: passthrough
     insecureEdgeTerminationPolicy: None
   wildcardPolicy: None
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -765,7 +785,8 @@ spec:
 {{- if ne (toString $a.rateLimit) "on" }}{{ $rl = printf ", rate limit off: %s" $a.rateLimitNote }}{{ else if $a.rateLimitNote }}{{ $rl = printf ", rate limit on: %s" $a.rateLimitNote }}{{ end }}
 {{- $lk := "" }}
 {{- if not $a.external }}{{ $lk = ternary ", backend lock off" ", backend lock on" (eq (toString $a.backendLock) "off") }}{{ end }}
-{{- $apiLines = append $apiLines (printf "%s/%s: https://%s%s%s, rule %s.%s.%s%s%s%s%s" $a.namespace $a.name $a.host $a.path $ops $p.rulePrefix $tenant $a.name $legacy $ext $rl $lk) }}
+{{- $urls := list }}{{ range $ah := $a.hostList }}{{ $urls = append $urls (printf "https://%s%s" $ah $a.path) }}{{ end }}
+{{- $apiLines = append $apiLines (printf "%s/%s: %s%s, rule %s.%s.%s%s%s%s%s" $a.namespace $a.name (join " and " $urls) $ops $p.rulePrefix $tenant $a.name $legacy $ext $rl $lk) }}
 {{- end }}
 {{- $refusedLines := list }}
 {{- range $id, $why := $refused }}

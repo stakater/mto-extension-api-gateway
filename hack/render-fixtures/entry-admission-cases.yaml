@@ -1,0 +1,126 @@
+# Admission cases for mto-api-gateway-tenant-routes (story G.18, ADR-0009)
+# with the shared and internal hosts of entry-values.yaml. The format is
+# admission-cases.yaml's. hack/chart-render-tests.sh (entry) runs them with
+# hack/vap-eval on the chart rendered with entry-values.yaml.
+users:
+  team: team-c-editor
+  admin: platform-admin
+cases:
+  - name: a team makes a Route for a longer path on a shared host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: front.example.com, path: /orders/admin, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "may not make a Route for front.example.com: it is a host that the platform gave to an API gateway"
+  - name: a team makes a Route for a path no tenant has on a shared host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: front.example.com, path: /cart, to: { kind: Service, name: shop } } }
+    want: refused
+    message: "for front.example.com"
+  - name: a team makes a Route for an internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: billing-team-b.apps.cluster.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for billing-team-b.apps.cluster.example.com"
+  - name: a team makes a Route with no host whose generated host is an internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    namespace: team-b
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: billing, namespace: team-b }, spec: { to: { kind: Service, name: billing } } }
+    want: refused
+    message: "may not make a Route for billing-team-b.apps.cluster.example.com"
+  - name: a team makes a Route with a subdomain that is an internal host's label
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { subdomain: orders-team-a, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for orders-team-a.apps.cluster.example.com"
+  - name: a team makes a Route with no host on the router's domain
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: web, namespace: team-b-dev }, spec: { to: { kind: Service, name: web } } }
+    want: allowed
+  - name: a team makes a Route with a subdomain that is the first label of a shared host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { subdomain: front, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "it gets front.<the router's domain>, which may be front.example.com"
+  - name: a team makes a wildcard Route on the router's domain
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: x.apps.cluster.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for *.apps.cluster.example.com: it covers a host"
+  - name: a team makes a Route for a host next to a shared host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: back.example.net, path: /orders, to: { kind: Service, name: back } } }
+    want: allowed
+  - name: Template Operator makes the entry Route of a shared prefix
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: front.example.com, path: /orders, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    want: allowed
+  - name: a team makes an Ingress for a shared host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-c-dev }, spec: { rules: [{ host: conflict.example.com, http: { paths: [{ path: /c/x, pathType: Prefix, backend: { service: { name: grab, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not make an Ingress for conflict.example.com"
+  - name: a team keeps the host and path of an old Route on an internal host
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: billing, namespace: team-b-dev, labels: { app: billing } }, spec: { host: billing-team-b.apps.cluster.example.com, to: { kind: Service, name: billing } } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: billing, namespace: team-b-dev, labels: { app: billing, tier: x } }, spec: { host: billing-team-b.apps.cluster.example.com, to: { kind: Service, name: billing } } }
+    want: allowed
+  - name: a platform admin who may update admission policy bindings puts an old release's Route back on a shared host
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders-old, namespace: team-a-dev }, spec: { host: front.example.com, path: /orders/v2, to: { kind: Service, name: orders-old } } }
+    want: allowed
+  - name: a platform admin without that right makes the same Route
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders-old, namespace: team-a-dev }, spec: { host: front.example.com, path: /orders/v2, to: { kind: Service, name: orders-old } } }
+    want: refused
+    message: "for front.example.com"
+  - name: a user makes a Route for a longer path on a shared host in a namespace outside the tenants
+    user: team
+    operation: CREATE
+    namespace: ci-tools
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: ci-tools }, spec: { host: front.example.com, path: /orders/admin, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for front.example.com"
+  - name: a team points the extension's entry Route at its own Service, keeping host and path
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: front.example.com, path: /orders, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: front.example.com, path: /orders, to: { kind: Service, name: orders, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    want: refused
+    message: "may not change the spec of the Route mto-api-entry-0123456789"
+  - name: a team adds an annotation to the extension's entry Route and keeps its spec
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-a-dev }, spec: { host: front.example.com, path: /orders, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, tls: { termination: reencrypt } } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-a-dev, annotations: { note: x } }, spec: { host: front.example.com, path: /orders, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, tls: { termination: reencrypt } } }
+    want: allowed

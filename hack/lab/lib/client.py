@@ -6,13 +6,17 @@
                                                  (and "client", from the lab's external backend)
   client.py burst <url> <host> <token> <n>       n GETs, a new connection each; prints the status counts
   client.py keep  <url> <host> <token> <n> <s>   n GETs every s seconds on one kept-open connection;
-                                                 prints the status counts and the reconnects
+                                                 prints the status counts and the reconnects.
+                                                 s may be a range lo-hi: a random pause in it after each answer.
+                                                 Also prints the calls the backend got as a second attempt
+                                                 (x-envoy-attempt-count, from the lab's echo backend) and the
+                                                 pause before each call that did not get 200
   client.py plain <url>                          one GET with no Host change; prints the status or the error
 The URL names the address to connect to; <host> is sent as the Host header ("-" keeps the URL's host).
 With an https URL, <host> is also the TLS server name (SNI), as a router passing TLS through sends it,
 and the lab's self-signed certificate is not verified.
 """
-import collections, http.client, json, ssl, sys, time, urllib.parse
+import collections, http.client, json, random, ssl, sys, time, urllib.parse
 
 
 class SNIConnection(http.client.HTTPSConnection):
@@ -80,19 +84,31 @@ def main():
             c.close()
         print(json.dumps(dict(counts)))
     elif mode == "keep":
-        counts, reconnects = collections.Counter(), 0
+        counts, reconnects, second, odd = collections.Counter(), 0, 0, []
+        lo, _, hi = sys.argv[6].partition("-")
+        pause = None  # the pause before this call; none before the first
         c, path = conn(sys.argv[2], sys.argv[3])
         for _ in range(int(sys.argv[5])):
+            st = None
             try:
-                r, _ = get(c, path, sys.argv[3], sys.argv[4])
-                counts[str(r.status)] += 1
+                r, body = get(c, path, sys.argv[3], sys.argv[4])
+                st = str(r.status)
+                try:
+                    second += int((json.loads(body).get("headers") or {}).get("X-Envoy-Attempt-Count", ["1"])[0]) > 1
+                except (ValueError, AttributeError, IndexError):
+                    pass
                 if (r.getheader("connection") or "").lower() == "close":
                     c.close(); c, path = conn(sys.argv[2], sys.argv[3]); reconnects += 1
             except Exception as e:
-                counts[type(e).__name__] += 1; reconnects += 1
+                st = type(e).__name__; reconnects += 1
                 c, path = conn(sys.argv[2], sys.argv[3])
-            time.sleep(float(sys.argv[6]))
-        print(json.dumps({"counts": dict(counts), "reconnects": reconnects}))
+            counts[st] += 1
+            if st != "200" and pause is not None:
+                odd.append(round(pause, 4))
+            pause = random.uniform(float(lo), float(hi or lo))
+            time.sleep(pause)
+        print(json.dumps({"counts": dict(counts), "reconnects": reconnects, "second_attempts": second,
+                          "pauses_before_not_200": odd}))
     elif mode == "plain":
         try:
             c, path = conn(sys.argv[2])

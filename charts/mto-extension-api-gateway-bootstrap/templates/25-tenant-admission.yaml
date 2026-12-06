@@ -12,7 +12,42 @@
        admission.extraGatewayPodLabelKeys adds the keys a cluster puts on
        every pod. */ -}}
 {{- $gwKeys := concat (.Values.admission.extraGatewayPodLabelKeys | default list) (list .Values.tenantLabelKey "api-gateway.stakater.com/gateway" "api-gateway.stakater.com/managed" "gateway.istio.io/managed" "gateway.networking.k8s.io/gateway-class-name" "gateway.networking.k8s.io/gateway-name" "istio.io/gateway-name" "istio.io/dataplane-mode" "istio.io/rev" "pod-template-hash" "service.istio.io/canonical-name" "service.istio.io/canonical-revision" "sidecar.istio.io/inject" "topology.istio.io/network") }}
-# Five admission policies for tenant namespaces (story G.8, ADR-0008,
+{{- /* The hosts no tenant may claim with its own Route or Ingress (story G.18,
+       ADR-0009): the hosts the extension's Routes and listeners serve. Exact
+       hosts, their parent domains (a wildcard Route at a parent covers them),
+       and the suffixes of wildcard extra hostnames. */ -}}
+{{- $base := .Values.gateway.baseDomain | default "" | lower }}
+{{- $idom := .Values.gateway.internalDomain | default "" | lower }}
+{{- $exact := list }}
+{{- $wild := list }}
+{{- range $t, $hs := .Values.gateway.extraHostnames | default dict }}
+{{- range $h := $hs }}
+{{- if hasPrefix "*." $h }}
+{{- $wild = append $wild (trimPrefix "*" ($h | lower)) }}
+{{- else }}
+{{- $exact = append $exact ($h | lower) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $s := .Values.gateway.sharedHosts | default list }}
+{{- $exact = append $exact ($s.host | lower) }}
+{{- end }}
+{{- range $t, $hs := .Values.gateway.internalHosts | default dict }}
+{{- range $h := $hs }}
+{{- $exact = append $exact ($h | lower) }}
+{{- end }}
+{{- end }}
+{{- $exact = $exact | uniq | sortAlpha }}
+{{- $wild = $wild | uniq | sortAlpha }}
+{{- $parents := list }}
+{{- range $e := $exact }}
+{{- if contains "." $e }}
+{{- $parents = append $parents (regexReplaceAll "^[^.]*\\." $e "") }}
+{{- end }}
+{{- end }}
+{{- $parents = $parents | uniq | sortAlpha }}
+# Six admission policies for tenant namespaces, the last one also for every
+# other namespace (story G.8, ADR-0008,
 # AC-ISO-6). The gateway runs in a namespace of its tenant, so these keep the
 # tenant's users from changing or impersonating it. Template Operator and the
 # mesh's own control plane ({{ .Values.admission.meshControlPlaneNamespace }}) pass the kinds, policies and
@@ -76,6 +111,28 @@
 #   - mto-api-gateway-tenant-tokens: no token for a service account named
 #     mto-api-*, by a TokenRequest or a token Secret, except a TokenRequest
 #     from a node's kubelet (user system:node:*).
+#   - mto-api-gateway-tenant-routes: in every namespace, not only the
+#     tenants' (the router serves a Route of any namespace on a shared host),
+#     no Route and no Ingress for a host the extension serves (story G.18,
+#     ADR-0009): a host of a tenant's gateway
+#     (*.<tenant>.<baseDomain>), an extra hostname (wildcards included), a
+#     shared host (any path) or an internal host. Template Operator makes the
+#     extension's own Routes. A wildcard Route (wildcardPolicy Subdomain)
+#     is refused when its domain covers such a host. A Route with no host gets
+#     <name>-<namespace> or its subdomain on the domain of each router that
+#     admits it: it is refused when that is the first label of such a host,
+#     or, with gateway.internalDomain, when the host it gets there is one, or
+#     when that has more than one label (on a router whose domain is the
+#     base domain, orders.team-a would be a tenant gateway's host; the policy
+#     does not know every router's domain), or when it is a wildcard Route. An update that
+#     keeps a Route's host, path, subdomain and wildcard policy, or an
+#     Ingress's rules, passes. Nobody else changes the spec of the
+#     extension's own Routes (its label, or a name mto-api-*), whatever the
+#     new host. A user who may update admission policy
+#     bindings passes, as for tenant-exec: during a move, the platform puts an
+#     old release's Route back. OpenShift serves Routes from its own API server;
+#     on a version that does not apply admission policies to them, this policy
+#     stops only the Ingresses (docs/test-cluster.md, known limits).
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -508,5 +565,120 @@ metadata:
   name: mto-api-gateway-tenant-tokens
 spec:
   policyName: mto-api-gateway-tenant-tokens
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-routes
+spec:
+  failurePolicy: Fail
+  # Every namespace, not only the tenants': the router serves a Route of any
+  # namespace on a shared host (InterNamespaceAllowed, R2).
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["route.openshift.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["routes"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["ingresses"]
+  matchConditions:
+    - name: not-template-operator
+      expression: "request.userInfo.username != '{{ $to }}'"
+  variables:
+    - name: exact
+      expression: {{ $exact | toJson | quote }}
+    - name: parents
+      expression: {{ $parents | toJson | quote }}
+    - name: wild
+      expression: {{ $wild | toJson | quote }}
+    - name: routeHost
+      expression: >-
+        object.kind == 'Route' && has(object.spec.host) ? object.spec.host.lowerAscii() : ''
+    # A Route with no host gets <label>.<the router's domain>; the label is its
+    # subdomain, or <name>-<namespace>.
+    - name: genLabel
+      expression: >-
+        object.kind != 'Route' || variables.routeHost != '' ? '' :
+        has(object.spec.subdomain) && object.spec.subdomain != '' ? object.spec.subdomain.lowerAscii() :
+        (object.metadata.name + '-' + request.namespace).lowerAscii()
+    # The hosts the object claims; "*.<domain>" for a wildcard. The router
+    # serves a wildcard Route for every host one label under its host's
+    # parent domain.
+    - name: claims
+      expression: >-
+        object.kind == 'Ingress' ?
+        (has(object.spec.rules) ? object.spec.rules.filter(r, has(r.host) && r.host != '').map(r, r.host.lowerAscii()) : []) :
+        variables.routeHost != '' ?
+        [has(object.spec.wildcardPolicy) && object.spec.wildcardPolicy == 'Subdomain' ?
+          '*.' + variables.routeHost.substring(variables.routeHost.indexOf('.') + 1) : variables.routeHost] :
+        {{ $idom | toJson }} != '' ? [variables.genLabel + '.' + {{ $idom | toJson }}] : []
+    # A host of a tenant's gateway is two labels or more under baseDomain.
+    - name: refused
+      expression: >-
+        variables.claims.filter(h, h.startsWith('*.') ?
+        (h.substring(2).endsWith('.' + {{ $base | toJson }}) || h.substring(2) in variables.parents || variables.wild.exists(w, h.substring(1).endsWith(w))) :
+        ((h.endsWith('.' + {{ $base | toJson }}) && h.substring(0, size(h) - size({{ $base | toJson }}) - 1).contains('.')) || h in variables.exact || variables.wild.exists(w, h.endsWith(w))))
+    - name: genClash
+      expression: >-
+        variables.genLabel == '' ? [] : variables.exact.filter(e, e.startsWith(variables.genLabel + '.'))
+    # Why else a Route with no host may get a granted host: a wildcard one
+    # covers every host on a router's domain, and a label of more than one
+    # part (a subdomain, or a name with a dot) may be a granted host on
+    # another router's domain (the base domain on a router shard, for
+    # example). On OpenShift the API server sets the host of a Route with
+    # no host and no subdomain before admission, so the name case is for
+    # clusters where Route is a custom resource.
+    - name: genBad
+      expression: >-
+        variables.genLabel == '' ? '' :
+        has(object.spec.wildcardPolicy) && object.spec.wildcardPolicy == 'Subdomain' ?
+        'with no host and wildcardPolicy Subdomain: it may cover every host on the domain of a router that admits it. Set a host (ADR-0009)' :
+        variables.genLabel.contains('.') ?
+        'with no host: it gets ' + variables.genLabel + ', more than one label, on the domain of each router that admits it,' +
+        ' which may be a host that the platform gave to an API gateway. Set a host, or a subdomain or name of one label (ADR-0009)' : ''
+    # The extension's own Routes (its label, or a name mto-api-*): only
+    # Template Operator changes their spec, whatever the new host.
+    - name: ours
+      expression: >-
+        request.operation == 'UPDATE' && object.kind == 'Route' && ((has(oldObject.metadata.labels) && 'api-gateway.stakater.com/managed' in oldObject.metadata.labels) ||
+        oldObject.metadata.name.startsWith('mto-api-'))
+    - name: kept
+      expression: >-
+        request.operation == 'UPDATE' && (object.kind == 'Ingress' ?
+        has(object.spec.rules) == has(oldObject.spec.rules) && (!has(object.spec.rules) || object.spec.rules == oldObject.spec.rules) :
+        [has(object.spec.host) ? object.spec.host : '', has(object.spec.path) ? object.spec.path : '', has(object.spec.subdomain) ? object.spec.subdomain : '', has(object.spec.wildcardPolicy) ? object.spec.wildcardPolicy : ''] ==
+        [has(oldObject.spec.host) ? oldObject.spec.host : '', has(oldObject.spec.path) ? oldObject.spec.path : '', has(oldObject.spec.subdomain) ? oldObject.spec.subdomain : '', has(oldObject.spec.wildcardPolicy) ? oldObject.spec.wildcardPolicy : ''])
+  validations:
+    # A user who may update admission policy bindings passes: that user can
+    # remove the binding anyway. During a move, the platform puts an old
+    # release's Route back this way (docs/migration.md, 3.g).
+    - expression: >-
+        (!variables.ours || object.spec == oldObject.spec) &&
+        ((size(variables.refused) == 0 && size(variables.genClash) == 0 && variables.genBad == '') || variables.kept) ||
+        authorizer.group('admissionregistration.k8s.io').resource('validatingadmissionpolicybindings').check('update').allowed()
+      messageExpression: >-
+        variables.ours && object.spec != oldObject.spec ?
+        request.userInfo.username + ' may not change the spec of the Route ' + object.metadata.name +
+        ': the API gateway extension made it, and only Template Operator changes it (ADR-0008)' :
+        size(variables.refused) > 0 ?
+        request.userInfo.username + ' may not make ' + (object.kind == 'Ingress' ? 'an Ingress' : 'a Route') + ' for ' + variables.refused[0] +
+        (variables.refused[0].startsWith('*.') ? ': it covers a host' : ': it is a host') +
+        ' that the platform gave to an API gateway, and the router would send its calls past the gateway. Use a host the platform did not give (ADR-0009)' :
+        size(variables.genClash) > 0 ?
+        request.userInfo.username + ' may not make the Route ' + object.metadata.name + ' with no host: it gets ' +
+        variables.genLabel + '.<the router\'s domain>, which may be ' + variables.genClash[0] +
+        ', a host that the platform gave to an API gateway. Set a host, or another name or subdomain (ADR-0009)' :
+        request.userInfo.username + ' may not make the Route ' + object.metadata.name + ' ' + variables.genBad
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-routes
+spec:
+  policyName: mto-api-gateway-tenant-routes
   validationActions: [Deny]
 {{- end }}

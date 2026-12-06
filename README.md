@@ -13,10 +13,11 @@ check, the API rule and the header replacement have no switch to get wrong; a
 team can turn off only its API's rate limit and backend lock, and the platform
 can stop that.
 
-> **Status: drop 1 for a pilot.** The requirements, ADRs and roadmap are
-> proposed. Drop 1 (the gateway, the token check, the API request, the API
-> rule and a simple entry point) is built on a code branch, render-tested and
-> checked on the kind lab, and not released. To try it on a test cluster:
+> **Status: drops 1 to 4 for a pilot.** The requirements, ADRs and roadmap
+> are proposed. The drops in [docs/roadmap.md](docs/roadmap.md) (from the
+> gateway, the token check and the API request to admission, versions and
+> the full OpenShift entry point) are built on code branches, render-tested
+> and checked on the kind lab, and not released. To try it on a test cluster:
 > [docs/test-cluster.md](docs/test-cluster.md). Start with
 > [docs/vision.md](docs/vision.md), then [docs/design.md](docs/design.md).
 > Tested versions: [docs/support-matrix.md](docs/support-matrix.md).
@@ -57,5 +58,6 @@ part that makes it safe,
 | [Gateway baseline](docs/gateway-baseline.md) | what Service Mesh, Istio, Gateway API, Kuadrant (the alternative) and Template Operator give, with sources |
 | [Diagrams](docs/diagrams.md) | C4 and sequence diagrams |
 | [Parameters](docs/parameters.md) | every setting of today's gateway chart, and who sets it now: the platform, the team, or nobody |
+| [Issuer keys](docs/issuer-keys.md) | for the platform: a Keycloak realm's signing key that stays the same across imports, and a key change with no refused call |
 | [ADRs](docs/adr/README.md) | decisions and rejected alternatives |
 | [Method](docs/method.md) | how work moves from story to done |

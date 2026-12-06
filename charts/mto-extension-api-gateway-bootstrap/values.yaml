@@ -100,6 +100,37 @@ gateway:
   # another tenant's (wildcards included) is refused for both and listed in the
   # skipped-tenants ConfigMap.
   extraHostnames: {}
+  # OpenShift only (story G.18, ADR-0009): a host that several tenants share,
+  # split by path, as the router splits today's front-door host. Each granted
+  # path prefix gets one reencrypt Route to its tenant's gateway, and the
+  # gateway gets the listener "entry" for the router's connections:
+  #   - host: front.example.com
+  #     paths:
+  #       team-a: [/orders, /payments]
+  #       team-b: [/billing]
+  # An API of the tenant may use the host with a path under one of its
+  # prefixes. Refused, and listed in the skipped-tenants ConfigMap: a host
+  # inside baseDomain, equal to or overlapping another granted host name,
+  # listed twice, or not a host name (every prefix of the entry, for every
+  # tenant); a prefix that is not a path (that prefix); two prefixes of
+  # different tenants where one equals, or is a segment prefix of, the other
+  # (both). Only tenants on version 1.2.0 or later get the Routes and the
+  # listener.
+  sharedHosts: []
+  # OpenShift only (ADR-0009): host names on the cluster router's own domain,
+  # as today's internal host of each API, granted per tenant. Each is one DNS
+  # label under internalDomain, so the router's wildcard certificate covers it,
+  # and gets one reencrypt Route with no path to its tenant's gateway. An API
+  # answers on one with its internalHost parameter. Refused for every tenant it
+  # is granted to, and listed: any, when internalDomain is empty; one granted
+  # to two tenants, one outside internalDomain or inside baseDomain, one equal
+  # to or overlapping another granted host name. Only tenants on version 1.2.0
+  # or later get the Routes and the listener.
+  #   internalDomain: apps.cluster.example.com
+  #   internalHosts:
+  #     team-a: [orders-team-a.apps.cluster.example.com]
+  internalDomain: ""
+  internalHosts: {}
   # Istio applies these to the gateway Deployment it creates (parametersRef).
   # minReplicas is at least 2, so the disruption budget never blocks a drain.
   autoscaling:
@@ -385,7 +416,9 @@ entryPoint:
   # gateway Service, so callers outside the cluster reach it (story G.18,
   # simple form). The gateway terminates TLS. Off on clusters without Routes.
   passthroughRoutes: false
-  # The gateway Service's port the Route sends to (the listener port).
+  # The gateway Service's port every Route sends to (the listener port).
+  # The reencrypt Routes of gateway.sharedHosts and gateway.internalHosts use
+  # it too; they need no setting here.
   targetPort: 443
 
 # Template Operator sync mode of the parent Template: "revert" (default) or

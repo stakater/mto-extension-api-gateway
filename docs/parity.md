@@ -17,7 +17,7 @@ part of the extension: it stays with the platform, unchanged.
 | Reuse an existing gateway (`gateway.create: false`) | all APIs of a tenant share its gateway | ✅ |
 | Istio deploys the gateway's Deployment, Service and ServiceAccount | the same (M3) | ✅ |
 | Gateway Service type `NodePort` (open on every node) | `ClusterIP`; the annotation must be on the `Gateway` itself (observed on kind, M13) | ➕ |
-| One HTTPS listener with no hostname (any SNI), because the router's reencrypted connection has no SNI | the `entry` listener with no hostname for router traffic (ADR-0009); the `tenant` listener with a hostname needs SNI (R4, G.0) | 🔄 |
+| One HTTPS listener with no hostname (any SNI), because the router's reencrypted connection has no SNI | the `entry` listener with no hostname for router traffic, from version `1.2.0`, when the tenant has a shared-host prefix or an internal host (ADR-0009, built in drop 4); the `tenant` listener with a hostname needs SNI. The router sends no SNI: measured on the kind lab with the OpenShift 4.18 router (R4); not yet on OpenShift (G.0) | 🔄 |
 | Routes only from the gateway's own namespace | routes only from the tenant's namespaces (A1) | 🔄 |
 | Gateway in any namespace the team names | in the namespace of the team's request | ✅ |
 | Object names from `gateway.name` and the release | names from the request and the API (design §6) | ✅ |
@@ -28,8 +28,8 @@ part of the extension: it stays with the platform, unchanged.
 
 | Feature today | This extension | Status |
 |---|---|---|
-| An internal host per API on the cluster's router domain, with its own OpenShift Route | the platform grants internal hosts to the tenant; the `api` instance's `internalHost` picks one; one reencrypt `Route` per host to the `entry` listener (ADR-0009, G.18); a moved API keeps its old name | 🔄 |
-| A shared front-door host, split by path, with one OpenShift Route per gateway | the platform grants each tenant path prefixes; one reencrypt Route per prefix (ADR-0009) | ✅ |
+| An internal host per API on the cluster's router domain, with its own OpenShift Route | the platform grants internal hosts to the tenant; the `api` instance's `internalHost` picks one (`host: "-"` for an API with only an internal host); one reencrypt `Route` per host to the `entry` listener (ADR-0009). Built in drop 4 (G.18, version `1.2.0`), render-tested and live-tested on the kind lab through the OpenShift 4.18 router (`chart-test --only entry`); the router's hand-over to the new `Route` (R5) measured on the kind lab with the OpenShift 4.18 router; not yet on OpenShift; a moved API keeps its old name | 🔄 |
+| A shared front-door host, split by path, with one OpenShift Route per gateway | the platform grants each tenant path prefixes; one reencrypt Route per prefix; a team no longer picks its own path on the host, and admission refuses a team's own `Route` there (ADR-0009). Built in drop 4 (G.18, version `1.2.0`), render-tested and live-tested on the kind lab with two tenants through the OpenShift 4.18 router (`chart-test --only entry`); the router's split by path (R1, R2) measured on the kind lab with the OpenShift 4.18 router; not yet on OpenShift, where admission of `Route`s is to be checked (docs/test-cluster.md) | 🔄 |
 | The route binds only to its hosts | the `api` instance's `host` | ✅ |
 | Public path prefix | `path` | ✅ |
 | Operation allow list: exact path and method | `operations` | ✅ |
@@ -59,7 +59,7 @@ part of the extension: it stays with the platform, unchanged.
 | Issuer from Keycloak host and realm; `jwksUri` override | `auth.issuers.<name>.url` and `.jwksUri` | ✅ |
 | Audience check | per issuer (`audiences`) | ✅ |
 | istiod fetches the keys | the same; reload every 3 minutes (M19) | ✅ |
-| `realmRevision` restarts the gateway pods after a realm import | replaced by the 3-minute reload; a stable signing key is G.27 | 🔄 |
+| `realmRevision` restarts the gateway pods after a realm import | replaced by the 3-minute reload, and by a signing key pinned in the realm import with a new key brought in by overlap: no refused token on the kind lab ([issuer-keys.md](issuer-keys.md), G.27) | 🔄 |
 | No token or wrong API: `403`; bad token: `401`; another issuer's token: `403`; an unknown path: `404` | the same for the first two; another issuer's token `401` and an unknown path `403` (design §4); callers and e2e checks updated at the move | 🔄 |
 | Token also accepted in the `access_token` query parameter | refused: `Authorization` header only (M15); checked before a move | 🔄 |
 | The token is not forwarded to the backend | the same | ✅ |
@@ -144,7 +144,7 @@ part of the extension: it stays with the platform, unchanged.
 | Feature today | This extension | Status |
 |---|---|---|
 | Realm import, the role matrix API × tier, consumer clients and secrets, the audience and `allowed_apis` mappers, token lifetimes, issuer pinned with `frontendUrl` | unchanged: the gateway reads today's roles (ADR-0003, ADR-0006) | ➖ |
-| A signing key pinned across realm imports (optional, off) | later: G.27 | ⏳ |
+| A signing key pinned across realm imports (optional, off) | the realm JSON and the rotation steps in [issuer-keys.md](issuer-keys.md), live-tested on the kind lab with Keycloak 26.4.7 (G.27); the realm chart's own option is the customer's | ✅ |
 | Consumer scripts (create, rotate, seal, export) | unchanged | ➖ |
 
 ## 13. End-to-end checks

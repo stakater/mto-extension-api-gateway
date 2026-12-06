@@ -17,6 +17,7 @@ one `CustomResourceDefinition`, copied unchanged from its upstream release.
 | `networking.istio.io_destinationrules.yaml` | as above | Istio 1.27.9 |
 | `templates.v2.stakater.com_templates.yaml` | Template Operator v2 source, `config/crd/bases` | main at f572cb5 (the parameter `value` of an instance is text) |
 | `templates.v2.stakater.com_templateinstances.yaml` | as above | main at f572cb5 |
+| `route.openshift.io_routes.yaml` | [openshift/api `route/v1/zz_generated.crd-manifests/routes-Default.crd.yaml`](https://github.com/openshift/api/blob/f9b2d1ae30ebf759bc287c38474b41f246852cae/route/v1/zz_generated.crd-manifests/routes-Default.crd.yaml) | `release-4.18` at f9b2d1a; also applied to the kind lab for the router (`../lab/router/`) |
 
 To update one, download the release file and extract the CRD with
 `yq 'select(.kind == "CustomResourceDefinition" and .metadata.name == "<name>")'`,

@@ -193,6 +193,146 @@
 {{- $_ := set $refusedHosts (printf "%s|%s" $p.t $h) $why }}
 {{- end }}
 {{- end }}
+{{- /* Shared hosts and internal hosts (ADR-0009, story G.18): the entry
+       point through the cluster router. A shared host is split by path
+       between tenants; an internal host is one label under the router's own
+       domain, granted to one tenant. Every grant is checked here; a refused
+       one is listed under "<tenant>.paths" or "<tenant>.internalHosts" in the
+       skipped-tenants ConfigMap, and an extra host name that overlaps one of
+       them is refused too. Only version 1.2.0 and later renders them. */ -}}
+{{- $plainHostRe := "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" }}
+{{- $prefixRe := "^(/|(/[A-Za-z0-9._~-]+)+)$" }}
+{{- $idom := toString (.parameters.internalDomain | default "") }}
+{{- /* Each granted internal host, with the tenants it is granted to; each
+       shared host, with the number of entries that name it. */ -}}
+{{- $ihTenants := dict }}
+{{- range $t, $hs := (default dict .parameters.internalHosts) }}
+{{- range $h := $hs }}
+{{- $_ := set $ihTenants (toString $h) (append (get $ihTenants (toString $h) | default list) (toString $t)) }}
+{{- end }}
+{{- end }}
+{{- $shCount := dict }}
+{{- range $s := (default list .parameters.sharedHosts) }}
+{{- $h := toString (index $s "host") }}
+{{- $_ := set $shCount $h (add1 (get $shCount $h | default 0)) }}
+{{- end }}
+{{- /* Shared hosts: a host-wide refusal refuses every prefix of the entry. */ -}}
+{{- $refusedPaths := dict }}
+{{- $shared := list }}
+{{- range $s := (default list .parameters.sharedHosts) }}
+{{- $h := toString (index $s "host") }}
+{{- $hwhy := "" }}
+{{- if or (gt (len $h) 253) (not (regexMatch $plainHostRe $h)) }}
+{{- $hwhy = "the shared host is not a host name (lowercase letters, digits, hyphens and dots, labels of at most 63 characters, no wildcard, at most 253 characters)" }}
+{{- else if or (eq $h $base) (hasSuffix (printf ".%s" $base) $h) }}
+{{- $hwhy = printf "the shared host is inside the base domain %s, which is reserved for <tenant>.%s names" $base $base }}
+{{- else if gt (int (get $shCount $h)) 1 }}
+{{- $hwhy = "the shared host is listed more than once in gateway.sharedHosts: give each host one entry, with every tenant's paths" }}
+{{- else if hasKey $ihTenants $h }}
+{{- $hwhy = printf "the shared host is also an internal host, granted to %s" (join ", " (get $ihTenants $h)) }}
+{{- else }}
+{{- range $q := $pairs }}
+{{- if not $hwhy }}
+{{- $o := dict }}
+{{- template "hostOverlap" (dict "a" $h "b" $q.h "out" $o) }}
+{{- if $o.x }}{{ $hwhy = printf "the shared host overlaps the extra host name %s of tenant %s" $q.h $q.t }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $t, $ps := (default dict (index $s "paths")) }}
+{{- range $pp := $ps }}
+{{- $pv := toString $pp }}
+{{- $k := printf "%s %s" $h $pv }}
+{{- if $hwhy }}
+{{- $_ := set $refusedPaths (printf "%s|%s" (toString $t) $k) (dict "t" (toString $t) "line" (printf "%s: %s" $k $hwhy)) }}
+{{- else if or (gt (len $pv) 256) (not (regexMatch $prefixRe $pv)) (regexMatch "/\\.\\.?(/|$)" $pv) }}
+{{- $_ := set $refusedPaths (printf "%s|%s" (toString $t) $k) (dict "t" (toString $t) "line" (printf "%s %q: not a path prefix: at most 256 characters, it starts with /, has segments of letters, digits, -, ., _ and ~, no . or .. segment and no trailing /" $h (trunc 80 $pv))) }}
+{{- else }}
+{{- $shared = append $shared (dict "t" (toString $t) "h" $h "p" $pv) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Two prefixes of different tenants on one host, where one equals or is
+       a segment prefix of the other, are refused for both: the router sends a
+       path to the longest prefix, so either tenant could take the other's
+       calls. */ -}}
+{{- range $a := $shared }}
+{{- range $b := $shared }}
+{{- if and (ne $a.t $b.t) (eq $a.h $b.h) (or (eq $a.p $b.p) (eq $a.p "/") (eq $b.p "/") (hasPrefix (printf "%s/" $a.p) $b.p) (hasPrefix (printf "%s/" $b.p) $a.p)) }}
+{{- $k := printf "%s|%s %s" $a.t $a.h $a.p }}
+{{- if not (hasKey $refusedPaths $k) }}
+{{- $_ := set $refusedPaths $k (dict "t" $a.t "line" (printf "%s %s: overlaps the prefix %s of tenant %s on this host: neither is granted until one changes" $a.h $a.p $b.p $b.t)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* Internal hosts: one DNS label under internalDomain, one tenant each. */ -}}
+{{- $refusedInternal := dict }}
+{{- $internalOf := dict }}
+{{- range $t, $hs := (default dict .parameters.internalHosts) }}
+{{- range $hh := $hs }}
+{{- $h := toString $hh }}
+{{- $why := "" }}
+{{- if not $idom }}
+{{- $why = "gateway.internalDomain is not set: the platform names the cluster router's domain first" }}
+{{- else if or (gt (len $h) 253) (not (regexMatch (printf "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.%s$" (regexQuoteMeta $idom)) $h)) }}
+{{- $why = printf "not one DNS label under the internal domain %s" $idom }}
+{{- else if or (eq $h $base) (hasSuffix (printf ".%s" $base) $h) }}
+{{- $why = printf "inside the base domain %s, which is reserved for <tenant>.%s names" $base $base }}
+{{- else if gt (len (get $ihTenants $h)) 1 }}
+{{- $why = printf "granted to more than one tenant (%s)" (join ", " (get $ihTenants $h)) }}
+{{- else if hasKey $shCount $h }}
+{{- $why = "also a shared host in gateway.sharedHosts" }}
+{{- else }}
+{{- range $q := $pairs }}
+{{- if not $why }}
+{{- $o := dict }}
+{{- template "hostOverlap" (dict "a" $h "b" $q.h "out" $o) }}
+{{- if $o.x }}{{ $why = printf "overlaps the extra host name %s of tenant %s" $q.h $q.t }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $why }}
+{{- $_ := set $refusedInternal (printf "%s|%s" (toString $t) $h) (dict "t" (toString $t) "line" (printf "%s: %s" (trunc 253 $h) $why)) }}
+{{- else if hasKey $allowed (toString $t) }}
+{{- $_ := set $internalOf (toString $t) (append (get $internalOf (toString $t) | default list) $h) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* An extra host name that overlaps a shared or an internal host is
+       refused too: the router and the gateway would not agree on who serves
+       it. */ -}}
+{{- range $p := $pairs }}
+{{- $k := printf "%s|%s" $p.t $p.h }}
+{{- if not (hasKey $refusedHosts $k) }}
+{{- $why := "" }}
+{{- range $sh := keys $shCount | sortAlpha }}
+{{- if not $why }}
+{{- $o := dict }}
+{{- template "hostOverlap" (dict "a" $p.h "b" $sh "out" $o) }}
+{{- if $o.x }}{{ $why = printf "overlaps the shared host %s" $sh }}{{ end }}
+{{- end }}
+{{- end }}
+{{- range $ih := keys $ihTenants | sortAlpha }}
+{{- if not $why }}
+{{- $o := dict }}
+{{- template "hostOverlap" (dict "a" $p.h "b" $ih "out" $o) }}
+{{- if $o.x }}{{ $why = printf "overlaps the internal host %s, granted to %s" $ih (join ", " (get $ihTenants $ih)) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if $why }}{{ $_ := set $refusedHosts $k $why }}{{ end }}
+{{- end }}
+{{- end }}
+{{- /* Per allowed tenant: its granted prefixes per shared host, in order. */ -}}
+{{- $sharedOf := dict }}
+{{- range $x := $shared }}
+{{- if and (hasKey $allowed $x.t) (not (hasKey $refusedPaths (printf "%s|%s %s" $x.t $x.h $x.p))) }}
+{{- $m := get $sharedOf $x.t | default dict }}
+{{- $_ := set $m $x.h (append (get $m $x.h | default list) $x.p) }}
+{{- $_ := set $sharedOf $x.t $m }}
+{{- end }}
+{{- end }}
 {{- /* The granted host names per allowed tenant, in the order given. */ -}}
 {{- $extras := dict }}
 {{- range $t, $hosts := (default dict .parameters.extraHostnames) }}
@@ -281,7 +421,7 @@
 {{- end }}
 {{- $name := toString $ti.metadata.name }}
 {{- $r := dict }}
-{{- template "apiCheck" (dict "p" $prm "name" $name "tenant" $t "gatewayNs" (get $gatewayOf $t) "hosts" (get $hostsOf $t) "base" $base "allowed" (get $allowedIssuersOf $t) "default" (get $defaultIssuersOf $t) "clusterDomain" $clusterDomain "rateLimitPolicy" $rateLimitPolicy "backendLockPolicy" $backendLockPolicy "out" $r) }}
+{{- template "apiCheck" (dict "p" $prm "name" $name "tenant" $t "gatewayNs" (get $gatewayOf $t) "hosts" (get $hostsOf $t) "base" $base "allowed" (get $allowedIssuersOf $t) "default" (get $defaultIssuersOf $t) "clusterDomain" $clusterDomain "rateLimitPolicy" $rateLimitPolicy "backendLockPolicy" $backendLockPolicy "version" (get $ownerVersion $t) "shared" (get $sharedOf $t | default dict) "internal" (get $internalOf $t | default list) "out" $r) }}
 {{- if $bad }}{{ $_ := set $r "why" $bad }}{{ end }}
 {{- $_ := set $r "viaValueFrom" $viaValueFrom }}
 {{- $id := printf "%s/%s" $tns $name }}
@@ -318,9 +458,13 @@
 {{- range $a := $valid }}
 {{- $why := "" }}
 {{- range $b := $valid }}
-{{- if and (not $why) (ne $a.id $b.id) (eq $a.host $b.host) }}
+{{- /* Each host the API answers on: its host, and its internal host
+       (1.2.0); before 1.2.0 that is its host alone. */ -}}
+{{- range $h := $a.hosts }}
+{{- if and (not $why) (ne $a.id $b.id) (has $h $b.hosts) }}
 {{- if or (eq $a.path $b.path) (eq $a.path "/") (eq $b.path "/") (hasPrefix (printf "%s/" $a.path) $b.path) (hasPrefix (printf "%s/" $b.path) $a.path) }}
-{{- $why = printf "path %s on host %s overlaps the path %s of API %s: neither is served until one moves" $a.path $a.host $b.path $b.id }}
+{{- $why = printf "path %s on host %s overlaps the path %s of API %s: neither is served until one moves" $a.path $h $b.path $b.id }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- /* One TLS setting per external host in a gateway: Istio keeps only one
@@ -336,7 +480,7 @@
 {{- $urls := list }}
 {{- range $n := $a.issuers }}{{ $urls = append $urls (index (get $issuers $n) "url") }}{{ end }}
 {{- $legacy := toString (index $.parameters.legacyRoles (printf "%s.%s" $t $a.name) | default "") }}
-{{- $kept = append $kept (dict "name" $a.name "namespace" $a.namespace "host" $a.host "path" $a.path "ops" $a.ops "issuers" $a.issuers "issuerUrls" $urls "legacy" $legacy
+{{- $kept = append $kept (dict "name" $a.name "namespace" $a.namespace "host" $a.host "hosts" $a.hosts "listenerHosts" $a.listenerHosts "path" $a.path "ops" $a.ops "issuers" $a.issuers "issuerUrls" $urls "legacy" $legacy
       "external" $a.external "service" $a.service "port" $a.port "tls" $a.tls "tlsSni" $a.tlsSni "tlsSecret" $a.tlsSecret
       "rateLimit" $a.rateLimit "rateLimitNote" $a.rateLimitNote "backendLock" $a.backendLock "backendLockNote" $a.backendLockNote) }}
 {{- end }}
@@ -367,6 +511,21 @@
 {{- $line := printf "%s: %s" (index $parts 1) $why }}
 {{- $prev := get $skipped $k }}
 {{- $_ := set $skipped $k (ternary $line (printf "%s\n%s" $prev $line) (eq $prev "")) }}
+{{- end }}
+{{- /* "<tenant>.paths" and "<tenant>.internalHosts": the refused grants of
+       the entry point; "<tenant>.entry": granted ones that the tenant's
+       version does not render (ADR-0015: they come with 1.2.0). */ -}}
+{{- range $pair := list (list "paths" $refusedPaths) (list "internalHosts" $refusedInternal) }}
+{{- range $key, $r := index $pair 1 }}
+{{- $k := printf "%s.%s" $r.t (index $pair 0) }}
+{{- $prev := get $skipped $k }}
+{{- $_ := set $skipped $k (ternary $r.line (printf "%s\n%s" $prev $r.line) (eq $prev "")) }}
+{{- end }}
+{{- end }}
+{{- range $t, $v := $ownerVersion }}
+{{- if and (or (get $sharedOf $t) (get $internalOf $t)) (semverCompare "<1.2.0" $v) }}
+{{- $_ := set $skipped (printf "%s.entry" $t) (printf "the shared-host prefixes and internal hosts granted to this tenant need version 1.2.0 or later of its gateway; it uses %s, so the router does not reach it on them" $v) }}
+{{- end }}
 {{- end }}
 {{- /* A ConfigMap key is at most 253 characters; a longer request key is
        hashed, and its line names the request. */ -}}
@@ -460,6 +619,16 @@ spec:
       type: object
       value: {{ toJson $extraSlots }}
       disableOverride: true
+    # The entry point (ADR-0009, version 1.2.0): per tenant, its granted
+    # prefixes per shared host, and its internal hosts.
+    - name: sharedPathsOf
+      type: object
+      value: {{ toJson $sharedOf }}
+      disableOverride: true
+    - name: internalHostsOf
+      type: object
+      value: {{ toJson $internalOf }}
+      disableOverride: true
     - name: tenantLabelKey
       value: {{ $label | quote }}
       disableOverride: true
@@ -468,6 +637,9 @@ spec:
       disableOverride: true
     - name: port
       value: {{ .parameters.port | quote }}
+      disableOverride: true
+    - name: targetPort
+      value: {{ .parameters.targetPort | quote }}
       disableOverride: true
     - name: minReplicas
       value: {{ .parameters.minReplicas | quote }}
@@ -530,6 +702,14 @@ spec:
     - name: hostsOf
       type: object
       value: {{ toJson $hostsOf }}
+      disableOverride: true
+    - name: sharedPathsOf
+      type: object
+      value: {{ toJson $sharedOf }}
+      disableOverride: true
+    - name: internalHostsOf
+      type: object
+      value: {{ toJson $internalOf }}
       disableOverride: true
     - name: allowedIssuersOf
       type: object
@@ -644,3 +824,18 @@ spec:
           jsonPath: .items
 {{- end }}
 {{- end }}
+{{- /* hostOverlap: whether two host names overlap; either may start with
+       "*.", which matches any name that ends in the rest (Gateway API). In:
+       .a, .b; out: .out.x. */ -}}
+{{- define "hostOverlap" -}}
+{{- $h := toString .a }}{{ $q := toString .b -}}
+{{- $hw := hasPrefix "*." $h }}{{ $hs := trimPrefix "*." $h -}}
+{{- $qw := hasPrefix "*." $q }}{{ $qs := trimPrefix "*." $q -}}
+{{- $x := false -}}
+{{- if and (not $hw) (not $qw) }}{{ $x = eq $h $q -}}
+{{- else if and $hw (not $qw) }}{{ $x = hasSuffix (printf ".%s" $hs) $q -}}
+{{- else if and (not $hw) $qw }}{{ $x = hasSuffix (printf ".%s" $qs) $h -}}
+{{- else }}{{ $x = or (eq $hs $qs) (hasSuffix (printf ".%s" $qs) $hs) (hasSuffix (printf ".%s" $hs) $qs) -}}
+{{- end -}}
+{{- $_ := set .out "x" $x -}}
+{{- end -}}

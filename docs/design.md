@@ -33,9 +33,9 @@ One Helm chart, rendered once per cluster, and Template Operator v2 objects
 
 | Piece | Created | Renders |
 |---|---|---|
-| `mto-extension-api-gateway-bootstrap` | once per cluster, by Helm, in the platform's namespace `mto-api-gateways` | the parent `Template` and `TemplateInstance`, the child Template `api-gateway-policy` (one per version the release ships, `api-gateway-policy-v1-0-0`, ADR-0015), the token floor and default deny in the Istio root namespace (ADR-0004), the rate limit service (ADR-0003), the admission policy (ADR-0008) |
+| `mto-extension-api-gateway-bootstrap` | once per cluster, by Helm, in the platform's namespace `mto-api-gateways` | the parent `Template` and `TemplateInstance`, the child Template `api-gateway-policy` (one per version the release ships, `api-gateway-policy-v1-0-0`, ADR-0015), the token floor and default deny in the Istio root namespace (ADR-0004), the rate limit service (ADR-0003), the admission policies (ADR-0008) |
 | The parent `TemplateInstance` | by the chart | the team-facing **`api-gateway` and `api` Templates**, the skipped-tenants ConfigMap, and **one child `TemplateInstance` per tenant that has a gateway** (ADR-0013) |
-| A `TemplateInstance` of `api-gateway` | by the team, in the tenant namespace where its gateway should run; the required `version` (ADR-0015) and four optional team settings, none a security setting (ADR-0012) | **in its own namespace**: `Gateway` `mto-api-gateway`, its settings ConfigMap, its certificates, and the request's status ConfigMap |
+| A `TemplateInstance` of `api-gateway` | by the team, in the tenant namespace where its gateway should run; the required `version` (ADR-0015) and four optional team settings, none a security setting (ADR-0012) | **in its own namespace**: `Gateway` `mto-api-gateway`, its settings ConfigMap, its certificates, from version `1.2.0` the router's reencrypt `Route`s for the tenant's shared-host prefixes and internal hosts (ADR-0009), and the request's status ConfigMap |
 | A `TemplateInstance` of `api` | by the team, one per API, in the backend's namespace; checked parameters (ADR-0005) | **in its own namespace**: the API's `HTTPRoute` `api.<api>` and its status ConfigMap `api.<api>` |
 | A tenant's child `TemplateInstance` | by the parent, in `mto-api-gateways` | the tenant's gateway policy: `RequestAuthentication`, the platform's `EnvoyFilter`s, `Telemetry`; **per API route** the allowed-API rule (in the gateway's namespace) and the backend lock (in the route's namespace); the tenant's status ConfigMap `mto-api-gateway-apis` |
 
@@ -49,13 +49,16 @@ parameter of `api-gateway` is a `disableOverride` default that the parent sets a
 - `owner` — tenant → the one request that gets its gateway: the oldest valid
   `TemplateInstance` of `api-gateway` in the tenant's namespaces. Every other
   request renders only a status ConfigMap that says why;
-- `extraHostnames`, and the platform's gateway settings.
+- `extraHostnames`, `sharedPathsOf` and `internalHostsOf` (each tenant's
+  granted shared-host prefixes and internal hosts, after the parent's
+  checks, ADR-0009), and the platform's gateway settings.
 
 The parent reads the four settings from the owner request's
 `spec.parameters` and checks them; the tenant's child gets the valid ones and
 the refused ones with the reason (ADR-0012, ADR-0013). The team render does
 not read them. The `api` Template gets the same platform
-parameters, plus each tenant's gateway and hostnames, all `disableOverride`.
+parameters, plus each tenant's gateway, hostnames, shared-host prefixes and
+internal hosts, all `disableOverride`.
 A team sets only an API's parameters, which the template checks;
 admission refuses `valueFrom` on both Templates' instances (ADR-0005, T9).
 `api-gateway`, `api` and `api-gateway-policy` sync `strict`: Template
@@ -65,8 +68,11 @@ they rendered (T3). Only tenant namespaces may instantiate `api-gateway` and
 
 **Not rendered:** the GatewayClass, Service Mesh and its mesh settings
 (including access log providers), Redis, the RHBK realm, clients and roles,
-DNS records, namespace labels (the `Tenant` sets them). The entry point to
-each gateway is open until G.0 measures it (§10).
+DNS records, namespace labels (the `Tenant` sets them), the router and its
+settings. The entry point is in §10: passthrough `Route`s for the tenant's
+own host names (drop 1) and reencrypt `Route`s for shared-host prefixes and
+internal hosts (drop 4, version `1.2.0`); G.0 measures the rest on
+OpenShift.
 
 ## 3. What is rendered
 
@@ -93,6 +99,7 @@ platform may also trust several issuers, or give a tenant its own
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-workloads` | in a tenant namespace, no pod or workload runs as a service account named `mto-api-*` (the gateway's and the waypoint's identities) or changes the pod template of one that does (a rolling restart passes); no pod is labelled `istio.io/dataplane-mode=none`, or labelled or annotated `sidecar.istio.io/inject=true`, or gets a new `istio.io/rev`, or is annotated `ambient.istio.io/bypass-inbound-capture`, `istio.io/reroute-virtual-interfaces` or `sidecar.istio.io/status` (each takes the pod out of ambient capture); no pod or Service gets `istio.io/use-waypoint`, `istio.io/use-waypoint-namespace`, `gateway.istio.io/managed` (Istio sends no call to a Service with it through a waypoint), `istio.io/ingress-use-waypoint` other than `true` (an Istio ingress gateway's calls skip the waypoint; removing a `true` one too), `gateway.networking.k8s.io/gateway-name` or `istio.io/gateway-name` (a gateway's Service selects its pods by it); nobody creates a Service named `mto-api-*` or changes its spec, or creates a Deployment named `mto-api-*` (istiod makes them, and does not take over one it did not make), or removes or changes the label `gateway.istio.io/managed` of such a Service or Deployment; nobody scales the waypoint `mto-api-gateway-waypoint` to 0 or pauses it (a new waypoint with no ready pod leaves the lock off). Template Operator, Kubernetes' controllers (`admission.workloadControllers`) and the mesh's control plane pass (G.8) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-exec` | no exec, attach, port-forward or debug container into a pod named `mto-api-*` in a tenant namespace, except for a user who may change admission policy bindings (G.8) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-tokens` | no token for a service account named `mto-api-*` in a tenant namespace, by a `TokenRequest` or a token `Secret`, except by a node's kubelet (G.8) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-routes` | in every namespace (the router serves a `Route` of any namespace on a shared host), nobody but Template Operator and a user who may update admission policy bindings (who could remove the binding anyway) creates or changes an OpenShift `Route` or an `Ingress` for a host the extension serves: a host of a tenant gateway (two labels or more under the base domain), an extra hostname (wildcards included), a shared host (any path) or an internal host. A wildcard `Route` (`wildcardPolicy: Subdomain`) whose domain covers such a host is refused, and so is a `Route` with no host whose generated host (its subdomain, or `<name>-<namespace>`, on the domain of a router that admits it) may be one: its label is the first label of an extra, shared or internal host, or, with `gateway.internalDomain`, the host it gets there is one, or its generated label has a dot (on a router whose domain is the base domain, `orders.team-a` would be a tenant gateway's host). A wildcard `Route` with no host is refused too. An update that keeps a `Route`'s host, path, subdomain and wildcard policy, or an `Ingress`'s rules, passes, so an existing `Route` keeps working until it is deleted; a change to the spec of the extension's own `Route`s (its label, or a name `mto-api-*`) does not. OpenShift serves `Route`s from its own API server; where admission policies do not apply to it, only `Ingress`es are stopped (§12, ADR-0009, G.18) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-reserved-names` | in a tenant namespace, only Template Operator creates an object named `mto-api-*`, or one of the extension's kinds named `api.<api>` or `api.<api>.external`: an object made in advance is never taken over, so it would stay in the extension's place |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-no-adoption` | refuses any update that adds the label `api-gateway.stakater.com/managed` to an object without it, so Template Operator never takes over a live object (ADR-0001, T10); applied before the parent `TemplateInstance` |
 
@@ -166,12 +173,11 @@ exempted API gets the full tier tree under its own entry (M18).
 
 | Kind | Name | What it does |
 |---|---|---|
-| `Gateway` (class `istio`, ADR-0010) | `mto-api-gateway` (always; ADR-0002) | listener `tenant` for `*.team-a.apis.example.com` (and `extra-<n>` per granted host, `<n>` its place in the platform's list for the tenant, from 1, and `entry` with no hostname when the tenant has shared-host prefixes or internal hosts, ADR-0009), routes only from `stakater.com/tenant=team-a` namespaces (A1, A3); `ClusterIP` Service and the gateway label (M13, ADR-0002); Service Mesh deploys `mto-api-gateway-istio` (M3) |
+| `Gateway` (class `istio`, ADR-0010) | `mto-api-gateway` (always; ADR-0002) | listener `tenant` for `*.team-a.apis.example.com` (and `extra-<n>` per granted host, `<n>` its place in the platform's list for the tenant, from 1; from version `1.2.0`, `entry` with no hostname when the tenant has granted shared-host prefixes or internal hosts, ADR-0009), routes only from `stakater.com/tenant=team-a` namespaces (A1, A3); `ClusterIP` Service and the gateway label (M13, ADR-0002); with `entry`, the infrastructure annotation `service.beta.openshift.io/serving-cert-secret-name: mto-api-gateway-entry-tls`, which Istio copies to the Service (R3); Service Mesh deploys `mto-api-gateway-istio` (M3) |
 | `ConfigMap` | `mto-api-gateway-infra` | `spec.infrastructure.parametersRef` target: autoscaler and disruption budget (M3) |
-| `Certificate` (or a platform-provided Secret) | `mto-api-gateway-tls`, `mto-api-gateway-tls-extra-<n>` | one per listener (Q10); the `entry` listener's Secret `mto-api-gateway-entry-tls` comes from OpenShift's service CA (R3) |
-| OpenShift `Route` | `mto-api-gateway-shared-<n>` | only with shared-host prefixes: one reencrypt `Route` per granted prefix, to the Service `mto-api-gateway-istio` (ADR-0009, R1) |
-| OpenShift `Route` | `mto-api-gateway-internal-<n>` | only with internal hosts: one reencrypt `Route` per granted internal host, with no path, to the Service `mto-api-gateway-istio`, as today's internal host (ADR-0009) |
-| `ConfigMap` | `mto-api-gateway-status.api-gateway` | `ok` with the tenant and host names, or `refused` with the reason |
+| `Certificate` (or a platform-provided Secret) | `mto-api-gateway-tls`, `mto-api-gateway-tls-extra-<n>` | one per listener with a hostname (Q10). The `entry` listener's Secret `mto-api-gateway-entry-tls` comes from OpenShift's service CA, for `mto-api-gateway-istio.<namespace>.svc`, the name the router checks (R3); no `Certificate` is made for it |
+| OpenShift `Route` | `mto-api-entry-<hash>`: the first 10 hexadecimal characters of the SHA-256 of the host and the path | version `1.2.0` or later: one reencrypt `Route` per granted shared-host prefix (host and path) and one per granted internal host (no path, as today's internal host), to the Service `mto-api-gateway-istio`, port `entryPoint.targetPort`, `insecureEdgeTerminationPolicy: None`, `wildcardPolicy: None`, no destination CA (ADR-0009, R1, R3) |
+| `ConfigMap` | `mto-api-gateway-status.api-gateway` | `ok` with the tenant and host names, and `sharedHosts` (`<host><prefix>`, comma-separated) and `internalHosts` when the tenant has them; or `refused` with the reason |
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -201,6 +207,40 @@ spec:
           from: Selector
           selector:
             matchLabels: { stakater.com/tenant: team-a }
+```
+
+With version `1.2.0` and a grant of `/orders` on `front.example.com`
+(`gateway.sharedHosts`), the same request also renders:
+
+```yaml
+# on the Gateway
+spec:
+  infrastructure:
+    annotations:   # Istio copies it to the Service mto-api-gateway-istio (R3)
+      service.beta.openshift.io/serving-cert-secret-name: mto-api-gateway-entry-tls
+  listeners:
+    - name: entry                        # no hostname: the router sends no SNI (R4)
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs: [{ name: mto-api-gateway-entry-tls }]
+      allowedRoutes: { kinds: [{ kind: HTTPRoute }], namespaces: { from: Selector, selector: { matchLabels: { stakater.com/tenant: team-a } } } }
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: mto-api-entry-<hash>             # SHA-256 of front.example.com/orders, 10 characters
+  namespace: team-a-dev
+  labels: { stakater.com/tenant: team-a, api-gateway.stakater.com/managed: "true", api-gateway.stakater.com/version: "1.2.0" }
+  annotations: { api-gateway.stakater.com/host: front.example.com, api-gateway.stakater.com/path: /orders }
+spec:
+  host: front.example.com
+  path: /orders                          # no path for an internal host
+  to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }
+  port: { targetPort: 443 }              # entryPoint.targetPort
+  tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }
+  wildcardPolicy: None
 ```
 
 ### 3.3 Per tenant, in the gateway's namespace (child `api-gateway-policy`)
@@ -360,8 +400,8 @@ spec:
 
 | Parameter | Required | Checks |
 |---|---|---|
-| `host` | no | a lowercase host name, no wildcard; one of the tenant's hostnames, or a shared host when `path` is under one of the tenant's prefixes there (ADR-0009); `"-"` for no public host, with `internalHost` set (as an API with only an internal host today) |
-| `internalHost` | no | one of the internal hosts the platform granted to the tenant; the API also answers there, on the same path (ADR-0009) |
+| `host` | no | a lowercase host name, no wildcard, at most 253 characters; one of the tenant's hostnames. From version `1.2.0` (ADR-0009): also a shared host when `path` is under one of the tenant's prefixes there (equal to it, or the prefix and `/`), or `"-"` for no public host, with `internalHost` set (as an API with only an internal host today). A granted internal host is refused here, with a hint to name it in `internalHost` |
+| `internalHost` | no | version `1.2.0` or later; refused before, as a setting this release does not support. One of the internal hosts the platform granted to the tenant; the API also answers there, on the same path (ADR-0009) |
 | `path` | yes | starts with `/`; segments of letters, digits, `-`, `.`, `_`, `~`; no empty, `.` or `..` segment; no trailing `/`, except `/` alone |
 | `rewrite` | no | as `path`; not with `operations` |
 | `service`, `port` | yes (`service` unless `externalHost`) | a `Service` name (DNS label) in the instance's namespace; a port 1–65535 |
@@ -375,7 +415,12 @@ spec:
 under `/orders-v2`, not under `/orders`.
 
 With `internalHost`, the route, the API rule and the rate limit entry name
-both hosts; the path checks of ADR-0005 apply on each host.
+both hosts; the path checks of ADR-0005 apply on each host. The API's status
+then gives the internal URL as `internalUrl`, next to `url`; with `host: "-"`,
+`url` is the internal URL. A passthrough `Route` (`entryPoint.passthroughRoutes`)
+is made only for a host that a listener with a hostname serves, never for a
+shared or internal host: the router reaches those through the `entry`
+listener.
 
 It renders, in `team-a-dev`, the `HTTPRoute` and the ConfigMap `api.orders`
 (`status: ok` with the URL and the rule, or `status: refused` with the
@@ -573,7 +618,8 @@ G.19 tests a missing claim and a claim that is a single string (Q4).
 |---|---|---|
 | `Gateway` | `mto-api-gateway`, always: a reserved name, never the request's (ADR-0002) | fixed |
 | Gateway Deployment, Service, ServiceAccount | `mto-api-gateway-istio` (M3) | fixed |
-| Per-gateway objects | `mto-api-gateway-infra`, `-tls`, `-tls-extra-<n>` (`<n>`: the host's place in the tenant's `extraHostnames`, from 1, so a refused host never moves another's Secret), `-shared-<n>`, `-internal-<n>` | ≤ 63 |
+| Per-gateway objects | `mto-api-gateway-infra`, `-tls`, `-tls-extra-<n>` (`<n>`: the host's place in the tenant's `extraHostnames`, from 1, so a refused host never moves another's Secret), `-entry-tls` (the service CA's Secret for `entry`) | ≤ 63 |
+| The router's `Route`s to a gateway (version `1.2.0`) | `mto-api-entry-<hash>`, one per shared-host prefix and per internal host: the first 10 hexadecimal characters of the SHA-256 of the host and the path, so a `Route` keeps its name when another grant changes | fixed length |
 | The request's status | `mto-api-gateway-status.<request>`, in the request's namespace | the request's name is a DNS label |
 | Per-tenant objects (child) | `mto-api-gateway-jwt`, `-strip-headers`, `-ratelimit`, `-correlation-id`, `-telemetry`, `-apis`, and the `PodMonitor` `mto-api-gateway`, in the gateway's namespace | fixed |
 | The child `TemplateInstance` | `api-gateway-policy-<tenant>`, in `mto-api-gateways` | tenant ≤ 63; the parent shortens with a hash when needed |
@@ -583,7 +629,7 @@ G.19 tests a missing claim and a claim that is a single string (Q4).
 | Per backend namespace | the waypoint `Gateway` and its `PodMonitor`, both `mto-api-gateway-waypoint`, and its ConfigMap `mto-api-gateway-waypoint-infra` | fixed |
 | Rate limit configuration | `ratelimit-config-<hash>`, the first 10 characters of the content's SHA-256 | fixed length |
 | Root-namespace objects | `mto-api-gateway-token-floor`, `mto-api-gateway-default-deny` | fixed |
-| Hostname | `*.<tenant>.<base domain>`; an API's host under it or a granted host; APIs share a host by path (ADR-0005) | DNS limits: label ≤ 63, name ≤ 253 |
+| Hostname | `*.<tenant>.<base domain>`; an API's host under it or a granted host (an extra hostname, a shared host with a granted prefix, an internal host); APIs share a host by path (ADR-0005) | DNS limits: label ≤ 63, name ≤ 253 |
 
 **Reserved names (ADR-0001).** Every object the extension renders outside its
 own namespace `mto-api-gateways` has a name that starts with `mto-api-` or
@@ -639,18 +685,32 @@ tenant's own namespaces. It takes the routes in the order of their
 
 The parent refuses an extra hostname that is not a valid host name, that
 overlaps the base domain (reserved for `<tenant>.<base domain>` names, also
-of tenants that don't exist yet), or that overlaps an extra hostname of
-another tenant. Overlap is a wildcard intersection, not an equality:
+of tenants that don't exist yet), that overlaps an extra hostname of
+another tenant, or that overlaps a shared host or an internal host. Overlap
+is a wildcard intersection, not an equality:
 `*.wild.example.org` overlaps `x.wild.example.org`. Neither tenant gets a
 conflicting hostname. Refusals are listed in the skipped-tenants ConfigMap
 under `<tenant>.hostnames`, one line per host.
 
-The parent also refuses a shared host under the base domain or equal to an
-extra hostname, a prefix that is not a valid path, and two tenants' prefixes
-on one host where one equals, or is a segment prefix of, the other
-(`/orders` and `/orders/admin`, not `/orders` and `/orders-v2`). Neither
-tenant gets the conflicting prefix. Refusals are listed under
-`<tenant>.paths`.
+The parent also refuses a shared host that is not a host name (no
+wildcard), that is inside the base domain, that is listed twice in
+`gateway.sharedHosts`, that is also an internal host, or that overlaps an
+extra hostname; then every prefix of that entry is refused. It refuses a
+prefix that is not a path prefix (the `path` rules of §3.4, at most 256
+characters), and two tenants' prefixes on one host where one equals, or is
+a segment prefix of, the other (`/orders` and `/orders/admin`, not `/orders`
+and `/orders-v2`; `/` overlaps every prefix). Neither tenant gets the
+conflicting prefix. Refusals are listed under `<tenant>.paths`, one line
+per host and prefix, with the reason.
+
+It refuses an internal host while `gateway.internalDomain` is not set, and
+one that is not one DNS label under it, that is inside the base domain, that
+is granted to two tenants (refused for both), that is also a shared host, or
+that overlaps an extra hostname. Refusals are listed under
+`<tenant>.internalHosts`. A tenant with granted prefixes or internal hosts
+whose gateway request names a version before `1.2.0` gets the line
+`<tenant>.entry`: its gateway has no `entry` listener and no `Route`s, so the
+router does not reach it on them (ADR-0015).
 
 ## 8. Team settings (ADR-0012)
 
@@ -692,7 +752,8 @@ spec:
     1. **APIs**, by `.Capabilities.APIVersions.Has`, which Helm and Argo CD
        fill from the cluster (H2): the Gateway API; Istio's security,
        networking and telemetry APIs; Template Operator v2; OpenShift's
-       `Route` when a tenant has a shared host or an internal host;
+       `Route` (`route.openshift.io/v1`) when `gateway.sharedHosts`,
+       `gateway.internalHosts` or `entryPoint.passthroughRoutes` is set;
        `monitoring.coreos.com/v1` `PodMonitor` when monitoring is on;
        cert-manager when `gateway.tls.certManager` is set. A missing API
        fails the render, and the error names it. A plain `helm template`
@@ -766,25 +827,32 @@ spec:
   namespaces (OpenShift's monitoring for user projects).
 - For internal hosts: the cluster router's domain (`gateway.internalDomain`)
   and its wildcard certificate, as today.
-- An entry point per tenant gateway, measured in G.0 and rendered in G.18:
-    - the listener's hostname needs the caller's TLS server name (SNI). A
-      reencrypt OpenShift `Route` is reported not to send it, and a
-      passthrough `Route` does (ADR-0009);
-    - options: a passthrough `Route` per host; one wildcard passthrough
-      `Route` per tenant on a dedicated IngressController
-      (`routeAdmission.wildcardPolicy: WildcardsAllowed`); or reencrypt
-      `Route`s for every host, to the `entry` listener without hostname,
-      which would replace ADR-0009's hostname-bound `tenant` listener (a new
-      ADR).
+- An entry point per tenant gateway:
+    - the `tenant` and `extra-<n>` listeners' hostnames need the caller's
+      TLS server name (SNI). A reencrypt OpenShift `Route` does not send it
+      (R4, measured on the kind lab), and a passthrough `Route` does. Drop 1
+      renders one passthrough `Route` per API host
+      (`entryPoint.passthroughRoutes`). G.0 measures the other options on
+      OpenShift: one wildcard passthrough `Route` per tenant on a dedicated
+      IngressController (`routeAdmission.wildcardPolicy: WildcardsAllowed`),
+      or reencrypt `Route`s for every host, to the `entry` listener without
+      hostname, which would replace ADR-0009's hostname-bound `tenant`
+      listener (a new ADR);
+    - shared-host prefixes and internal hosts reach the `entry` listener
+      through the router's reencrypt `Route`s (built in drop 4, version
+      `1.2.0`, §3.2).
 - **No tenant may claim a host under the base domain at any entry point.** A
   tenant can create OpenShift `Route`s; one for `orders.team-a.<base domain>`
   on the shared router would receive callers' tokens. So the base domain gets
-  its own entry point, DNS for the base domain points only there, and
-  admission refuses a tenant's OpenShift `Route` under the base domain (G.23).
+  its own entry point, DNS for the base domain points only there, and the
+  admission policy `mto-api-gateway-tenant-routes` refuses a tenant's
+  OpenShift `Route` or `Ingress` under the base domain (G.18), where
+  OpenShift applies admission policies to `Route`s (§12).
 - **Shared hosts** (ADR-0009): the router that serves them sets
   `routeAdmission.namespaceOwnership: InterNamespaceAllowed` (R2), terminates
-  TLS with the host's certificate, and trusts the service CA (R3). Admission
-  refuses a tenant's OpenShift `Route` for a shared host (G.23).
+  TLS with the host's certificate, and trusts the service CA, its default
+  (R3). `mto-api-gateway-tenant-routes` refuses, in every namespace, a
+  `Route` or `Ingress` for a shared host or an internal host (G.18).
 - The gateway class is `istio`, from the ambient mesh's control plane
   (ADR-0010).
 
@@ -811,9 +879,29 @@ request.
 
 - **A shared host needs a platform path map.** Tenants share a front-door
   host only on path prefixes the platform grants (ADR-0009); the router
-  matches them as string prefixes (R1), and its `InterNamespaceAllowed`
-  setting makes admission the only guard against a tenant's own `Route` on
-  that host (R2).
+  prefers the longest path, and matches a path by segments (R1: `/orders`
+  takes `/orders` and `/orders/...`, not `/ordersx`, measured on the kind
+  lab with the OpenShift 4.18 router), and its `InterNamespaceAllowed` setting makes
+  admission the only guard against a tenant's own `Route` on that host (R2).
+  The gateway needs version `1.2.0` or later for it.
+- **Admission may not see a tenant's `Route` on OpenShift.** OpenShift serves
+  `Route`s from its own API server (openshift-apiserver). The Red Hat bug
+  reports OCPBUGS-61056, OCPBUGS-65848 and OCPBUGS-66920 say that
+  `ValidatingAdmissionPolicy`s did not apply to resources that
+  openshift-apiserver serves (they name `BuildConfig`; OCPBUGS-61056 gives
+  the fix version 4.21). The reports do not name `Route`s, and nobody has
+  tested this on a real OpenShift cluster. On such a version,
+  `mto-api-gateway-tenant-routes` stops only `Ingress`es (the Kubernetes API
+  server serves them), not a tenant's own `Route`, so a tenant could claim a
+  longer path on a shared host. The platform checks its version on a test
+  cluster first: a tenant user creates a `Route` for a granted host, and it
+  must be refused. Until then, it grants shared hosts only to tenants that
+  trust each other.
+- **A tenant's own `Route` on a host granted later stays.** Admission lets an
+  update through when it keeps the `Route`'s host, path, subdomain and
+  wildcard policy, so such a `Route` keeps working, and can change its
+  backend, until it is deleted. The router gives the host to the oldest
+  `Route`, so the extension's `Route` for it waits until then (R5).
 - **Routes have only the `api` parameters.** No header filters, timeouts,
   retries, weights, or regular-expression, header or query matches; each is
   a new parameter (ADR-0005). Today's charts allow header and query matches,
@@ -836,11 +924,13 @@ request.
 - **Identity-provider roles are manual.** The platform creates
   `api.<tenant>.<api>.<tier>` roles in RHBK (G.11).
 - **A realm change that makes new signing keys refuses tokens for a few
-  minutes.** A Keycloak realm that is imported again gets new keys. New tokens
-  fail until Istio reloads the keys (up to 3 minutes), and tokens signed with
-  the old key fail after that until callers get new ones (up to the token
-  life, 5 minutes today). A signing key that stays the same across realm
-  changes removes this (G.27).
+  minutes.** A Keycloak realm that is imported again without its own key gets
+  new keys. New tokens fail until Istio reloads the keys (up to 3 minutes),
+  and tokens signed with the old key fail after that until callers get new
+  ones (up to the token life, 5 minutes today). The platform avoids it: a
+  signing key pinned in the realm import stays the same across imports, and
+  a new key comes in by overlap. On the kind lab, neither refused a token
+  ([issuer-keys.md](issuer-keys.md), G.27).
 - **The gateway's pods run in the team's namespace** and count against the
   tenant's quota; admission keeps tenants from acting as the gateway
   (ADR-0008).
@@ -882,7 +972,9 @@ request.
   no metrics, as today; observability is G.14.
 - **An internal host is a platform grant per tenant** (ADR-0009). A moved API
   keeps its internal host only after the old gateway's `Route` for it is
-  deleted (R5).
+  deleted (R5: on the kind lab, the router admitted the waiting `Route` and
+  moved the traffic within about 1 s, with one router replica; not measured
+  on OpenShift yet).
 - **A team can turn its backend lock off** (`backendLock: "off"`), as today;
   the backend must then check the caller itself. The platform can stop this
   for a tenant (`backendLock.lockedTenants`).
@@ -901,7 +993,10 @@ request.
 - **Behaviour on OpenShift** is read from docs and source until G.0 observes
   it. The first kind runs are in
   [`spikes/g19-kind-findings.md`](spikes/g19-kind-findings.md); G.19 repeats
-  them in the lab.
+  them in the lab. The router facts in gateway-baseline R1 to R5 are
+  measured, where those rows say so, on the kind lab with the OpenShift 4.18
+  router image (one replica, amd64 emulated), with test backends, not on a
+  real OpenShift cluster.
 
 ## 13. Upgrades: each team chooses its version, with no downtime (ADR-0015)
 

@@ -33,6 +33,17 @@ gateway:
       # when you make the Secrets mto-api-gateway-tls yourself in the
       # gateway's namespace.
       issuerRef: { kind: ClusterIssuer, name: "<cluster issuer>" }
+  # Drop 4 (story G.18): a host the router shares between tenants, split by
+  # path, and internal hosts on the router's own domain. A tenant gets them on
+  # gateway version 1.2.0. Needs the IngressController's namespaceOwnership
+  # InterNamespaceAllowed (docs/test-cluster.md).
+  # sharedHosts:
+  #   - host: "<front.test.example.com>"
+  #     paths:
+  #       "<pilot tenant>": ["</orders>"]
+  # internalDomain: "<apps.cluster.example.com>"
+  # internalHosts:
+  #   "<pilot tenant>": ["<orders-pilot.apps.cluster.example.com>"]
 
 istio:
   # The namespace of istiod, from the Istio resource of Service Mesh 3.

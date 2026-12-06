@@ -139,9 +139,11 @@ APIs.
   Istio's default is 20, M19). When it can't be reached, its tokens fail with
   `401`; the other issuers' tokens must keep working (Q19).
 - When an issuer gets new signing keys (for example a Keycloak realm imported
-  again), its tokens are refused for a few minutes until the keys are
-  reloaded and callers get new tokens. Stable signing keys remove this; that
-  is a later enhancement (G.27).
+  again without its own key), its tokens are refused for a few minutes until
+  the keys are reloaded and callers get new tokens. A signing key pinned in
+  the realm import, and a new key brought in by overlap, remove this: no
+  token was refused on the kind lab (G.27,
+  [issuer-keys.md](../issuer-keys.md)).
 - A team that runs its own Keycloak waits for one platform change per
   Keycloak, not per API. When many teams do, self-service (G.30) removes that
   wait.

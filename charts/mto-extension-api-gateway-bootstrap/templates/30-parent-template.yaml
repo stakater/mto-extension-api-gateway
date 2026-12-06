@@ -117,9 +117,23 @@ spec:
     - name: port
       value: {{ .Values.gateway.port | quote }}
       disableOverride: true
+    - name: targetPort
+      value: {{ .Values.entryPoint.targetPort | quote }}
+      disableOverride: true
     - name: extraHostnames
       type: object
       value: {{ .Values.gateway.extraHostnames | default dict | toJson }}
+      disableOverride: true
+    - name: sharedHosts
+      type: array
+      value: {{ .Values.gateway.sharedHosts | default list | toJson }}
+      disableOverride: true
+    - name: internalDomain
+      value: {{ .Values.gateway.internalDomain | default "" | quote }}
+      disableOverride: true
+    - name: internalHosts
+      type: object
+      value: {{ .Values.gateway.internalHosts | default dict | toJson }}
       disableOverride: true
     - name: minReplicas
       value: {{ .Values.gateway.autoscaling.minReplicas | quote }}

@@ -64,6 +64,30 @@ it with a token. A script checks every step.
   namespaces); a deleted gateway request takes its gateway, its child and
   its APIs' rules with it.
 
+**Drop 4 adds** the full entry point on OpenShift (story G.18), in the new
+version `1.2.0`; `1.0.0` and `1.1.0` render as in drop 3:
+
+- shared hosts: the platform grants each tenant path prefixes on a host that
+  several tenants share (`gateway.sharedHosts`). The router sends each
+  prefix to its tenant's gateway through one reencrypt `Route`
+  `mto-api-entry-<hash>`. An API on the shared host has its path under one
+  of its tenant's prefixes there;
+- internal hosts: the platform grants each tenant host names on the cluster
+  router's domain (`gateway.internalDomain`, `gateway.internalHosts`), each
+  with one reencrypt `Route` with no path. An API also answers on one with
+  `internalHost`; with `host: "-"`, only there;
+- the listener `entry` on the gateway, with no host name, and its
+  certificate from OpenShift's service CA (the Secret
+  `mto-api-gateway-entry-tls`);
+- every refused grant listed, with the reason, in the skipped-tenants
+  ConfigMap (`<tenant>.paths`, `<tenant>.internalHosts`), and a tenant below
+  `1.2.0` with grants under `<tenant>.entry`;
+- the admission policy `mto-api-gateway-tenant-routes`: in every namespace,
+  nobody but Template Operator and a user who may update admission policy
+  bindings makes a `Route` or an `Ingress` for a host the extension serves,
+  or changes the spec of the extension's own `Route`s. See "Admission and `Route`s" in "Known
+  limits": on OpenShift, check that it applies to `Route`s.
+
 **Not in drop 1:** the rate limit, backends outside the cluster, the tenant's
 routes in the status and the backend lock (all in drop 2). In drop 1 an API
 request accepts `backendLock`, but it has no effect; the API's status
@@ -107,6 +131,11 @@ oc get ns -L istio.io/dataplane-mode,istio.io/use-waypoint
 # which must run (Managed), with the cli image stream tag
 oc get configs.imageregistry.operator.openshift.io cluster -o jsonpath='{.spec.managementState}{"\n"}'
 oc get istag cli:latest -n openshift
+
+# Drop 4, with gateway.sharedHosts shared by several tenants: the
+# IngressController of the router that serves the host (here the default
+# one) prints InterNamespaceAllowed
+oc get ingresscontroller -n openshift-ingress-operator default -o jsonpath='{.spec.routeAdmission.namespaceOwnership}{"\n"}'
 ```
 
 Also check:
@@ -154,7 +183,8 @@ Also check:
 - **Extra host names.** Give a tenant an extra host name
   (`gateway.extraHostnames`) only when the tenant alone uses that host. A
   host that other teams share, such as a front door that sends each path to
-  another team, is not supported in drop 1 (story G.18).
+  another team, is a shared host (`gateway.sharedHosts`, drop 4, version
+  `1.2.0`).
 - **Team rights.** Tenant owners and editors must be able to create
   `TemplateInstance`s in their own namespaces. When the platform does not
   grant this, `teamAccess.templateInstances: true` lets the chart grant it.
@@ -176,7 +206,7 @@ Also check:
 
    ```sh
    oc get templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent -n mto-api-gateways
-   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0, api-gateway-policy-v1-1-0
+   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0, -v1-1-0, -v1-2-0
    ```
 
 When a value is wrong, `helm` stops with a message that names it.
@@ -195,6 +225,13 @@ has no gateway. Move that one to an allowed version too, or delete it.
 The `Job` uses the cluster's `cli` image from the internal registry
 (`preflight.image`). A cluster without it needs another image with `sh` and
 `kubectl`.
+
+**Upgrade from drop 3.** All tenants stay on their version. Their gateways,
+routes and policies do not change; on `1.1.0`, the request's status also
+lists `1.2.0` in `versionsAllowed` (with the default `versions.allowed`). To try the shared and internal hosts, the platform grants them,
+and the team sets `version: "1.2.0"` in its gateway request. Setting it back
+to `1.1.0` removes the `entry` listener and the `Route`s, and refuses the
+APIs that use these hosts.
 
 **Upgrade from drop 2.** All tenants stay on their version, `1.0.0`; their
 objects do not change, but an API whose Service carries
@@ -360,7 +397,9 @@ the output to the team that builds the extension.
   removed from such a Service or Deployment; the waypoint scaled to 0 or
   paused; a shell,
   port-forward or debug container in a gateway pod; a token for the
-  gateway's service account. In a tenant with STRICT mTLS, a
+  gateway's service account; from drop 4, a `Route` or an `Ingress` for a
+  host the extension serves (see "Admission and `Route`s"). In a tenant
+  with STRICT mTLS, a
   `PeerAuthentication` for workloads that is not `STRICT` on every port is
   refused too. If the platform's GitOps puts a namespace-wide Istio policy
   or `ProxyConfig` in tenant namespaces, it must select the team's pods
@@ -469,14 +508,74 @@ the output to the team that builds the extension.
   rollback to drop 2, move every tenant back to `1.0.0`: a tenant on
   `1.1.0` loses its gateway otherwise. The preflight checks a rollback only
   to drop 3 or later.
+- **Rollback to drop 3.** Drop 3 knows only `1.0.0` and `1.1.0`. Before a
+  rollback to drop 3, move every tenant on `1.2.0` back to `1.1.0`.
 - **Hosts on the router.** A tenant user who may make `Route`s with a host
   of their choice can make one for another tenant's API host before that
   API is published. The router keeps the oldest `Route` for a host, so the
-  extension's `Route` for that API is not admitted. Until admission refuses
-  such `Route`s (story G.23), let the router that serves the base domain
-  admit only the extension's `Route`s: give its `IngressController` a
-  `routeSelector` on the label `api-gateway.stakater.com/managed: "true"`.
-  Only Template Operator can make an object with that label.
+  extension's `Route` for that API is not admitted. The admission policy
+  `mto-api-gateway-tenant-routes` (drop 4) refuses such a `Route` for a host
+  under the base domain, an extra host name, a shared host or an internal
+  host, in every namespace, if OpenShift applies admission policies to
+  `Route`s (next item). A router `routeSelector` on the extension's label
+  does not help there: the same kind of policy guards that label.
+- **Admission and `Route`s.** OpenShift serves `Route`s from its own API
+  server (openshift-apiserver), not from the Kubernetes API server. The Red
+  Hat bug reports OCPBUGS-61056, OCPBUGS-65848 and OCPBUGS-66920 say that
+  `ValidatingAdmissionPolicy`s did not apply to resources that
+  openshift-apiserver serves (they name `BuildConfig`; OCPBUGS-61056 gives
+  the fix version 4.21). The reports do not name `Route`s, and nobody has
+  tested this on a real OpenShift cluster. On such a version, the policy
+  `mto-api-gateway-tenant-routes` stops only `Ingress`es (the Kubernetes API
+  server serves them), not a tenant's own `Route`. A tenant could then claim
+  a longer path on a shared host, for example `/orders/admin` under another
+  tenant's `/orders`, and the router would send those calls to it. Check
+  your version on the test cluster first: as a tenant user, create a `Route`
+  for a granted host; it must be refused. The render tests run the policy's
+  cases with the Kubernetes API server's own CEL code; they can't show what
+  openshift-apiserver does. Until the check passes, grant shared hosts only
+  to tenants that trust each other, and only on a router where no other
+  namespace can make `Route`s it would admit; the chart ships no validating
+  webhook that openshift-apiserver would call.
+- **An entry `Route` the router does not admit is not reported.** When an
+  older `Route` already holds the host and path (from before the policy, or
+  made by a cluster admin), the router keeps it and the extension's `Route`
+  waits (`HostAlreadyClaimed`). The request's status still says `ok`.
+  Check the `Route`s' `status.ingress` after a grant; story G.6 adds this to
+  the status.
+- **The router facts are measured on kind only.** The router behaviour that
+  drop 4 relies on was measured on the kind lab with the OpenShift 4.18
+  router image (one replica, amd64 emulated), with test backends: a path
+  matches by segments (`/orders` takes `/orders` and `/orders/...`, not
+  `/ordersx`, which gets the router's own `503`); `Route`s of one host in
+  two namespaces split it by path with the ownership check off; the
+  reencrypted connection carries no TLS server name; the router checks the
+  backend's certificate for `<Service>.<namespace>.svc`. On the kind lab,
+  calls also went through the router to the tenant gateways' `entry`
+  listeners (`hack/lab/lab.sh chart-test --only entry`): two tenants on one
+  host by path, an internal host, and an old `Route` whose longer path wins
+  over a tenant's prefix. Not yet tested on a real OpenShift cluster: these
+  facts with its router replicas, the service CA's certificate for the
+  `entry` listener (the lab makes it with its own CA), and
+  `InterNamespaceAllowed` set on an IngressController.
+- **A `Route` with no host, on another router's domain.** The admission
+  policy checks the host such a `Route` gets only on
+  `gateway.internalDomain`, checks its label against the first label of
+  each extra, shared and internal host, and refuses a generated label with
+  a dot and a wildcard `Route` with no host. A router whose domain is the parent of a granted host (for
+  example `wild.example.org`, for the extra host name `*.wild.example.org`)
+  would serve a one-label subdomain there: give no router such a domain.
+- **A `Route` that a tenant made before the platform gave its host.** Such a
+  `Route` keeps working until it is deleted: an update that keeps its host,
+  path, subdomain and wildcard policy passes admission (its backend may
+  change), and a new one for that host is refused. The router gives a host
+  and path to the oldest `Route`, so the extension's `Route` waits behind
+  it, not admitted (`HostAlreadyClaimed`). When the old `Route` is deleted,
+  the router admits the extension's `Route`: on the kind lab, at once, and
+  the calls reached the new backend within about 1 s, with no `503` seen
+  (one router replica). Before you grant a host, list the `Route`s that
+  already use it:
+  `oc get routes -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.host}{.spec.path}{"\n"}{end}' | grep <host>`.
 - **Certificates for API hosts.** A cluster-wide issuer (the default
   `gateway.tls.certManager.issuerRef` is a `ClusterIssuer`) signs a
   `Certificate` in any namespace. A tenant that may make `Certificate`s can
