@@ -21,7 +21,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 |---|---|---|---|
 | `gateway.name` | none: the gateway is always `mto-api-gateway`, a reserved name (ADR-0002); the request's name only names its status ConfigMap | fixed | G.29 |
 | `gateway.namespace` | the request's namespace | team input | G.1 ✅ |
-| `hosts.external` | the `api` instance's `host`. It is accepted only under `*.<tenant>.<base domain>`, a host name the platform granted to the tenant, or a shared host with a granted prefix (ADR-0009) | team input, bounded by platform values | G.1 ✅, G.26 |
+| `hosts.external` | the `api` instance's `host`. It is accepted only under `*.<tenant>.<base domain>`, a host name the platform granted to the tenant, or, from version `1.2.0`, a shared host with the API's path under a granted prefix (ADR-0009) | team input, bounded by platform values | G.1 ✅, G.26, G.18 |
 | `gateway.pathPrefix` (the published path) | the `api` instance's `path` | team input | G.26 |
 | `backend.internal.service`, `backend.internal.port` | the `api` instance's `service`, `port` | team input | G.26 |
 | `backend.internal.pathPrefix` (the backend's path) | the `api` instance's `rewrite`; the rendered route uses `ReplacePrefixMatch` | team input | G.26 |
@@ -29,7 +29,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `backend.external.host`, `.port`, `.pathPrefix` | the `api` instance's `externalHost`, `port`, `rewrite`; the `ExternalName` Service and the `Host` rewrite are rendered (ADR-0014) | team input | G.16 |
 | `backend.external.tls.mode`, `.sni`, `.credentialName` | the `api` instance's `tls`, `tlsSni`, `tlsSecret` (a Secret in the gateway's namespace); the `ServiceEntry` and `DestinationRule` are rendered (ADR-0014) | team input | G.16 |
 | `auth.jwt.allowedApis` (free text) | the rule `api.<tenant>.<api>`, closed; the team gives only the API name, as the name of its `api` instance (ADR-0005) | derived | G.24 |
-| `hosts.internalDomain` (a second, internal host per API) | `gateway.internalDomain` and the internal hosts granted per tenant (`gateway.internalHosts`); the `api` instance's `internalHost` picks one; one reencrypt `Route` per host (ADR-0009) | platform value, chosen by the team | G.18 |
+| `hosts.internalDomain` (a second, internal host per API) | `gateway.internalDomain` and the internal hosts granted per tenant (`gateway.internalHosts`); the `api` instance's `internalHost` picks one, from version `1.2.0`; one reencrypt `Route` per host (ADR-0009). `hosts.external: ""` (no public host) is `host: "-"` | platform value, chosen by the team | G.18 |
 
 ### Security switches today: removed, or per API within platform bounds
 
@@ -101,7 +101,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 
 | Value | Proposed default | Meaning | Story |
 |---|---|---|---|
-| `gateway.sharedHosts` | `[]` | hosts that several tenants share, each with the path prefixes granted **per tenant**; each prefix gets a reencrypt OpenShift `Route` to the tenant's gateway, which gets the `entry` listener (ADR-0009) | G.18 |
+| `gateway.sharedHosts` | `[]` | hosts that several tenants share, as a list of `{host, paths: {<tenant>: [<prefix>, …]}}`, so the prefixes are granted **per tenant**. For a tenant on version `1.2.0` or later, each prefix gets a reencrypt OpenShift `Route` `mto-api-entry-<hash>` to the tenant's gateway, which gets the `entry` listener (ADR-0009). Refused and listed under `<tenant>.paths` in the skipped-tenants ConfigMap: a host that is not a host name, inside `baseDomain`, listed twice, also an internal host, or overlapping an extra hostname (every prefix of the entry); a prefix that is not a path prefix; two tenants' prefixes on one host where one equals, or is a segment prefix of, the other (both). Built in drop 4 | G.18 |
 | `auth.issuers.<name>.url` | none, at least one issuer required | a token issuer the platform trusts; the token floor accepts the principals of every issuer | G.2, G.13 |
 | `auth.issuers.<name>.audiences` | none, required | the audiences a token of this issuer must carry | G.2, G.13 |
 | `auth.issuers.<name>.jwksUri` | empty | the key set's URL (`RequestAuthentication` `jwksUri`), when the issuer's host is not reachable from the cluster; the issuer still pins `iss` | G.2, G.13 |
@@ -119,8 +119,9 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `backendLock.existingWaypoints` | `{}` | **per namespace**, `<namespace>: <waypoint>` or `<namespace>: <namespace>/<waypoint>`: the namespace uses that waypoint, and the extension renders none there (today's `security.waypoint.create: false`) (ADR-0007). The tenant admission policies guard only a waypoint whose name and service account start with `mto-api-`: no exec, token or pod-as-its-identity check protects another waypoint | G.4 |
 | `backendLock.lockedTenants` | `[]` | tenants whose teams may not turn a backend lock off (ADR-0007) | G.4 |
 | `backendLock.strictMtlsTenants` | `[]` | tenants whose locked backends also get STRICT mTLS: callers outside the mesh refused, scrapers outside the mesh too (ADR-0007) | G.4 |
-| `gateway.internalDomain` | empty | the cluster router's domain for internal hosts | G.18 |
-| `gateway.internalHosts` | `{}` | **per tenant**: internal hosts, one DNS label under `gateway.internalDomain`, each with a reencrypt `Route` to the tenant's gateway (ADR-0009) | G.18 |
+| `gateway.internalDomain` | empty | the cluster router's domain for internal hosts; while it is empty, every internal host is refused. Built in drop 4 | G.18 |
+| `gateway.internalHosts` | `{}` | **per tenant**: internal hosts, one DNS label under `gateway.internalDomain`. For a tenant on version `1.2.0` or later, each gets a reencrypt `Route` with no path to the tenant's gateway (ADR-0009). Refused and listed under `<tenant>.internalHosts`: a host that is not one DNS label under the domain, inside `baseDomain`, granted to two tenants (for both), also a shared host, or overlapping an extra hostname. Built in drop 4 | G.18 |
+| `entryPoint.passthroughRoutes`, `entryPoint.targetPort` | `false`, `443` | OpenShift: one passthrough `Route` per API host that a listener with a hostname serves (drop 1, the simple form); the gateway Service's port every `Route` sends to, the reencrypt `Route`s of shared and internal hosts too. With `gateway.sharedHosts`, `gateway.internalHosts` or `passthroughRoutes`, the install needs the `Route` API (`helm template` needs `--api-versions route.openshift.io/v1/Route`) | G.18 |
 | `rateLimit.service.image` | a multi-arch image digest the release tested | the rate limit service, pinned by digest | G.5 |
 | `rateLimit.service.autoscaling.minReplicas`, `.maxReplicas`, `.targetCPUUtilizationPercentage` | `3`, `8`, `70` | the service's autoscaler, as today; a small cluster may set the minimum to `1` | G.5 |
 | `rateLimit.service.podDisruptionBudget.minAvailable` | `2` | rendered only when the minimum replicas is above 1; the schema refuses a value not below the minimum | G.5 |
@@ -172,7 +173,7 @@ rate limit can be turned off: by the team for its API
 | the version | the required parameter `version` of the gateway request: one of `versions.allowed`; the tenant's gateway and all its APIs use it; the team changes it to move, test cluster first (ADR-0015) | `version: "1.1.0"` |
 | team settings | four optional parameters of the request: `claimHeaders`, `correlationId`, `accessLog`, `traceHeaders`; each value validated, refused values listed; a misspelt name fails the request (ADR-0012) | `claimHeaders: client_id=x-client` |
 | the API | a `TemplateInstance` of `api` in the backend's namespace; its name is the API name, a DNS label unique in the tenant (ADR-0005) | `orders` in `team-a-dev` |
-| host, path, rewrite, backend, operations | the `api` instance's parameters `host` (default `<api>.<tenant>.<base domain>`), `path`, `rewrite`, `internalHost` (ADR-0009; `host: "-"` for no public host), `service` or `externalHost` (with `tls`, `tlsSni`, `tlsSecret`, ADR-0014), `port`, `operations`, `issuers`, `rateLimit`, `backendLock`; checked by the template; APIs share a host by path (ADR-0005) | `orders.team-a.apis.example.com`, `/orders/v2` → `/orders/v1`, Service `orders` port 80 |
+| host, path, rewrite, backend, operations | the `api` instance's parameters `host` (default `<api>.<tenant>.<base domain>`), `path`, `rewrite`, `internalHost` (ADR-0009; `host: "-"` for no public host; both, and a shared host, need version `1.2.0`), `service` or `externalHost` (with `tls`, `tlsSni`, `tlsSecret`, ADR-0014), `port`, `operations`, `issuers`, `rateLimit`, `backendLock`; checked by the template; APIs share a host by path (ADR-0005) | `orders.team-a.apis.example.com`, `/orders/v2` → `/orders/v1`, Service `orders` port 80 |
 
 The first proposal's six parameters map like this:
 

@@ -22,6 +22,10 @@
        carries the label api-gateway.stakater.com/version. Version 1.0.0
        renders exactly as before. */ -}}
 {{- $v11 := and (has $version (default list $p.versionsShipped)) (semverCompare ">=1.1.0" $version) }}
+{{- /* Version 1.2.0 and later: the entry point through the cluster router
+       (ADR-0009, story G.18): the listener "entry" and one reencrypt Route
+       per granted shared-host prefix and per internal host. */ -}}
+{{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
 {{- $me := printf "%s/%s" $ns $name }}
 {{- $owner := toString (index $p.owner $tenant | default "") }}
 {{- $why := "" }}
@@ -39,6 +43,13 @@
 {{- end }}
 {{- $listeners := list }}
 {{- $hosts := list }}
+{{- $shared := dict }}
+{{- $internal := list }}
+{{- if and (not $why) $v12 }}
+{{- $shared = index (default dict $p.sharedPathsOf) $tenant | default dict }}
+{{- $internal = index (default dict $p.internalHostsOf) $tenant | default list }}
+{{- end }}
+{{- $entry := or $shared $internal }}
 {{- if not $why }}
 {{- $listeners = append $listeners (dict "name" "tenant" "host" (printf "*.%s.%s" $tenant $base) "secret" "mto-api-gateway-tls") }}
 {{- $hosts = append $hosts (printf "*.%s.%s" $tenant $base) }}
@@ -52,6 +63,23 @@
 {{- $hosts = append $hosts (toString $h) }}
 {{- end }}
 {{- end }}
+{{- /* The router's reencrypt connection carries no server name (R4), so
+       this listener has no host name. Its certificate comes from OpenShift's
+       service CA, for the gateway's Service, which the router trusts (R3). */ -}}
+{{- if $entry }}
+{{- $listeners = append $listeners (dict "name" "entry" "host" "" "secret" "mto-api-gateway-entry-tls") }}
+{{- end }}
+{{- end }}
+{{- /* The router's paths to this gateway: host and path (or host alone),
+       sorted, so the Routes keep their names across renders. */ -}}
+{{- $entryRoutes := list }}
+{{- range $h := keys $shared | sortAlpha }}
+{{- range $q := index $shared $h }}
+{{- $entryRoutes = append $entryRoutes (dict "host" $h "path" (toString $q)) }}
+{{- end }}
+{{- end }}
+{{- range $h := $internal }}
+{{- $entryRoutes = append $entryRoutes (dict "host" (toString $h) "path" "") }}
 {{- end }}
 ---
 apiVersion: v1
@@ -72,6 +100,14 @@ data:
   gateway: mto-api-gateway
   version: {{ toString $p.version | quote }}
   hostnames: {{ join "," $hosts | quote }}
+  {{- if $shared }}
+  {{- $lines := list }}
+  {{- range $h := keys $shared | sortAlpha }}{{ range $q := index $shared $h }}{{ $lines = append $lines (printf "%s%s" $h $q) }}{{ end }}{{ end }}
+  sharedHosts: {{ join "," $lines | quote }}
+  {{- end }}
+  {{- if $internal }}
+  internalHosts: {{ join "," $internal | quote }}
+  {{- end }}
   {{- if not (has $version $p.versionsAllowed) }}
   notice: {{ printf "version %s is no longer allowed by the platform: move to one of %s" $version (join ", " $p.versionsAllowed) | quote }}
   {{- end }}
@@ -110,6 +146,12 @@ spec:
       {{ $label }}: {{ $tenant | quote }}
       api-gateway.stakater.com/gateway: "true"
       api-gateway.stakater.com/managed: "true"
+    {{- if $entry }}
+    # OpenShift's service CA makes the entry listener's certificate for the
+    # Service that Istio creates with these annotations.
+    annotations:
+      service.beta.openshift.io/serving-cert-secret-name: mto-api-gateway-entry-tls
+    {{- end }}
     parametersRef:
       group: ""
       kind: ConfigMap
@@ -117,7 +159,9 @@ spec:
   listeners:
     {{- range $l := $listeners }}
     - name: {{ $l.name }}
+      {{- if $l.host }}
       hostname: {{ $l.host | quote }}
+      {{- end }}
       port: {{ $p.port }}
       protocol: HTTPS
       tls:
@@ -160,8 +204,43 @@ data:
   podDisruptionBudget: |
     spec:
       minAvailable: {{ $p.pdbMinAvailable }}
+{{- range $r := $entryRoutes }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ printf "mto-api-entry-%s" (sha256sum (printf "%s%s" $r.host $r.path) | trunc 10) | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    {{ $label }}: {{ $tenant | quote }}
+    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/version: {{ $version | quote }}
+  annotations:
+    api-gateway.stakater.com/host: {{ $r.host | quote }}
+    {{- if $r.path }}
+    api-gateway.stakater.com/path: {{ $r.path | quote }}
+    {{- end }}
+spec:
+  host: {{ $r.host | quote }}
+  {{- if $r.path }}
+  path: {{ $r.path | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: mto-api-gateway-istio
+    weight: 100
+  port:
+    targetPort: {{ $p.targetPort }}
+  tls:
+    # The router ends the caller's TLS, picks the path, and opens a new TLS
+    # connection to the gateway, which it checks with the service CA (R1, R3).
+    termination: reencrypt
+    insecureEdgeTerminationPolicy: None
+  wildcardPolicy: None
+{{- end }}
 {{- if $p.certManagerIssuerName }}
 {{- range $l := $listeners }}
+{{- if $l.host }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -180,6 +259,7 @@ spec:
     group: cert-manager.io
     kind: {{ $p.certManagerIssuerKind }}
     name: {{ $p.certManagerIssuerName | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

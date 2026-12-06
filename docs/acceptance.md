@@ -36,7 +36,9 @@ Fixture:
   `claimHeaders: client_id=x-client` and `correlationId: "on"`; `gw` in
   `team-b-dev`, with the parameters `claimHeaders: sub=authorization` (a
   reserved header) and `accessLog: none-such` (not in the platform's list);
-  `gw` in `team-core`; every request names `version: "1.0.0"`; a
+  `gw` in `team-core`; every request names `version: "1.0.0"` (AC-ISO-10
+  and AC-ISO-13 move `team-a` and `team-b` to `1.2.0`, which the shared and
+  internal hosts need); a
   later second request `extra` in `team-a-test`; and a request
   `stray-request` in `unlabelled`, a namespace of no tenant.
 - APIs (`api` instances with an echo backend, ADR-0005): `orders` in
@@ -134,11 +136,18 @@ team-b's. A request can set only its version and its four settings: every other 
 OpenShift)* The platform grants `front.example.com` with `/orders` to
 `team-a` and `/billing` to `team-b`. Through the real router, `shop` gets
 `200` from `orders` on `/orders/v2/x`, and `bank` gets `200` from `billing` on
-`/billing/x`; each request reaches only its own tenant's gateway. An `api`
+`/billing/x`; each request reaches only its own tenant's gateway. A call to
+`/ordersx` gets the router's own `503` and reaches no gateway (R1: a path
+matches by segments, measured on the kind lab with the OpenShift 4.18
+router and test backends). An `api`
 instance of `team-a` with the path `/billing/x` on that host is `refused`. A
 platform value that also grants `/orders/admin` to `team-b` is refused by the
-parent and listed under `team-b.paths`. As `alice`, an OpenShift `Route` for
-`front.example.com` is refused (AC-ISO-6). Render: each granted prefix has
+parent and listed under `team-b.paths`. As `alice`, an OpenShift `Route` or
+an `Ingress` for `front.example.com` is refused by
+`mto-api-gateway-tenant-routes` (G.18; on OpenShift, where it applies
+admission policies to `Route`s, test-cluster.md). Both tenants' gateways are
+on version `1.2.0`; a tenant below it with a grant is listed under
+`<tenant>.entry` and gets no `Route`. Render: each granted prefix has
 one reencrypt `Route` to its tenant's gateway Service, and only a tenant with
 prefixes has the `entry` listener.
 
@@ -167,8 +176,12 @@ gets `200` from `orders` on that host and `/orders/v2/x`, and `403` on
 `/payments/v1/x` there. An `api` instance of `team-b` that names the same
 internal host is `refused`; a platform value that grants it to `team-b` too is
 refused by the parent. As `alice`, an OpenShift `Route` for that host is
-refused (G.23). Render: one reencrypt `Route` with no path per granted
-internal host, to `team-a`'s gateway Service, and the `entry` listener.
+refused (`mto-api-gateway-tenant-routes`, G.18). The router sends no TLS
+server name on its reencrypted connection, so the call reaches the `entry`
+listener, which has no host name (R4, measured on the kind lab with the
+OpenShift 4.18 router and test backends). Render: one reencrypt `Route`
+with no path per granted internal host, to `team-a`'s gateway Service, and
+the `entry` listener.
 
 **AC-ISO-14 — A namespace keeps its own waypoint.** *(R+L)* With
 `team-a-test` in `backendLock.existingWaypoints` (naming a waypoint made by
@@ -514,7 +527,10 @@ the tenant gateway; one change moves it back. A client calling once per
 second through both changes sees no `5xx` and no change of address. The
 per-API gateway is removed only after the agreed period. An API with an
 internal host keeps it: the platform grants the old name to the tenant, and
-the old gateway's `Route` for it is deleted in the switch (R5).
+the old gateway's `Route` for it is deleted in the switch (R5: on the kind
+lab with the OpenShift 4.18 router and one replica, the router admitted the
+tenant's `Route` at once and moved the calls within about 1 s, with no
+`503`).
 
 **AC-MIG-2 — Today's tokens work unchanged.** *(L)* With
 `migration.legacyRoles: {team-a.orders: api-orders-consumer}`, `legacy-shop`'s
