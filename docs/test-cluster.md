@@ -40,6 +40,30 @@ it with a token. A script checks every step.
   Without them, the API is not served. A team can turn the lock off with
   `backendLock: "off"`; then its backend must check the caller itself.
 
+**Drop 3 adds:**
+
+- admission in tenant namespaces, for platform admins too (story G.8): see
+  "Who admission refuses in a tenant namespace" in "Known limits";
+- versions (story G.28): the release ships the versions `1.0.0` and `1.1.0`.
+  A team names its version in its gateway request (`version`) and moves to
+  another one, and back, when it chooses. `1.0.0` renders as in drop 2,
+  but an API whose Service carries `gateway.istio.io/managed` is no longer
+  served (`lockBypass`). `1.1.0` adds the label `api-gateway.stakater.com/version` to each
+  object and lists the allowed versions in the team's status. The platform
+  can allow fewer versions (`versions.allowed`), and can put one tenant's
+  gateway on another Istio revision (`gateway.meshRevision`). The ConfigMap
+  `mto-api-gateway-versions` in the platform namespace lists each tenant's
+  version;
+- a check before each install, upgrade and rollback (the preflight `Job`):
+  it stops the install when a gateway request names a version the install
+  does not allow, and names the tenant;
+- lifecycle checks (story G.7): a deleted API takes its route, its API
+  rule and its lock, and changes no other object of the tenant; a deleted
+  tenant takes its gateway, its child and its line in
+  `mto-api-gateway-versions` (the Multi-Tenant Operator keeps its
+  namespaces); a deleted gateway request takes its gateway, its child and
+  its APIs' rules with it.
+
 **Not in drop 1:** the rate limit, backends outside the cluster, the tenant's
 routes in the status and the backend lock (all in drop 2). In drop 1 an API
 request accepts `backendLock`, but it has no effect; the API's status
@@ -78,6 +102,11 @@ oc get ns -L stakater.com/tenant
 # Drop 2: each backend namespace of an API is in the ambient mesh and uses
 # the waypoint (see "Backend namespaces")
 oc get ns -L istio.io/dataplane-mode,istio.io/use-waypoint
+
+# Drop 3: the preflight's default image comes from the internal registry,
+# which must run (Managed), with the cli image stream tag
+oc get configs.imageregistry.operator.openshift.io cluster -o jsonpath='{.spec.managementState}{"\n"}'
+oc get istag cli:latest -n openshift
 ```
 
 Also check:
@@ -147,10 +176,31 @@ Also check:
 
    ```sh
    oc get templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent -n mto-api-gateways
-   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0
+   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0, api-gateway-policy-v1-1-0
    ```
 
 When a value is wrong, `helm` stops with a message that names it.
+
+Before each install, upgrade and rollback, the chart runs the preflight `Job`
+`mto-api-gateway-preflight` in the release namespace (an Argo CD `PreSync`
+hook). When it fails, the install stops and nothing changes. Read why:
+
+```sh
+oc logs job/mto-api-gateway-preflight -n mto-api-gateways
+```
+
+The check reads every gateway request, also a tenant's second request that
+has no gateway. Move that one to an allowed version too, or delete it.
+
+The `Job` uses the cluster's `cli` image from the internal registry
+(`preflight.image`). A cluster without it needs another image with `sh` and
+`kubectl`.
+
+**Upgrade from drop 2.** All tenants stay on their version, `1.0.0`; their
+objects do not change, but an API whose Service carries
+`gateway.istio.io/managed` is no longer served (`lockBypass`). To try `1.1.0`, set `version: "1.1.0"` in one gateway
+request, and set it back to `1.0.0` to move back. Each move changes the
+objects in place, with no restart of the gateway.
 
 **Upgrade from drop 1.** The chart's version stays `1.0.0`, so the upgrade
 changes the tenants' gateway policy in place. The backend lock is on by
@@ -283,12 +333,142 @@ the output to the team that builds the extension.
   backend that decodes `%2F` itself must not trust the path for access.
 - **Tested Istio.** The checks ran on Istio 1.30.8 in a kind cluster. Istio
   1.27 was not run.
-- **Tenant owners.** An owner of the tenant may open a shell in the gateway's
-  pods (`pods/exec`). An owner may also change the gateway's Deployment and
-  Service, which Service Mesh makes. An owner may also run a pod as the
-  gateway's service account there: that pod passes the tenant's backend
-  locks, and it may call the rate limit service and use up the counters of
-  any tenant. Admission closes this in a later drop (story G.8).
+- **Who admission refuses in a tenant namespace.** In tenant namespaces,
+  admission refuses anyone who tries to change or act as the gateway (story
+  G.8), platform admins and a platform's GitOps too. Only Template Operator
+  and the mesh's control plane change the gateway's objects; only a user who
+  may change admission bindings opens a shell in a gateway pod; only a
+  node's kubelet gets a token for the gateway. It refuses a `Gateway` (Gateway API
+  or Istio), a route or a `ListenerSet`, an `EnvoyFilter`, `WasmPlugin` or
+  `TrafficExtension`; a `VirtualService` bound to a gateway (the mesh, and
+  the gateways in `admission.virtualServiceGateways`, are fine), or that
+  names a Service `mto-api-*` by name or by a wildcard host; an
+  `Ingress` of the mesh's class (`admission.ingressClasses`); an
+  `AuthorizationPolicy` (other than `DENY`, `AUDIT` or an `ALLOW` with no
+  rules), `RequestAuthentication`, `Telemetry` or `ProxyConfig` that may
+  apply to a gateway pod or targets a Service `mto-api-*`; a pod or workload that runs as a service account
+  named `mto-api-*`; a pod labelled `istio.io/dataplane-mode=none` or
+  `sidecar.istio.io/inject=true` (label or annotation), a new
+  `istio.io/rev` label on a pod (the injector adds a sidecar), or annotated
+  `ambient.istio.io/bypass-inbound-capture`,
+  `istio.io/reroute-virtual-interfaces` or `sidecar.istio.io/status`;
+  the waypoint labels (`gateway.istio.io/managed` too, and
+  `istio.io/ingress-use-waypoint` other than `true`), or the gateway's
+  name label `gateway.networking.k8s.io/gateway-name`, on a pod or Service; a Service
+  named `mto-api-*` made by hand, or a change of its spec; a Deployment
+  named `mto-api-*` made by hand; the label `gateway.istio.io/managed`
+  removed from such a Service or Deployment; the waypoint scaled to 0 or
+  paused; a shell,
+  port-forward or debug container in a gateway pod; a token for the
+  gateway's service account. In a tenant with STRICT mTLS, a
+  `PeerAuthentication` for workloads that is not `STRICT` on every port is
+  refused too. If the platform's GitOps puts a namespace-wide Istio policy
+  or `ProxyConfig` in tenant namespaces, it must select the team's pods
+  instead, or come through a Template. Measured on the kind lab
+  (`check_namespace_allow`): an `ALLOW` for a whole namespace also applies
+  to the gateway in it, and lets a token for another API through. So in
+  every tenant namespace, a team's `ALLOW` must select its own pods or
+  target its own Service. An object made before the chart was installed
+  stays. Before you install, look for `ALLOW` policies with rules that may
+  apply to a gateway (no selector and no target, an empty selector, or a
+  `Gateway` target):
+  `oc get authorizationpolicy -A -o json | jq -r '.items[] | select((.spec.action // "ALLOW") == "ALLOW" and ((.spec.rules // []) | length) > 0 and (([.spec.targetRef // empty] + (.spec.targetRefs // [])) as $t | (($t | length) == 0 and ((.spec.selector.matchLabels // {}) | length) == 0) or ($t | any(.kind == "Gateway")))) | .metadata.namespace + "/" + .metadata.name'`.
+  Look only at the tenant namespaces in the output. Also look at a policy
+  whose selector uses only labels that a gateway pod has.
+  A platform admin who may change the cluster's admission policy bindings
+  may still open a shell in a gateway pod, for example for `istioctl
+  proxy-config`. A tool that port-forwards into a gateway pod with its own
+  service account, such as Kiali's Envoy view, is refused unless that
+  account may change those bindings.
+- **Sidecars in tenant namespaces.** A pod with a sidecar leaves ambient
+  capture, and so the backend lock. Admission refuses the sidecar labels
+  (`sidecar.istio.io/inject=true`, a new `istio.io/rev`) and annotations
+  on a team's pods. A tenant namespace that the platform
+  labels for sidecar injection (`istio-injection=enabled`) still gets
+  sidecars on the pods that controllers make, and a team's bare pod there
+  is refused. Keep sidecar injection off in tenant namespaces.
+- **A tenant added to STRICT mTLS later.** Admission checks a team's
+  `PeerAuthentication` only in a tenant that is already in
+  `backendLock.strictMtlsTenants`. Istio uses the oldest one for a pod, so
+  an older, weaker one keeps the backend open after the tenant is added.
+  Before you add a tenant, list such policies in its namespaces:
+  `oc get peerauthentication -A -o json | jq -r '.items[] | select(.spec.selector and ((.spec.mtls.mode // "") != "STRICT" or ((.spec.portLevelMtls // {}) | any(.mode != "STRICT")))) | .metadata.namespace + "/" + .metadata.name'`.
+- **What a tenant user can still do to its own gateway.** A tenant user
+  with rights on Deployments can scale or pause its gateway's Deployment
+  (not the waypoint's). A user who makes a `ServiceAccount`,
+  `HorizontalPodAutoscaler` or `PodDisruptionBudget` named `mto-api-*`
+  before istiod does, or removes the label `gateway.istio.io/managed` from
+  one istiod made, keeps istiod from keeping it, as istiod takes over none
+  it did not make. This stops only its own tenant's APIs, or changes how
+  its gateway scales.
+- **Edits of the rendered objects.** The tenant policies refuse a change
+  to the rendered `Gateway`, `HTTPRoute` and `EnvoyFilter`, to the spec of
+  the gateway's `Service`, and to a policy that reaches the gateway pods.
+  An edit of another rendered object is stopped by Template Operator's
+  strict sync alone, for example of the ConfigMaps `mto-api-gateway-infra`
+  and `mto-api-gateway-waypoint-infra`, whose patches istiod applies to the
+  gateway's and the waypoint's Deployments. Keep Template Operator's
+  admission webhook in place.
+- **Istio `Gateway` objects outside tenant namespaces.** On Istio 1.30
+  and earlier, istiod adds an Istio `Gateway` from any namespace to every
+  gateway pod its selector matches. Admission checks only tenant
+  namespaces, so a user who may write an Istio `Gateway` in another
+  namespace could reach a tenant's gateway. Set
+  `PILOT_SCOPE_GATEWAY_TO_NAMESPACE=true` on istiod when every Istio
+  `Gateway` of the platform is in the namespace of the pods it selects,
+  or limit who may write Istio `Gateway` objects. Not tested on the lab.
+- **Kubernetes `Ingress` and the mesh.** istiod serves an `Ingress` of its
+  class (`istio` by default) on the platform's Istio ingress, and calls
+  from there skip the backend lock. Admission refuses a team's `Ingress`
+  whose class is in `admission.ingressClasses`. An `Ingress` with no class
+  passes: istiod ignores it in its default mode, `STRICT`. The guard does
+  not cover `DEFAULT` mode: there istiod also serves an `Ingress` with no
+  class, or of a class that does not exist, and admission can't see which
+  classes exist. Keep the mode `STRICT`, or set
+  `meshConfig.ingressControllerMode: OFF` if the platform uses no `Ingress`
+  through Istio. The lab tests the refusal, not istiod serving such an
+  `Ingress`.
+- **A shared ingress for teams' `VirtualService`s.** A gateway's calls
+  skip the backends' waypoint. A gateway in
+  `admission.virtualServiceGateways` therefore lets every team publish
+  any Service of the cluster through it, past the backend locks, other
+  tenants' too. The label `istio.io/ingress-use-waypoint=true` on every
+  tenant namespace (Istio 1.25 or later reads it there) sends the gateway's
+  calls through the waypoint, but it does not close the path: a team can
+  bind its `VirtualService` to a Service of its own, and route that
+  Service on to another backend from its own waypoint. A lock's open paths
+  stay open too. List a gateway only if the platform accepts this. Not
+  tested on the lab.
+- **A waypoint the extension did not make.** For a namespace in
+  `backendLock.existingWaypoints`, the waypoint keeps its own name. The
+  exec, token and workload checks guard only pods and service accounts
+  named `mto-api-*`, so they do not protect that waypoint.
+- **Custom roles and pods outside capture.** A role that may update
+  `pods/status`, `services/status` or `ingresses/status` can change the
+  object's labels and annotations, and the policies do not check it. A pod with `hostNetwork: true` is never captured by the
+  mesh; OpenShift's `restricted` SCC and Kubernetes' Pod Security
+  `baseline` level refuse it. Kubernetes' and OpenShift's default tenant
+  roles grant neither.
+- **Endpoints of the gateway's Service.** A role that may write
+  `EndpointSlice` objects in a tenant namespace could add an address to the
+  gateway's Service. Kubernetes' default roles do not grant this. On
+  OpenShift, check a tenant role:
+  `oc auth can-i create endpointslices.discovery.k8s.io -n <tenant namespace> --as <tenant user>`.
+- **Tokens on OpenShift.** Admission refuses a token for a service account
+  named `mto-api-*`, except from a node's kubelet. If an OpenShift
+  controller (for example the one that makes image pull secrets) asks for
+  one, it is refused and logs errors. Not tested on OpenShift yet: look for
+  these errors on the first run.
+- **Labels on every pod.** The admission policy knows the label keys of
+  the gateway pods. If the cluster puts a label on every pod (for example a
+  mutating policy that adds a cost centre), a team's policy that selects
+  pods by that label alone selects the gateway too. List such keys in
+  `admission.extraGatewayPodLabelKeys`. To see the keys of a gateway's pods:
+  `oc get pods -n <gateway namespace> -l gateway.networking.k8s.io/gateway-name=mto-api-gateway -o jsonpath='{.items[0].metadata.labels}'`.
+- **Rollback to drop 2.** Drop 2 knows only the version `1.0.0`. Before a
+  rollback to drop 2, move every tenant back to `1.0.0`: a tenant on
+  `1.1.0` loses its gateway otherwise. The preflight checks a rollback only
+  to drop 3 or later.
 - **Hosts on the router.** A tenant user who may make `Route`s with a host
   of their choice can make one for another tenant's API host before that
   API is published. The router keeps the oldest `Route` for a host, so the
@@ -303,24 +483,37 @@ the output to the team that builds the extension.
   then get one for another tenant's API host. Use an issuer that signs only
   each tenant's own names (for example with cert-manager's approver policy),
   or the certificates the platform provides as Secrets.
-- **Team routes.** A team may make its own `HTTPRoute` to its tenant's
-  gateway. Such a route can't skip the token check or the API rules, but it
-  can add header filters to an API's host and path. Admission refuses these
-  routes in a later drop (story G.23).
-- **The backend lock.** Only callers in the mesh that use the Service pass
-  the waypoint. A pod outside the mesh, or a call to a pod's IP address,
-  reaches the backend directly. The platform can refuse callers outside the
+- **The backend lock.** Only callers in the ambient mesh that use the
+  Service pass the waypoint. A pod outside the mesh, or a call to a pod's
+  IP address, reaches the backend directly. So does a pod with a sidecar,
+  in any namespace: a sidecar sends a call straight to the backend's pods,
+  with a valid mesh identity, so STRICT mTLS lets it in too. Keep sidecars
+  out of the mesh where locked backends run. The platform can refuse callers outside the
   mesh with STRICT mTLS for a tenant (`backendLock.strictMtlsTenants`), but
   then a scraper outside the mesh can't read the backend's `/metrics`
-  either. Admission does not refuse the waypoint labels on a team's Service
-  or pod yet (story G.8). An API whose Service carries one is not served,
-  and the tenant's status lists it under `lockBypass`; a pod's labels are
-  not checked.
+  either. Admission refuses the waypoint labels on a team's Service or pod
+  (story G.8), and `gateway.istio.io/managed` too: Istio sends no call to a
+  Service with that label through a waypoint. An API whose Service carried
+  one before the install is not served, and the tenant's status lists it
+  under `lockBypass`. The lock is on the API's Service by name: a second
+  Service of the team that selects the same pods has no lock. A waypoint
+  also sends a call straight to the pods of the Service it routes to: a
+  team's `VirtualService` that routes its own Service to another
+  backend, at its own waypoint, skips that backend's lock. Callers that
+  use these paths reach the backend past the lock, as a call to a pod's
+  address does: the backend must not trust a call that did not come
+  through the gateway.
   The lock also does not hold while a new waypoint starts: Istio then sends
   the calls straight to the Service, and the tenant's status lists it in
-  `lockNotReady` until the waypoint is ready. A waypoint that is down (no
+  `lockNotReady` until the waypoint is ready. Admission refuses a waypoint
+  scaled to 0 or paused, but a team can still keep a new waypoint from
+  getting ready in other ways, for example with a `NetworkPolicy` that
+  stops it from reaching istiod, or with a finalizer of its own on the
+  waypoint's Deployment and then a foreground delete; then the lock stays
+  off, and `lockNotReady` keeps listing it. A waypoint that is down (no
   ready pod) is the other way round: other pods' calls to the namespace's
-  Services fail, and calls through the gateway still work. Turn on
+  Services fail, and calls through the gateway still work (unless the
+  namespace has the label `istio.io/ingress-use-waypoint=true`). Turn on
   `monitoring.waypointAlert` to get an alert for it. An
   API on a headless Service (`clusterIP: None`) is not served, because its
   callers go to the pods' addresses and skip the waypoint; the tenant's
@@ -345,6 +538,13 @@ the output to the team that builds the extension.
   to a header, the gateway no longer removes a caller's own copy of that
   header. A backend that still trusts the header must stop at the same
   time, or the platform adds the name to `headers.removed`.
+- **The preflight on OpenShift.** The preflight `Job` ran on the kind lab
+  with a public image that has `kubectl`. Its default image, the cluster's
+  `cli` image, was not run yet. When the image can't be pulled, the install
+  stops; set `preflight.image`, or `preflight.enabled: false` for a test.
+- **A move to another Istio revision.** `gateway.meshRevision` puts the
+  label `istio.io/rev` on the tenant's `Gateway`. The render is tested; a
+  move between two control planes was not run, because the kind lab has one.
 - **Number of requests.** All tenants share one `api` Template, and the
   refusals of every tenant's requests are in it. Very many refused requests
   of one tenant (more than about 1,000) can make it too large, and then no
@@ -356,6 +556,12 @@ the output to the team that builds the extension.
   gateway, so a cluster has a little under 500 such tenants. A tenant's child
   makes about one object per API, so a tenant has a few hundred APIs. Over
   the limit, the new tenant or API is not served (design §12).
+- **A gateway's `Programmed` status after a slow start.** When a tenant's
+  gateway comes back (its request deleted and made again) and its pods start
+  late, for example because a quota webhook is slow, Istio 1.30.8 can keep
+  `Programmed=False` (`AddressNotAssigned`, "no instances found") after the
+  pods run. The gateway serves all the same. Check that its pods are ready and
+  call an API; do not wait on `Programmed` alone.
 
 ## 7. Remove it
 

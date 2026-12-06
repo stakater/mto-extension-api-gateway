@@ -86,9 +86,13 @@ platform may also trust several issuers, or give a tenant its own
 | `AuthorizationPolicy` | `ratelimit` in `mto-api-gateways` | `ALLOW` with no rules: it matches no call, so the service is closed until a tenant's child adds its gateway (`mto-api-gateway-ratelimit-<tenant>`, §3.3). No other pod can use up a tenant's counters |
 | `ConfigMap` | `ratelimit-config-<hash>` | the tier configuration, from bootstrap values, immutable. The name carries a hash of the content, so a change of the limits creates a new `ConfigMap` and rolls the pods at once, as today's chart does. The service could reload the file itself, but only after the kubelet syncs it, up to about 90 s later (S1) |
 | `PrometheusRule` | `mto-api-gateway-waypoints` in `mto-api-gateways` | only with `monitoring.waypointAlert.enabled` (default off): the alert `MtoApiGatewayWaypointDown` when the Deployment of a namespace's waypoint has no available pod for `for` (5m), from kube-state-metrics. Then other pods' calls to that namespace's Services fail (ADR-0007). The Prometheus that evaluates it must read kube-state-metrics for every tenant namespace; not tested on OpenShift yet |
-| `Job` (Helm hook) | `mto-api-gateway-preflight` | the live preflight, before every install, upgrade and Argo CD sync (§9, H3) |
+| `Job` (Helm hook) | `mto-api-gateway-preflight` | the live preflight, before every install, upgrade, rollback and Argo CD sync (§9, H3) |
 | `ClusterRole` | `mto-api-gateway-templateinstance-edit` | create, change and delete `TemplateInstance`s, labelled `aggregate-to-edit` and `aggregate-to-admin`: the Multi-Tenant Operator binds tenant editors and owners to `edit` and `admin`, which have no such right otherwise (T11) |
-| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenants` | what tenant users may not do to a gateway (ADR-0008) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-kinds` | in a tenant namespace, only Template Operator and the mesh's control plane create a Gateway API object (a `Gateway`, a route, a `ListenerSet`), an `EnvoyFilter`, Istio `Gateway`, `WasmPlugin` or `TrafficExtension`, or change its spec, labels or annotations; a `VirtualService` binds only to the mesh or to a gateway in `admission.virtualServiceGateways`, and names no Service `mto-api-*` (by name or by a wildcard host: a waypoint would apply it to the gateway's Service); no `Ingress` uses a class in `admission.ingressClasses` (istiod would serve it on the platform's Istio ingress, past the backend lock). Cluster-wide objects (a `GatewayClass`) are not checked (ADR-0008, G.8) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-policies` | in a tenant namespace, an `AuthorizationPolicy` (other than `DENY`, `AUDIT` or an `ALLOW` with no rules), `RequestAuthentication`, `Telemetry` or `ProxyConfig` from anyone but Template Operator and the mesh's control plane may not apply to a gateway pod: no target and no selector, a selector made only of the gateway pods' label keys, a `Gateway` target, or a target Service `mto-api-*` (a waypoint may serve the gateway's Service). Measured on the kind lab (`check_namespace_allow`): a namespace-wide `ALLOW` lets a token for another API through the gateway. In a tenant of `backendLock.strictMtlsTenants`, a `PeerAuthentication` that selects workloads is `STRICT` on every port: Istio uses the oldest one for a pod (G.8) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-workloads` | in a tenant namespace, no pod or workload runs as a service account named `mto-api-*` (the gateway's and the waypoint's identities) or changes the pod template of one that does (a rolling restart passes); no pod is labelled `istio.io/dataplane-mode=none`, or labelled or annotated `sidecar.istio.io/inject=true`, or gets a new `istio.io/rev`, or is annotated `ambient.istio.io/bypass-inbound-capture`, `istio.io/reroute-virtual-interfaces` or `sidecar.istio.io/status` (each takes the pod out of ambient capture); no pod or Service gets `istio.io/use-waypoint`, `istio.io/use-waypoint-namespace`, `gateway.istio.io/managed` (Istio sends no call to a Service with it through a waypoint), `istio.io/ingress-use-waypoint` other than `true` (an Istio ingress gateway's calls skip the waypoint; removing a `true` one too), `gateway.networking.k8s.io/gateway-name` or `istio.io/gateway-name` (a gateway's Service selects its pods by it); nobody creates a Service named `mto-api-*` or changes its spec, or creates a Deployment named `mto-api-*` (istiod makes them, and does not take over one it did not make), or removes or changes the label `gateway.istio.io/managed` of such a Service or Deployment; nobody scales the waypoint `mto-api-gateway-waypoint` to 0 or pauses it (a new waypoint with no ready pod leaves the lock off). Template Operator, Kubernetes' controllers (`admission.workloadControllers`) and the mesh's control plane pass (G.8) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-exec` | no exec, attach, port-forward or debug container into a pod named `mto-api-*` in a tenant namespace, except for a user who may change admission policy bindings (G.8) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-tokens` | no token for a service account named `mto-api-*` in a tenant namespace, by a `TokenRequest` or a token `Secret`, except by a node's kubelet (G.8) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-reserved-names` | in a tenant namespace, only Template Operator creates an object named `mto-api-*`, or one of the extension's kinds named `api.<api>` or `api.<api>.external`: an object made in advance is never taken over, so it would stay in the extension's place |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-no-adoption` | refuses any update that adds the label `api-gateway.stakater.com/managed` to an object without it, so Template Operator never takes over a live object (ADR-0001, T10); applied before the parent `TemplateInstance` |
 
@@ -618,10 +622,10 @@ The tenant's child renders `mto-api-gateway-apis` in the gateway's namespace:
 |---|---|
 | `apis` | each API that serves: its URL and operations, the rule `api.<tenant>.<api>`, a backend outside the cluster with its TLS mode (ADR-0014), and its rate limit (ADR-0004) |
 | `refused` | each API that does not serve, with the reason: an invalid parameter; an API name the tenant already uses (the oldest instance keeps it); a path that overlaps another API's on one host (ADR-0005); a route that is not an API on its host and path (it could get the API's calls); a backend that is an `ExternalName` Service the extension didn't make (ADR-0014) |
-| `notApis` | routes attached to the tenant gateway that no `api` instance made, written by an admin or before admission: no API rule allows them, so they serve nothing. A route with no host names is on every host of the gateway. A route an `api` instance made (it has the extension's label, which only Template Operator sets) is never one, also before the parent has checked its new instance |
+| `notApis` | routes attached to the tenant gateway that no `api` instance made, written before the admission of story G.8 (since then only Template Operator writes a route in a tenant namespace): no API rule allows them, so they serve nothing. A route with no host names is on every host of the gateway. A route an `api` instance made (it has the extension's label, which only Template Operator sets) is never one, also before the parent has checked its new instance |
 | `invalid` | APIs whose backend Service is missing in their namespace or lacks the port (their calls fail until it is fixed); for a tenant with STRICT mTLS, a Service with no selector (ADR-0007, G.4) |
 | `outsideMesh` | APIs whose namespace matches none of the mesh's discovery selectors (`istio.discoverySelectors`): Istio ignores their route and Service, so they serve nothing (M5); the gateway's own namespace too. With the lock on, also a namespace without the ambient label or whose `istio.io/use-waypoint` doesn't name `mto-api-gateway-waypoint` or its `existingWaypoints` entry (ADR-0007, G.4) |
-| `lockBypass` | a backend Service that carries `istio.io/use-waypoint` or `istio.io/use-waypoint-namespace` (set before admission, or by an admin): its API serves nothing (ADR-0007, ADR-0008, G.4). The pods' labels are not checked; admission refuses them (G.8) |
+| `lockBypass` | a backend Service that carries `istio.io/use-waypoint`, `istio.io/use-waypoint-namespace` or `gateway.istio.io/managed` (set before the admission of story G.8): its API serves nothing (ADR-0007, ADR-0008, G.4). The pods' labels are not checked; admission refuses them (G.8) |
 | `lockNotReady` | a locked Service that Istio has not bound to its waypoint yet (its condition `istio.io/WaypointBound` is not `True`): calls to it skip the lock until Istio does. Listed, not held back: holding the API would not stop those calls (ADR-0007). Template Operator reads the Service's status again, so the line goes when Istio binds it |
 | `idleWaypoints` | a waypoint kept because the namespace's label still names it, though no locked API is left there (ADR-0007, G.4) |
 | `unlocked` | APIs whose team turned the backend lock off, and refused `"off"` settings with the reason (ADR-0007, G.4) |
@@ -694,9 +698,11 @@ spec:
        fails the render, and the error names it. A plain `helm template`
        passes `--api-versions`, as the render tests do.
     1. **Live state**, by the hook `Job` `mto-api-gateway-preflight`
-       (`pre-install,pre-upgrade`; Argo CD runs it as `PreSync` on every sync,
-       H3), with read-only access: the GatewayClass `istio` exists and is
-       accepted; Service Mesh, the Gateway API and Template Operator are at
+       (`pre-install,pre-upgrade,pre-rollback`; Argo CD runs it as `PreSync` on every sync,
+       H3), with read-only access. Built (G.28): every gateway request,
+       but one being deleted, names a version this install allows; the log
+       names each tenant and request that does not. Planned (G.6): the
+       GatewayClass `istio` exists and is accepted; Service Mesh, the Gateway API and Template Operator are at
        or above their floors in [`support-matrix.md`](support-matrix.md);
        istiod reloads keys every 3 minutes (M19); the Redis password Secret
        exists; `mto-api-gateways` has the mesh's discovery and ambient
@@ -709,7 +715,7 @@ spec:
        which stops the install or the sync; its log names each missing
        piece, and each object with a reserved name that the extension
        didn't render. `preflight.enabled` (default
-       on) and `preflight.image` are platform values.
+       on), `preflight.image` and `preflight.runAsUser` are platform values.
 
   The hook belongs to the bootstrap chart only. A Template never carries a
   Helm hook: Template Operator runs none (issue #6).
@@ -930,8 +936,9 @@ spec:
 Admission refuses a gateway request with no `version`, or with a version not in
 `versions.allowed`, so a wrong version never reaches Template Operator and
 never removes a gateway. The ConfigMap `mto-api-gateway-versions` in
-`mto-api-gateways` lists each tenant and its version; a tenant's status
-ConfigMap warns when its version is the oldest allowed one. For a
+`mto-api-gateways` lists each tenant and its version. A warning in a
+tenant's status when its version is the oldest allowed one is not built
+yet: it comes with the first release that drops a version. For a
 security fix, the platform tells the teams on the affected versions, with a
 deadline. The platform never moves a team.
 

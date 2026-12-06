@@ -17,6 +17,11 @@
 {{- $label := $p.tenantLabelKey }}
 {{- $base := $p.baseDomain }}
 {{- $tenant := toString (index $p.tenantOf $ns | default "") }}
+{{- $version := toString $p.version }}
+{{- /* Version 1.1.0 and later (ADR-0015): every object a version renders
+       carries the label api-gateway.stakater.com/version. Version 1.0.0
+       renders exactly as before. */ -}}
+{{- $v11 := and (has $version (default list $p.versionsShipped)) (semverCompare ">=1.1.0" $version) }}
 {{- $me := printf "%s/%s" $ns $name }}
 {{- $owner := toString (index $p.owner $tenant | default "") }}
 {{- $why := "" }}
@@ -24,9 +29,11 @@
 {{- $why = printf "namespace %s does not belong to a tenant that may request an API gateway" $ns }}
 {{- else if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name)) (gt (len $name) 63) }}
 {{- $why = "the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)" }}
-{{- else if not (has (toString $p.version) $p.versionsAllowed) }}
-{{- /* The value is not quoted back: it may have been read with valueFrom. */ -}}
-{{- $why = printf "the version is not one the platform allows (%s)" (join ", " $p.versionsAllowed) }}
+{{- else if not (has $version (default list $p.versionsShipped)) }}
+{{- /* The value is not quoted back: it may have been read with valueFrom. A
+       shipped version the platform no longer allows still renders (with a
+       notice), so a narrowed list never removes a gateway. */ -}}
+{{- $why = printf "the version is not one this release ships (%s)" (join ", " (default list $p.versionsShipped)) }}
 {{- else if ne $owner $me }}
 {{- $why = printf "tenant %s already has its API gateway, from TemplateInstance %s; a tenant has one" $tenant (default "(none yet: the platform has not seen this request; it retries)" $owner) }}
 {{- end }}
@@ -53,7 +60,8 @@ metadata:
   name: {{ printf "mto-api-gateway-status.%s" $name | quote }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
 data:
   {{- if $why }}
   status: refused
@@ -64,6 +72,12 @@ data:
   gateway: mto-api-gateway
   version: {{ toString $p.version | quote }}
   hostnames: {{ join "," $hosts | quote }}
+  {{- if not (has $version $p.versionsAllowed) }}
+  notice: {{ printf "version %s is no longer allowed by the platform: move to one of %s" $version (join ", " $p.versionsAllowed) | quote }}
+  {{- end }}
+  {{- if $v11 }}
+  versionsAllowed: {{ join "," $p.versionsAllowed | quote }}
+  {{- end }}
   {{- end }}
 {{- if not $why }}
 ---
@@ -74,7 +88,12 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     {{ $label }}: {{ $tenant | quote }}
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
+    {{- with index (default dict $p.meshRevisions) $tenant | default (index (default dict $p.meshRevisions) "*") }}
+    {{- /* The mesh revision that runs this gateway (M22, ADR-0015). */}}
+    istio.io/rev: {{ . | quote }}
+    {{- end }}
   annotations:
     # On the Gateway itself: Istio ignores it in infrastructure (M13). No
     # tenant gets a load balancer; callers come through the entry point.
@@ -124,7 +143,8 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     {{ $label }}: {{ $tenant | quote }}
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
 data:
   horizontalPodAutoscaler: |
     spec:
@@ -150,7 +170,8 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     {{ $label }}: {{ $tenant | quote }}
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
 spec:
   secretName: {{ $l.secret | quote }}
   dnsNames:

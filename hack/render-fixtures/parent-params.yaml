@@ -72,7 +72,7 @@ parameters:
     # (resolved-n1234.a.yaml) never shows
     - metadata: { name: a, namespace: n1234, creationTimestamp: "2026-11-05T10:00:00Z" }
       spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: claimHeaders, valueFrom: { configMapKeyRef: { name: other, key: k, namespace: team-a-dev } } }] }
-    # the oldest request of tenant 1234, but its version is not allowed: refused
+    # the oldest request of tenant 1234, but the release ships no version 9.9.9: refused
     - metadata: { name: c, namespace: n1234, creationTimestamp: "2026-10-01T10:00:00Z" }
       spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "9.9.9" }] }
     # not a tenant namespace, or a skipped tenant's namespace: refused

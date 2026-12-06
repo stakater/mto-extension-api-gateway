@@ -134,8 +134,12 @@
 {{- $_ := set $refusedRequests $id (printf "namespace %s does not belong to a tenant that may request an API gateway" $r.ns) }}
 {{- else if or (not (regexMatch $dnsLabel $r.name)) (gt (len $r.name) 63) }}
 {{- $_ := set $refusedRequests $id "the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)" }}
-{{- else if not (has $r.version $.parameters.versionsAllowed) }}
-{{- $_ := set $refusedRequests $id (printf "version %q is not one the platform allows (%s)" (trunc 80 $r.version) (join ", " $.parameters.versionsAllowed)) }}
+{{- else if not (has $r.version $.parameters.versionsShipped) }}
+{{- /* A version this release ships stays valid when the platform no longer
+       allows it: admission refuses it on a new or changed request, and the
+       preflight refuses the install, so an owner never loses its gateway to
+       a narrowed list (it is listed in mto-api-gateway-versions). */ -}}
+{{- $_ := set $refusedRequests $id (printf "version %q is not one this release ships (%s)" (trunc 80 $r.version) (join ", " $.parameters.versionsShipped)) }}
 {{- else if or (not (hasKey $owner $t)) (lt $r.ts (get $ownerTs $t)) (and (eq $r.ts (get $ownerTs $t)) (lt $id (get $owner $t))) }}
 {{- $_ := set $owner $t $id }}
 {{- $_ := set $ownerTs $t $r.ts }}
@@ -374,6 +378,19 @@
 {{- end }}
 {{- $_ := set $skipped $k $why }}
 {{- end }}
+{{- /* Each tenant's version (ADR-0015): the one its owner request names. A
+       version the platform no longer allows is marked. */}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mto-api-gateway-versions
+  namespace: {{ $ns }}
+data:
+  {{- range $t := keys $ownerVersion | sortAlpha }}
+  {{- $v := get $ownerVersion $t }}
+  {{ $t | quote }}: {{ if has $v $.parameters.versionsAllowed }}{{ $v | quote }}{{ else }}{{ printf "%s (no longer allowed: move to one of %s)" $v (join ", " $.parameters.versionsAllowed) | quote }}{{ end }}
+  {{- end }}
 {{- if $skipped }}
 ---
 apiVersion: v1
@@ -422,6 +439,14 @@ spec:
     - name: versionsAllowed
       type: array
       value: {{ toJson .parameters.versionsAllowed }}
+      disableOverride: true
+    - name: versionsShipped
+      type: array
+      value: {{ toJson .parameters.versionsShipped }}
+      disableOverride: true
+    - name: meshRevisions
+      type: object
+      value: {{ toJson .parameters.meshRevisions }}
       disableOverride: true
     - name: tenantOf
       type: object
@@ -497,6 +522,10 @@ spec:
     - name: gatewayOf
       type: object
       value: {{ toJson $gatewayOf }}
+      disableOverride: true
+    - name: tenantVersion
+      type: object
+      value: {{ toJson $ownerVersion }}
       disableOverride: true
     - name: hostsOf
       type: object

@@ -44,6 +44,12 @@
 {{- $p := .parameters }}
 {{- $gwNs := $p.gatewayNamespace }}
 {{- $tenant := $p.tenant }}
+{{- /* This child Template's own version, set by the chart (templates/35-policy-template.yaml). */ -}}
+{{- $version := toString $p.templateVersion }}
+{{- /* Version 1.1.0 and later (ADR-0015): every object a version renders
+       carries the label api-gateway.stakater.com/version. Version 1.0.0
+       renders exactly as before. */ -}}
+{{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
 {{- $label := $p.tenantLabelKey }}
 {{- $allowedClaim := $p.claims.allowedApis }}
 {{- $callerClaim := $p.claims.caller }}
@@ -282,7 +288,7 @@
 {{- else if $svc }}
 {{- $sl := dig "metadata" "labels" dict $svc }}
 {{- $bypass := list }}
-{{- range $k := list "istio.io/use-waypoint" "istio.io/use-waypoint-namespace" }}{{ if hasKey $sl $k }}{{ $bypass = append $bypass (printf "%s=%s" $k (toString (get $sl $k))) }}{{ end }}{{ end }}
+{{- range $k := list "istio.io/use-waypoint" "istio.io/use-waypoint-namespace" "gateway.istio.io/managed" }}{{ if hasKey $sl $k }}{{ $bypass = append $bypass (printf "%s=%s" $k (toString (get $sl $k))) }}{{ end }}{{ end }}
 {{- if $bypass }}
 {{- $lockBypassLines = append $lockBypassLines (regexReplaceAll "[[:cntrl:]]+" (printf "%s: the Service %s carries %s, so its calls may skip the waypoint" $aid $a.service (trunc 300 (join ", " $bypass))) " ") }}
 {{- $_ := set $withheld $aid (printf "the Service %s carries a waypoint label of its own, so its calls may skip the backend lock: the API is not served until the label goes (ADR-0007)" $a.service) }}
@@ -338,7 +344,8 @@ metadata:
   name: mto-api-gateway-jwt
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   targetRefs:
@@ -377,7 +384,8 @@ metadata:
   name: mto-api-gateway-strip-headers
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   workloadSelector:
@@ -412,7 +420,8 @@ metadata:
   name: mto-api-gateway-correlation-id
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   workloadSelector:
@@ -443,7 +452,8 @@ metadata:
   name: mto-api-gateway-telemetry
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   selector:
@@ -483,7 +493,8 @@ metadata:
   name: {{ printf "mto-api-gateway-ratelimit-%s" $tenant | quote }}
   namespace: {{ $p.rateLimit.namespace | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   selector:
@@ -506,7 +517,8 @@ metadata:
   name: mto-api-gateway-ratelimit
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   workloadSelector:
@@ -611,7 +623,8 @@ metadata:
   name: {{ printf "api.%s" $a.name | quote }}
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/api: {{ printf "%s/%s" $a.namespace $a.name | quote }}
@@ -667,7 +680,8 @@ metadata:
   name: {{ printf "api.%s.external" $a.name | quote }}
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/api: {{ printf "%s/%s" $a.namespace $a.name | quote }}
@@ -688,7 +702,8 @@ metadata:
   name: {{ printf "api.%s.external" $a.name | quote }}
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/api: {{ printf "%s/%s" $a.namespace $a.name | quote }}
@@ -718,7 +733,8 @@ metadata:
   name: {{ printf "mto-api-route-%s" (sha256sum $a.host | trunc 10) | quote }}
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/host: {{ $a.host | quote }}
@@ -775,7 +791,8 @@ metadata:
   name: mto-api-gateway
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   selector:
@@ -796,7 +813,8 @@ metadata:
   name: mto-api-gateway-waypoint-infra
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 data:
   horizontalPodAutoscaler: |
@@ -820,7 +838,8 @@ metadata:
   name: {{ $ourWp }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
     istio.io/waypoint-for: service
 spec:
@@ -851,7 +870,8 @@ metadata:
   name: {{ $ourWp }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 spec:
   selector:
@@ -874,7 +894,8 @@ metadata:
   name: {{ printf "mto-api-gateway-lock-%s" $sn | quote }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/apis: {{ get $lockedSvcs $sk | sortAlpha | join ", " | quote }}
@@ -905,7 +926,8 @@ metadata:
   name: {{ printf "mto-api-gateway-lock-%s" $sn | quote }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/apis: {{ get $lockedSvcs $sk | sortAlpha | join ", " | quote }}
@@ -924,7 +946,8 @@ metadata:
   name: mto-api-gateway-apis
   namespace: {{ $gwNs | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
 data:
   tenant: {{ $tenant | quote }}

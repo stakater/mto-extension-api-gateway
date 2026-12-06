@@ -17,6 +17,12 @@
 {{- $name := toString .instance.name }}
 {{- $label := $p.tenantLabelKey }}
 {{- $tenant := toString (index $p.tenantOf $ns | default "") }}
+{{- /* The tenant's version: the one its gateway request names (from the parent). */ -}}
+{{- $version := toString (index (default dict $p.tenantVersion) $tenant | default "") }}
+{{- /* Version 1.1.0 and later (ADR-0015): every object a version renders
+       carries the label api-gateway.stakater.com/version. Version 1.0.0
+       renders exactly as before. */ -}}
+{{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
 {{- $gwNs := "" }}
 {{- $hosts := list }}
 {{- $allowed := list }}
@@ -46,7 +52,8 @@ metadata:
   name: {{ printf "api.%s" $name | quote }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
 data:
   {{- if $why }}
   status: refused
@@ -84,7 +91,8 @@ metadata:
   name: {{ $backend | quote }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/api: {{ $name | quote }}
@@ -104,7 +112,8 @@ metadata:
   name: {{ printf "api.%s" $name | quote }}
   namespace: {{ $ns | quote }}
   labels:
-    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/managed: "true"{{ if $v11 }}
+    api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
     {{ $label }}: {{ $tenant | quote }}
   annotations:
     api-gateway.stakater.com/api: {{ $name | quote }}

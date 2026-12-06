@@ -4,4 +4,4 @@
 bin/
 __pycache__/
 node_modules/
-hack/lab/.state/
+hack/lab/.state
