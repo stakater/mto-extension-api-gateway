@@ -119,9 +119,12 @@ caller got `401` for more than a minute.
 The table is one run. In 2 of 4 runs, one call in the phase "key 2
 published" got `503`, not `200`: "upstream connect error or
 disconnect/reset before headers. reset reason: connection termination". It
-came about 25 s after the gateways got the new key set from istiod. It is
-not a refused token, and no other phase had it. The cause is not known yet.
-Expect that a key change may fail a single call, and let callers retry.
+is not a refused token, and the key change did not cause it. The lab's
+backend closes a connection after 5 s with no call, and the gateway keeps
+an idle connection open longer. A call that comes in the same moment as the
+close gets `503`. The same `503` comes with no key change
+([drop 4 validation, The keep-alive race](validation/drop-4.md#the-keep-alive-race)).
+A key change by overlap refuses no token.
 
 Not tested: the Red Hat build of Keycloak (it uses the same realm format, but
 the lab runs upstream Keycloak), a Keycloak with several pods and a shared

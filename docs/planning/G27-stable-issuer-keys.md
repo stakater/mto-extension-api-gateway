@@ -77,6 +77,9 @@ so no golden change and no Chart.yaml bump; docs updated
 `hack/lab/lab.sh chart-test --only keys` passes on the kind lab, with the
 control refusing calls.
 
-Open: in 2 of 4 lab runs, one call got `503` (not `401`) after key 2 was
-published; the row "key 2 published" failed. The cause is not known yet
-(`docs/issuer-keys.md`, What was tested).
+Found after the first lab runs: in 2 of 4 runs, one call got `503` (not
+`401`) after key 2 was published, and the row "key 2 published" failed. The
+key change did not cause it. It is a race between the gateway's kept
+connection and the lab backend's 5 s idle timeout, and it comes with no key
+change (`docs/validation/drop-4.md`, The keep-alive race). Open: which fix
+the extension uses, if any. Until then, this row can fail.

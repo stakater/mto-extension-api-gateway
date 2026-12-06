@@ -104,11 +104,10 @@ fail.
 
 One row failed in the last run: while key 2 was published, 1 call of 198 got
 `503`, not `200`. The gateway said "upstream connect error or
-disconnect/reset before headers. reset reason: connection termination". It
-came 24 s after istiod read the new key set and pushed new configuration to
-every gateway. In 4 runs, this happened in 2 runs, once each, always in this
-phase. It is not a refused token. Its exact cause is not known yet: no pod
-started or stopped at that time, and the waypoints do not carry the keys.
+disconnect/reset before headers. reset reason: connection termination". In
+4 runs, this happened in 2 runs, once each, always in this phase. It is not
+a refused token, and the key change did not cause it: the same `503` comes
+with no key change ([The keep-alive race](#the-keep-alive-race)).
 
 ![G.27 on the kind lab](../images/drop-4/d4-04-keys-lab.png)
 
@@ -124,6 +123,63 @@ lists each row and what was done.
 
 ![Every older lab check](../images/drop-4/d4-05-full-run.png)
 
+## The keep-alive race
+
+The `503` in the G.27 run is a race between the gateway and the lab's
+backend. The backend (go-httpbin) closes a connection after 5 s with no
+call. The gateway keeps an idle connection to a backend open for 1 hour
+(Istio's default) and sends the next call on it. When a call comes in the
+same moment as the backend's close, the connection breaks under the call.
+The gateway does not send the call again, and answers `503`. For the failed
+call, the gateway counted one `503` with the flag `UC` (the upstream closed
+the connection), and ztunnel logged the end of that gateway's connection to
+`orders` in the same second as the call (the check logs the time of a
+failed call to the second).
+
+The test: with no key change, a client sends calls on one kept-open
+connection to one gateway pod, with a pause of about 5 s after each answer.
+Each run had two clients, one for each gateway pod. Every row but the last
+came from a scratch client; the last row came from
+`hack/lab/lib/client.py keep` with a pause range, which does the same. For the three runs with a fix, the lab
+changed only the team-y gateway: the retry with a lab-only `EnvoyFilter` in
+Istio's root namespace (the admission policy refuses one in a tenant
+namespace), the idle timeout with a `DestinationRule` for `orders`. The lab
+took each change away after its run.
+
+| Gateway | Pause | Calls | `503` | Calls the backend got twice |
+|---|---|---|---|---|
+| Istio's defaults | 4.93–5.03 s | 300 | 17, all with a pause of 4.977–4.998 s | 0 |
+| retry on `reset-before-request` | 4.97–5.00 s | 200 | 31 | 0 |
+| retry on `reset` | 4.97–5.00 s | 200 | 0 | 43 |
+| idle timeout 4 s (`DestinationRule`) | 4.97–5.00 s | 100 | 0 | 0 |
+| idle timeout 4 s (`DestinationRule`) | 3.97–4.03 s | 110 | 0 | 0 |
+| Istio's defaults, `client.py keep` | 4.97–5.00 s | 200 | 43, all with a pause of 4.975–5.000 s | 0 |
+
+![The keep-alive race on the kind lab](../images/drop-4/d4-06-keepalive-race.png)
+
+What the test shows:
+
+- The key change is not the cause. The `503` comes when the pause on one
+  connection is just under the backend's idle timeout. The keys check calls
+  once a second through two gateway pods with two workers each, so such a
+  pause is rare there. "Key 2 published" is the longest phase that the
+  check counts, so it got the race most often.
+- A retry on `reset-before-request` does not help. The gateway has sent the
+  call when the close comes, so the call does not count as "not sent".
+- A retry on `reset` removes the `503`. But it also sends a call again when
+  the backend closed the connection after it got the call. So it is safe
+  only for calls that may be sent twice, for example `GET`.
+- An idle timeout on the gateway that is shorter than the backend's removes
+  the race, because the gateway closes the connection first. It must be
+  shorter than the idle timeout of every backend behind the gateway. A pause
+  near the gateway's own timeout (3.97–4.03 s) gave no `503`.
+
+The extension sets neither a retry on `reset` nor an idle timeout today. A
+`DestinationRule` for one backend, in the API's namespace, sets that
+backend's idle timeout, as in the test. The admission policy allows one
+whose name is not reserved; whether a team's own role may make it is not
+tested.
+
 ## What is not tested yet
 
 - **OpenShift.** Every live check ran on kind, with the OpenShift router
@@ -137,9 +193,10 @@ lists each row and what was done.
   ([test-cluster.md](../test-cluster.md#6-known-limits)).
 - **A `Route` the router does not admit.** The request's status does not
   show it yet (story G.6).
-- **The `503` after a key publish.** The cause of the one `503` above is
-  open. A retry on a reset before headers, for calls that are safe to send
-  again, may remove it; that is not built or tested.
+- **A fix for the keep-alive race in the extension.** The lab tested a
+  retry and an idle timeout on the kind lab's Istio, not on OpenShift
+  Service Mesh. Which fix the extension uses, if any, is not decided. Until
+  then, `chart-test --only keys` can fail one row with this `503`.
 - **The Red Hat build of Keycloak.** The lab runs upstream Keycloak. The
   realm format is the same, but the Red Hat build, its operator's realm
   import, and a Keycloak with several pods are not tested.
