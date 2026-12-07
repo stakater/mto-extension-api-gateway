@@ -294,7 +294,9 @@ is now. It gave 38 results, and none failed.
   external host from the tenant gateway. Not measured on the lab: the lab
   checks only that admission refuses it. A listed tenant can still do
   this, and with `tenants.mode: all` any tenant can (G.23). The precheck
-  script lists such a `ServiceEntry`.
+  script lists such a `ServiceEntry`. Story G.33, in the backlog, makes the
+  gateway check the name in the backend's certificate, so that such a
+  `ServiceEntry` can't take the calls.
 - **A tenant removed from the list.** The guide says to delete the
   tenant's gateway request first. This order is not tested on the lab.
 - **A check that runs by itself when a tenant is added to the list.** The

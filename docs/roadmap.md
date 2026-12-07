@@ -528,6 +528,21 @@ allowed in an unlisted tenant's namespace and refused in a listed one. A
 gateway of the unlisted tenant serves calls, and the script lists what it
 made. Satisfies **AC-ISO-15**.
 
+**Story G.33 — An outside backend's certificate holds its host** 📝 *Draft*
+— the tenant gateway checks the name in the TLS certificate of a backend
+outside the cluster (G.16, ADR-0014). For an API with `externalHost`, the
+extension's `DestinationRule` sets `subjectAltNames` to the name the gateway
+asks for (`tlsSni`, or else `externalHost`). Then an older `ServiceEntry`
+of another team for the same host, exported to the gateway's namespace,
+can't take the API's calls: its server has no certificate for that name,
+so the TLS handshake fails, and no request reaches it. The team guide says
+that the backend's certificate must hold that name. Live, on the kind lab,
+with `SIMPLE` and `MUTUAL`: a backend whose certificate holds its host
+answers; with an older `ServiceEntry` for the same host that points to
+another server, the call fails and that server gets no request. Today's
+charts have the same gap: no `subjectAltNames`, and no admission. Kept in
+the backlog on 2026-12-07: the first chart ships without it.
+
 ---
 
 ## Phase 3 — Complete
