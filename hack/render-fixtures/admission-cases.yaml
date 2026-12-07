@@ -714,6 +714,15 @@ cases:
     object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [orders, mto-api-gateway-istio], tcp: [{ route: [{ destination: { host: mine } }] }] } }
     want: refused
     message: "may not name a Service mto-api-*"
+  # Istio keeps a host's case, and istiod matches VirtualService hosts in
+  # lower case: the rule does too (story G.32, review round 9).
+  - name: a team's mesh VirtualService for the gateway's Service, in upper case
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-a-dev }, spec: { hosts: [MTO-API-GATEWAY-ISTIO.team-a-dev.svc.cluster.local], tcp: [{ route: [{ destination: { host: mine } }] }] } }
+    want: refused
+    message: "may not name a Service mto-api-*"
   - name: a team's mesh VirtualService for the waypoint's Service
     user: team
     operation: CREATE
@@ -908,6 +917,15 @@ cases:
     operation: CREATE
     namespaceLabels: { stakater.com/tenant: team-a }
     object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: by-cost, namespace: team-a-dev }, spec: { selector: { matchLabels: { example.com/cost-centre: c1 } }, rules: [{}] } }
+    want: refused
+    message: "its selector uses only labels the gateway pods have"
+  # istiod matches a selector against the proxy's labels, plus the cluster,
+  # the node, and the region, zone and subzone it adds.
+  - name: a team's ALLOW that selects by the cluster and the zone
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: by-zone, namespace: team-a-dev }, spec: { selector: { matchLabels: { topology.istio.io/cluster: Kubernetes, topology.kubernetes.io/zone: eu-west-1a } }, rules: [{}] } }
     want: refused
     message: "its selector uses only labels the gateway pods have"
   - name: a team's AuthorizationPolicy with an empty selector
@@ -1848,6 +1866,71 @@ cases:
     operation: CREATE
     namespaceLabels: { stakater.com/tenant: team-a }
     object: { apiVersion: v1, kind: Secret, type: Opaque, metadata: { name: t, namespace: team-a-dev }, stringData: { a: b } }
+    want: allowed
+  # Round 21 (G.32 review): a name that holds mto-api- inside it is the
+  # team's own. Each rule that reads a name mto-api-* reads only its start.
+  - name: a team's AuthorizationPolicy that targets its own Service orders-mto-api-v2
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: own, namespace: team-a-dev }, spec: { targetRefs: [{ group: "", kind: Service, name: orders-mto-api-v2 }], action: ALLOW, rules: [{ from: [{ source: { principals: ["cluster.local/ns/team-a-dev/sa/web"] } }] }] } }
+    want: allowed
+  - name: a team creates its own Service orders-mto-api-v2
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders-mto-api-v2, namespace: team-a-dev }, spec: { selector: { app: orders }, ports: [{ name: http, port: 8080 }] } }
+    want: allowed
+  - name: a team creates its own Deployment orders-mto-api-v2
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-mto-api-v2, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, template: { metadata: { labels: { app: orders } }, spec: { containers: [{ name: c, image: "orders:1" }] } } } }
+    want: allowed
+  - name: a team removes the label gateway.istio.io/managed from its own Deployment orders-mto-api-v2
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-mto-api-v2, namespace: team-a-dev, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { app: orders } }, template: { metadata: { labels: { app: orders } }, spec: { containers: [{ name: c, image: "orders:1" }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-mto-api-v2, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, template: { metadata: { labels: { app: orders } }, spec: { containers: [{ name: c, image: "orders:1" }] } } } }
+    want: allowed
+  - name: a team execs into its own pod orders-mto-api-v2-5d8f-abcde
+    user: team
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/exec
+    requestName: orders-mto-api-v2-5d8f-abcde
+    object: { apiVersion: v1, kind: PodExecOptions }
+    want: allowed
+  - name: a team gets a token for its own service account orders-mto-api-v2
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: serviceaccounts/token
+    resourceGroup: ""
+    requestName: orders-mto-api-v2
+    namespace: team-a-dev
+    object: { apiVersion: authentication.k8s.io/v1, kind: TokenRequest, spec: { audiences: [istio-ca] } }
+    want: allowed
+  - name: a team makes a token Secret for its own service account orders-mto-api-v2
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Secret, type: kubernetes.io/service-account-token, metadata: { name: t2, namespace: team-a-dev, annotations: { kubernetes.io/service-account.name: orders-mto-api-v2 } } }
+    want: allowed
+  - name: a team changes the backend of its own Route orders-mto-api-v2 and keeps its host
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders-mto-api-v2, namespace: team-a-dev }, spec: { host: shop.example.net, to: { kind: Service, name: orders } } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders-mto-api-v2, namespace: team-a-dev }, spec: { host: shop.example.net, to: { kind: Service, name: orders-v2 } } }
+    want: allowed
+  - name: a team's Deployment that runs as its own service account orders-mto-api-v2
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: orders } }, template: { metadata: { labels: { app: orders } }, spec: { serviceAccountName: orders-mto-api-v2, containers: [{ name: c, image: "orders:1" }] } } } }
     want: allowed
   # --- round 4: each rule part has a case ---------------------------------------
   - name: a team changes a label on an old Gateway and is refused

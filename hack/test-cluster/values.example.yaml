@@ -17,7 +17,11 @@ templateOperator:
 teamAccess:
   templateInstances: true
 
-# On a shared cluster, let only the pilot tenant ask for a gateway.
+# On a shared cluster, let only the pilot tenant ask for a gateway. The other
+# teams then keep their own gateways, routes, filters and workloads (story
+# G.32). Grant no shared, internal or extra host that other teams' gateways
+# still use. Before you add a tenant to the list, run
+# hack/test-cluster/tenant-precheck.sh.
 tenants:
   mode: list
   list: ["<pilot tenant>"]

@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""A fake oc for the offline test of hack/test-cluster/tenant-precheck.sh
+(hack/chart-render-tests.sh, check 32). It answers only the calls the script
+makes, from the JSON file PRECHECK_DB:
+  resources   what `oc api-resources --namespaced=true -o name` prints
+  kinds       resource name -> [API group, kind]
+  namespaces  namespace name -> its labels
+  objects     the objects, each with apiVersion, kind and metadata
+A resource named in PRECHECK_FORBID (comma-separated) fails as Forbidden.
+With PRECHECK_DISCOVERY_FAIL set, api-resources lists the resources and then
+fails, as when one aggregated API does not answer."""
+import json, os, sys
+
+db = json.load(open(os.environ["PRECHECK_DB"]))
+forbid = [r for r in os.environ.get("PRECHECK_FORBID", "").split(",") if r]
+a = sys.argv[1:]
+if a[:1] == ["api-resources"]:
+    print("\n".join(db["resources"]))
+    if os.environ.get("PRECHECK_DISCOVERY_FAIL"):
+        sys.exit("error: unable to retrieve the complete list of server APIs: metrics.k8s.io/v1beta1: the server is currently unable to handle the request")
+elif a[:2] == ["get", "ns"]:
+    key, value = a[a.index("-l") + 1].split("=", 1)
+    print(" ".join(n for n, labels in sorted(db["namespaces"].items()) if labels.get(key) == value), end="")
+elif a[:1] == ["get"]:
+    ns = a[a.index("-n") + 1] if "-n" in a else None
+    want = []
+    for r in a[1].split(","):
+        if r in forbid:
+            sys.exit(f'Error from server (Forbidden): {r} is forbidden: User "x" cannot list resource "{r}"')
+        if r not in db["kinds"]:
+            sys.exit(f'error: the server doesn\'t have a resource type "{r}"')
+        want.append(tuple(db["kinds"][r]))
+    group = lambda o: o["apiVersion"].split("/")[0] if "/" in o["apiVersion"] else ""
+    items = [o for o in db["objects"] if (group(o), o["kind"]) in want and (ns is None or o["metadata"].get("namespace") == ns)]
+    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": items}))
+else:
+    sys.exit(f"fake oc: unexpected call {a}")

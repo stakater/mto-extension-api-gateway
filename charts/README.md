@@ -304,7 +304,7 @@ also lists:
 | `backendLock.strictMtlsTenants` | `[]` | Tenants whose locked backends also get STRICT mTLS (`PeerAuthentication`): callers outside the mesh are refused on every path, scrapers outside the mesh too. A Service with no selector then can't be locked, and its API is not served. |
 | `migration.legacyRoles` | `{}` | Per API `<tenant>.<api>`: an old role name; the API also accepts `<old>-<tier>`. |
 | `entryPoint.passthroughRoutes` / `.targetPort` | `false` / `443` | OpenShift: one passthrough Route per API host that a listener with a host name serves (not for a shared or internal host). `targetPort`: the gateway Service's port every Route sends to, the reencrypt Routes of shared and internal hosts too. |
-| `tenants.mode` / `tenants.list` | `all` / `[]` | `list` lets only the listed tenants request a gateway. |
+| `tenants.mode` / `tenants.list` | `all` / `[]` | `list` lets only the listed tenants request a gateway. The other tenants then keep their own gateways, routes, filters, policies and workloads; admission still refuses them what may act as, or on, a listed tenant's gateway (G.32). |
 | `tenantLabelKey` | `stakater.com/tenant` | The Multi-Tenant Operator's namespace label. |
 | `templateOperator.serviceAccountName` / `.namespace` | `template-operator-template-operator-v2` / `stakater-template-operator` | The identity the chart grants RBAC to, and the only one admission lets create the extension's objects. |
 | `teamAccess.templateInstances` | `false` | `true` adds a ClusterRole for `TemplateInstance`s, aggregated into `admin` and `edit`, so tenant owners and editors can make requests. It applies in every project, and to every Template that allows the namespace, not only this extension's. Turn it on only when that is acceptable, or grant the right in another way. |
@@ -324,7 +324,8 @@ also lists:
   in tenant namespaces** (a cluster-wide grant, as tenant namespaces come and go). Its
   admission webhook must be running: without it, `strict` can't refuse a
   team's edit.
-- **Admission.** Twelve `ValidatingAdmissionPolicy`s. The chart refuses to
+- **Admission.** Twelve `ValidatingAdmissionPolicy`s, thirteen with
+  `tenants.mode: list`. The chart refuses to
   install when the cluster has no `ValidatingAdmissionPolicy` API
   (`admission.required`). Six guard the extension's own objects:
     - `mto-api-gateway-requests` refuses a request with `valueFrom`, a
@@ -356,32 +357,98 @@ also lists:
       applies to the whole mesh. Other products that share Template Operator
       are not affected.
 
-  Six guard the gateway (G.8, G.18): five in tenant namespaces, the Route
-  one in every namespace. They refuse platform admins and a team's Argo CD
-  too. Template Operator and the mesh's control plane pass the first three,
-  Template Operator and a user who may change admission bindings the Route
-  one (which also lets an update through that keeps a `Route`'s host), and
-  Kubernetes' controllers the workloads one.
-  The exec policy lets through only a user who may change admission
-  bindings, and the token policy only a node's kubelet:
+  Six guard the gateway (G.8, G.18), seven with `tenants.mode: list`
+  (G.32). Five are in tenant namespaces, and the Route one is in every
+  namespace. `other-tenants` is in the namespaces of the tenants not
+  listed. With `tenants.mode: list`, `tenant-kinds` and `tenant-policies`
+  check only the listed tenants' namespaces. `tenant-workloads` checks its
+  pod label, annotation and waypoint rules only there. A gateway-name label
+  `mto-api-*` stays refused in every tenant namespace. These policies
+  refuse platform admins and a team's Argo CD too. These users pass:
+    - Template Operator and the mesh's control plane pass `tenant-kinds`,
+      `tenant-policies` and `tenant-workloads`.
+    - Template Operator passes `other-tenants`. The mesh's control plane
+      passes it too, but not its rules on the gateway's names and identity,
+      its `Gateway` rule, and its rule on `internal.istio.io/*`
+      annotations.
+    - Template Operator and a user who may change admission bindings pass
+      the Route one. It also lets through an update that keeps a `Route`'s
+      host.
+    - Kubernetes' controllers pass the workloads one.
+    - Only a user who may change admission bindings passes the exec
+      policy, and only a node's kubelet the token policy.
+
+  The policies:
     - `mto-api-gateway-tenant-kinds`: Gateway API objects, `EnvoyFilter`s,
       Istio `Gateway`s, `extensions.istio.io` objects, and a `VirtualService`
       bound to a gateway other than the mesh and
       `admission.virtualServiceGateways`, or that names a Service `mto-api-*`
       (by name or a wildcard host); an `Ingress` of a class in
       `admission.ingressClasses` (istiod would serve it past the lock).
+    - `mto-api-gateway-other-tenants` (`tenants.mode: list` only). In the
+      namespaces of the tenants not listed, it refuses:
+        - an Istio `Gateway` whose selector may match a listed tenant's
+          gateway or waypoint pods (only their label keys, and a gateway
+          name, canonical name, class and tenant that may be theirs);
+        - a `VirtualService` bound to a gateway `mto-api-*`;
+        - a `VirtualService` for the mesh or a `ServiceEntry` with a host
+          that names a Service `mto-api-*`, is `*`, or is a wildcard that
+          matches the Services of other namespaces. Istio matches a
+          wildcard by suffix. `*.<its namespace>.svc.<cluster domain>`
+          passes, but not in a namespace `svc`, `pod` or named as a label
+          of the cluster domain. A `VirtualService` exported only to its
+          own namespace or to none passes too;
+        - a `ServiceEntry` with a host under the cluster domain, but for
+          its own namespace's Services, or with a short form of such a
+          host. A short form ends with `.svc`, `.svc.cluster`, `.pod` or
+          `.pod.cluster`, or has a dot and a last label that may be a
+          listed tenant's namespace. ztunnel answers a `ServiceEntry`'s
+          hosts in every ambient pod's DNS, whatever its `exportTo`, and
+          tries these names first;
+        - a `ServiceEntry` exported by name to a namespace that may be a
+          listed tenant's. istiod puts it with that namespace's own
+          `ServiceEntry` objects, and the oldest takes the host there. With
+          `*` or `~` in `exportTo`, istiod ignores the names, so it passes;
+        - a Gateway API route whose parent is a Service `mto-api-*`.
+          istiod makes a `VirtualService` for the mesh from it;
+        - an Istio `Gateway`, `VirtualService` or `ServiceEntry` that gets
+          an annotation `internal.istio.io/*`, also from the mesh's control
+          plane. These are istiod's own: with them an Istio `Gateway` skips
+          its selector.
+
+      The rules compare hosts in lower case, as istiod does. The mesh's
+      control plane may not create a `Deployment`, `Service` or
+      `ServiceAccount` named `mto-api-*` there. It may not make or change a
+      `Deployment` so that its pods newly run as a service account
+      `mto-api-*` or carry a gateway-name label `mto-api-*`. istiod makes
+      them for a team's own `Gateway` that asks for these names
+      (`gateway.istio.io/service-account`,
+      `gateway.istio.io/name-override`, or its parameters). A `Gateway`
+      that asks for them by its name or these annotations is refused at
+      once, as it would never run. istiod names the objects of a managed
+      `Gateway` `<name>-<class>`, so a `Gateway` `mto-api` of class `istio`
+      is refused. The classes `istio-waypoint`, `istio-east-west` and
+      `istio-agentgateway` keep `<name>`. An unmanaged `Gateway` gets no
+      objects, so it passes: it has more than one address, or one address
+      that is not of type `IPAddress`. (Read in the Istio 1.30.8 source;
+      not measured.)
     - `mto-api-gateway-tenant-policies`: an `AuthorizationPolicy`,
       `RequestAuthentication`, `Telemetry` or `ProxyConfig` that reaches the
       gateway pods, or targets a Service `mto-api-*`; in a tenant of `backendLock.strictMtlsTenants`, a
       `PeerAuthentication` with a selector that is not `STRICT`.
-    - `mto-api-gateway-tenant-workloads`: a pod or workload with a service
-      account `mto-api-*`; the pod labels and annotations that take a pod out
-      of the ambient mesh; the waypoint labels (`gateway.istio.io/managed`
-      too, and `istio.io/ingress-use-waypoint` other than `true`) and the
-      gateway-name labels; a Service named `mto-api-*`, and a new
-      Deployment of that name, or the removal of their label
-      `gateway.istio.io/managed`; the waypoint scaled to 0 or paused. The
-      controllers in `admission.workloadControllers` pass.
+    - `mto-api-gateway-tenant-workloads` refuses:
+        - a pod or workload with a service account `mto-api-*`;
+        - the pod labels and annotations that take a pod out of the ambient
+          mesh;
+        - the waypoint labels (`gateway.istio.io/managed` too, and
+          `istio.io/ingress-use-waypoint` other than `true`);
+        - the gateway-name labels. With `tenants.mode: list`, a tenant that
+          is not listed may use them, but not with a value `mto-api-*`;
+        - a Service named `mto-api-*`, a new Deployment of that name, or the
+          removal of their label `gateway.istio.io/managed`;
+        - the waypoint scaled to 0 or paused.
+
+      The controllers in `admission.workloadControllers` pass.
     - `mto-api-gateway-tenant-exec`: exec, attach, port-forward and debug
       containers on a gateway pod, unless the user may change admission
       bindings.
@@ -396,7 +463,11 @@ also lists:
       (its label is the first label of such a host, or, with
       `gateway.internalDomain`, the host it gets there is one), or whose
       generated label has a dot (its subdomain, or a name with a dot); a
-      wildcard `Route` with no host. An
+      wildcard `Route` with no host. With `tenants.mode: list`, it refuses
+      only the listed tenants' gateway hosts under `baseDomain`, and a
+      `Route` with no host and a dotted label only when the label holds a
+      listed tenant's name after its first part, or when a wildcard extra
+      host name is listed. The granted hosts stay refused. An
       update that keeps a `Route`'s host, path, subdomain and wildcard
       policy, or an `Ingress`'s rules, passes, so an existing `Route` keeps
       working until it is deleted; a change to the spec of the extension's
@@ -417,12 +488,12 @@ The render tests render the whole chain as
 Template Operator does, from the real objects: the bootstrap chart, the parent,
 every fixture request, every fixture API and every tenant's policy, with
 `hack/render` (Template Operator's engine and parameter merge). Then it runs
-31 checks: structure, parameters, sync modes, golden, emission, requests,
+32 checks: structure, parameters, sync modes, golden, emission, requests,
 trust, listeners, extra host names, Envoy filters, namespaces, certificates,
 schema, RBAC coverage, CRD validation, APIs, token check, API rules, root
 policies, Routes, admission, team settings, external backends, rate limit,
 the tenant's routes, the backend lock, reserved names, alerts, versions, the
-preflight and the entry point. The golden holds the bootstrap's own objects
+preflight, the entry point and the tenant scope (G.32). The golden holds the bootstrap's own objects
 (but RBAC, the gotemplates and the preflight hook) and every render. After an intended change,
 review the render, then run `make golden`. Some checks don't use the golden,
 so `make golden` can't hide a change there:
@@ -440,3 +511,7 @@ so `make golden` can't hide a change there:
 - Preflight: the hook's query runs on crafted requests (`hack/gotpl`, as
   kubectl runs it), and its script runs with the Job's own settings against
   a stub `kubectl`.
+- Tenant scope (G.32): `hack/vap-eval` runs the cases of
+  `hack/render-fixtures/scope*-admission-cases.yaml` on the chart rendered
+  with `tenants.mode: list`. `hack/test-cluster/tenant-precheck.sh` runs
+  with a fake `oc` on `hack/render-fixtures/precheck/`.

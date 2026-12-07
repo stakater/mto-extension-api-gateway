@@ -40,6 +40,7 @@ lab, and [`test-cluster.md`](test-cluster.md) works on the test cluster.
 | 2 | G.5, G.25, G.4, G.16, G.3, G.6 | limit the rate, tune its gateway, lock its backends, use backends outside the cluster, read the full status |
 | 3 | G.8, G.28, G.7 | all of admission, versions and lifecycle |
 | 4 | G.18 (the full entry point, version `1.2.0`: shared hosts and internal hosts through the router's reencrypt `Route`s), G.27 (stable issuer keys: a runbook and a live check, no chart change) | share a front-door host with other tenants, split by path, keep an API's internal host on the cluster router, and import a realm or change its key with no refused call |
+| 5 | G.32 | get its gateway on a shared cluster, with the chart for its tenant only, while other teams keep their own gateways |
 
 Drop 1 already has the parts of G.8 and G.28 it needs: the required `version`
 (only `1.0.0`) and the admission policy for requests. Migration (G.9), the
@@ -434,7 +435,9 @@ else touched. Satisfies **AC-LIFE-2**, **AC-LIFE-3**, **AC-LIFE-4**,
 **AC-LIFE-6**.
 
 **Story G.23 — Admission, agreed with the Service Mesh extension** 📝 *Draft* —
-one shared list of refused kinds with the Service Mesh extension; a `parentRef`
+one shared list of refused kinds with the Service Mesh extension (it also
+decides on `ServiceEntry`, `Sidecar` and `WorkloadEntry`: a `WorkloadEntry`
+with a gateway pod's IP address takes the pod's Services); a `parentRef`
 to another tenant's gateway; a tenant's OpenShift `Route` under the base
 domain, for a shared host or for a granted internal host (ADR-0009; drop 4
 builds this part as `mto-api-gateway-tenant-routes`, story G.18).
@@ -487,6 +490,43 @@ value; live: the keep-alive probe (`client.py keep` with a pause range, as in
 `503`, and `chart-test --only keys` passes in every run. Today's charts have
 the same race (Istio's default idle timeout: 1 hour). Kept in the backlog on
 2026-12-06: the first chart ships without it.
+
+**Story G.32 — A chart for some tenants leaves the other tenants alone** 📝 *Draft*
+— with `tenants.mode: list`, a tenant that is not listed keeps its own
+gateways, routes, filters, policies and sidecar workloads. So a platform can
+try the extension with one new tenant on a cluster where other teams still
+run their own gateways. The tenant admission policies (G.8) check what a
+team makes for itself only in the listed tenants' namespaces. The `Route`
+policy (G.18) refuses only the listed tenants' gateway hosts under
+`gateway.baseDomain`. What may act as, or on, a listed tenant's gateway
+stays refused in the other tenants' namespaces too:
+
+- the names `mto-api-*` and `api.<api>` of the extension's kinds;
+- a workload that runs as a service account `mto-api-*` or has a
+  gateway-name label `mto-api-*`, and a token for such an account;
+- an Istio `Gateway` whose selector may match its pods;
+- a `VirtualService` bound to it, or, for the mesh, one that names its
+  Service or matches other namespaces' Services;
+- a `ServiceEntry` with such a host, or exported by name to its namespaces;
+- a route whose parent is its Service;
+- what istiod would make with its names or identity, also on an update of
+  what it made, and a `Gateway` for which istiod would make such names.
+
+The extra, shared and internal hosts the platform grants stay refused in
+every namespace. With `tenants.mode: all`, nothing changes but two fixes. A
+policy whose selector uses only the labels istiod adds to every proxy
+(cluster, node, region, zone, subzone) is refused. A `VirtualService`'s
+hosts are compared in lower case. `hack/test-cluster/tenant-precheck.sh`
+lists what a tenant made, before and after it is added to the list.
+
+Render: admission cases for a listed and an unlisted tenant. The unlisted
+tenant's allowed cases fail on a chart that checks every tenant, but for
+those that pass in both modes. Live: as the cluster admin and as a GitOps
+service account, a `Gateway`, `HTTPRoute`, `EnvoyFilter`, Istio `Gateway`,
+`AuthorizationPolicy` for the whole namespace and a sidecar `Deployment` are
+allowed in an unlisted tenant's namespace and refused in a listed one. A
+gateway of the unlisted tenant serves calls, and the script lists what it
+made. Satisfies **AC-ISO-15**.
 
 ---
 

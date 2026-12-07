@@ -4,7 +4,8 @@
 - **Date:** 2026-11-16 (rewritten on 2026-11-19; the first version gave every
   host to one tenant and rejected a shared host, see Alternatives; internal
   hosts added on 2026-11-26; the entry point's details, as built in story
-  G.18, added on 2026-12-06)
+  G.18, added on 2026-12-06; with `tenants.mode: list`, only the listed
+  tenants' gateway hosts, added on 2026-12-06, G.32)
 
 ## Context
 
@@ -141,6 +142,14 @@ with a hostname serves, never for a shared or internal host.
   back). An update that keeps a `Route`'s host, path, subdomain and wildcard
   policy, or an `Ingress`'s rules, passes, except a change to the spec of
   the extension's own `Route`s (ADR-0008).
+  With `tenants.mode: list` (G.32), only the listed tenants have a tenant
+  gateway, so the policy refuses a host under the base domain only when it
+  is one of their gateway hosts (`*.<listed tenant>.<base domain>`), and a
+  `Route` with no host whose generated label has a dot only when the label
+  holds a listed tenant's name after its first part, or when a wildcard
+  extra hostname is listed. The other tenants keep their `Route`s under the
+  base domain. The granted hosts (extra, shared, internal) stay refused for
+  everyone, whatever tenant they name.
 - TLS for the tenant's own and extra hostnames: one certificate per listener
   with a hostname, from a platform-named issuer (Q10). Drop 1 reaches those
   listeners with one passthrough `Route` per API host; G.0 measures the other
