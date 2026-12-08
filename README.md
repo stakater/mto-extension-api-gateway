@@ -7,15 +7,18 @@ OpenShift Service Mesh 3 — with the platform's security baseline built in:
 token check, allowed-API rule, caller headers set from the token, and rate
 limit tiers. The checks are Istio policies plus three platform-owned, tested
 `EnvoyFilter`s (ADR-0003, proposed). A team asks for its gateway
-with one `TemplateInstance` that has no parameters, and publishes each API with
+with one `TemplateInstance` (four optional, non-security parameters), and publishes each API with
 one more `TemplateInstance` that names its host, path and backend. The token
 check, the API rule and the header replacement have no switch to get wrong; a
 team can turn off only its API's rate limit and backend lock, and the platform
 can stop that.
 
-> **Status: design.** The requirements, ADRs and roadmap are proposed; the
-> first chart (story G.1) is built on its own code branch (pull request #14),
-> render-tested only and not released. Start with
+> **Status: drops 1 to 4 for a pilot.** The requirements, ADRs and roadmap
+> are proposed. The drops in [docs/roadmap.md](docs/roadmap.md) (from the
+> gateway, the token check and the API request to admission, versions and
+> the full OpenShift entry point) are built on code branches, render-tested
+> and checked on the kind lab, and not released. To try it on a test cluster:
+> [docs/test-cluster.md](docs/test-cluster.md). Start with
 > [docs/vision.md](docs/vision.md), then [docs/design.md](docs/design.md).
 > Tested versions: [docs/support-matrix.md](docs/support-matrix.md).
 > Feature by feature against today's charts: [docs/parity.md](docs/parity.md).
@@ -24,7 +27,7 @@ can stop that.
 
 | On the platform | At the gateway |
 |---|---|
-| `TemplateInstance` `api-gateway` (no parameters) in `team-a-dev` | `Gateway` `mto-api-gateway` in `team-a-dev`, serving `*.team-a.apis.example.com`, autoscaled; one per tenant |
+| `TemplateInstance` `api-gateway` (no security parameter) in `team-a-dev` | `Gateway` `mto-api-gateway` in `team-a-dev`, serving `*.team-a.apis.example.com`, autoscaled; one per tenant |
 | Every request | a valid token from one of the API's issuers; caller headers replaced from the token; the caller's rate limit tier |
 | `TemplateInstance` of `api` named `orders` in `team-a-dev`: host, path, backend `Service` and port | an `HTTPRoute` to the tenant gateway; only callers whose token names `api.team-a.orders` reach that host and path |
 | Backend Service `orders` | accepts calls from `team-a`'s gateway only (except health and metrics paths); on by default, the team can turn it off |
@@ -47,6 +50,7 @@ part that makes it safe,
 |---|---|
 | [Vision](docs/vision.md) | why, for whom, value, non-goals |
 | [Concepts](docs/concepts.md) | terms, the running example, before and after |
+| [Team guide](docs/team-guide.md) | for an API team: ask for the gateway, publish and call an API, read the status, step by step with pictures |
 | [Roadmap](docs/roadmap.md) | phases and user stories |
 | [Acceptance](docs/acceptance.md) | the security contract as testable scenarios |
 | [Design](docs/design.md) | what is rendered, the baseline, the allowed-API rule, limits |
@@ -54,5 +58,6 @@ part that makes it safe,
 | [Gateway baseline](docs/gateway-baseline.md) | what Service Mesh, Istio, Gateway API, Kuadrant (the alternative) and Template Operator give, with sources |
 | [Diagrams](docs/diagrams.md) | C4 and sequence diagrams |
 | [Parameters](docs/parameters.md) | every setting of today's gateway chart, and who sets it now: the platform, the team, or nobody |
+| [Issuer keys](docs/issuer-keys.md) | for the platform: a Keycloak realm's signing key that stays the same across imports, and a key change with no refused call |
 | [ADRs](docs/adr/README.md) | decisions and rejected alternatives |
 | [Method](docs/method.md) | how work moves from story to done |

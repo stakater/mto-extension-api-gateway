@@ -1,0 +1,219 @@
+# The objects the parent TemplateInstance lists (its three LIST parameters),
+# as Template Operator would resolve them. The test merges them with the
+# platform values the bootstrap chart renders into the parent Template, from
+# values.yaml. Each tenant, request and API exercises one rule; the comments
+# say which. hack/chart-render-tests.sh depends on these exact cases.
+parameters:
+  tenants:
+    - metadata: { name: team-a }
+    - metadata: { name: team-b }
+    # a prefix of team-a's name
+    - metadata: { name: team }
+    # no request: no gateway, nothing listed
+    - metadata: { name: idle }
+    # not DNS labels: skipped and listed
+    - metadata: { name: has.dot }
+    - metadata: { name: Upper }
+    # 64 characters: over a label value's 63, skipped and listed
+    - metadata: { name: tenant-name-of-sixty-four-characters-which-is-one-over-the-cap-x }
+    # all digits: a valid DNS label that YAML reads as a number unless quoted
+    - metadata: { name: "1234" }
+  tenantNamespaces:
+    # The tenants' namespaces are in the ambient mesh and name the extension's
+    # waypoint, so the backend lock works (story G.4); check 26 changes that.
+    - metadata: { name: team-a-dev, labels: { stakater.com/tenant: team-a, istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint } }
+    - metadata: { name: team-a-test, labels: { stakater.com/tenant: team-a, istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint } }
+    - metadata: { name: team-b-dev, labels: { stakater.com/tenant: team-b, istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint } }
+    - metadata: { name: team-core, labels: { stakater.com/tenant: team, istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint } }
+    - metadata: { name: idle-dev, labels: { stakater.com/tenant: idle } }
+    - metadata: { name: has-dot-ns, labels: { stakater.com/tenant: has.dot } }
+    - metadata: { name: upper-ns, labels: { stakater.com/tenant: Upper } }
+    - metadata: { name: n1234, labels: { stakater.com/tenant: "1234", istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint } }
+    # not a tenant namespace: no label, or another label
+    - metadata: { name: unlabelled }
+    - metadata: { name: lookalike, labels: { other.example.com/tenant: team-a } }
+  templateInstances:
+    # team-a: two requests; the older one owns the gateway, the newer is
+    # refused. The owner's team settings are all valid (ADR-0012); the
+    # refused request's settings are never looked at.
+    - metadata: { name: edge, namespace: team-a-test, creationTimestamp: "2026-11-01T10:00:00Z" }
+      spec:
+        templateRef: { name: api-gateway, namespace: mto-api-gateways }
+        parameters:
+          - { name: version, value: "1.0.0" }
+          - { name: claimHeaders, value: "client_id=x-client, sub=x-subject" }
+          - { name: correlationId, value: "on" }
+          - { name: accessLog, value: json-default }
+          - { name: traceHeaders, value: "x-trace-a,x-client" }
+    - metadata: { name: api-gateway, namespace: team-a-dev, creationTimestamp: "2026-11-02T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: claimHeaders, value: "sub=x-ignored" }] }
+    # team-b: the owner, with four refused settings (a reserved header, a
+    # provider not in the platform's list, a value not on or off, a reserved
+    # trace header), and a request whose name is not a DNS label (refused).
+    # The refused claimHeaders also names X_Team_B: the gateway still strips
+    # it from callers, as x-team-b.
+    - metadata: { name: api-gateway, namespace: team-b-dev, creationTimestamp: "2026-11-03T10:00:00Z" }
+      spec:
+        templateRef: { name: api-gateway, namespace: mto-api-gateways }
+        parameters:
+          - { name: version, value: "1.0.0" }
+          - { name: claimHeaders, value: "sub=authorization, client_id=X_Team_B" }
+          - { name: correlationId, value: "maybe" }
+          - { name: accessLog, value: none-such }
+          - { name: traceHeaders, value: x-forwarded-for }
+    - metadata: { name: bad.name, namespace: team-b-dev, creationTimestamp: "2026-10-01T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    - metadata: { name: gw, namespace: team-core, creationTimestamp: "2026-11-04T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    # same timestamp: the first "<namespace>/<name>" wins (n1234/a)
+    - metadata: { name: b, namespace: n1234, creationTimestamp: "2026-11-05T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    # n1234/a reads a setting with valueFrom: refused, and its value
+    # (resolved-n1234.a.yaml) never shows
+    - metadata: { name: a, namespace: n1234, creationTimestamp: "2026-11-05T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: claimHeaders, valueFrom: { configMapKeyRef: { name: other, key: k, namespace: team-a-dev } } }] }
+    # the oldest request of tenant 1234, but the release ships no version 9.9.9: refused
+    - metadata: { name: c, namespace: n1234, creationTimestamp: "2026-10-01T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "9.9.9" }] }
+    # not a tenant namespace, or a skipped tenant's namespace: refused
+    - metadata: { name: api-gateway, namespace: unlabelled, creationTimestamp: "2026-11-06T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    - metadata: { name: api-gateway, namespace: has-dot-ns, creationTimestamp: "2026-11-06T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    # ignored: being deleted (would otherwise own team-a's gateway), another
+    # Template, and an api-gateway Template in another namespace
+    - metadata: { name: old, namespace: team-a-dev, creationTimestamp: "2026-01-01T10:00:00Z", deletionTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    - metadata: { name: other, namespace: team-a-dev, creationTimestamp: "2026-01-01T10:00:00Z" }
+      spec: { templateRef: { name: something-else, namespace: mto-api-gateways } }
+    - metadata: { name: fake, namespace: team-a-dev, creationTimestamp: "2026-01-01T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: team-a-dev } }
+    # the parent itself
+    - metadata: { name: mto-extension-api-gateway-parent, namespace: mto-api-gateways, creationTimestamp: "2026-01-01T09:00:00Z" }
+      spec: { templateRef: { name: mto-extension-api-gateway-parent, namespace: mto-api-gateways } }
+    # --- api requests (ADR-0005); hack/render-fixtures/api-instances.txt lists the outcome of each
+    # team-a: a prefix API with a rewrite, and the old role names (legacyRoles)
+    - metadata: { name: orders, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /orders/v2 }, { name: rewrite, value: /orders/v1 }, { name: service, value: orders }, { name: port, value: "80" }] }
+    # team-a: exact operations on orders' host, trusting the issuer run for team-a too
+    - metadata: { name: payments, namespace: team-a-test, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, value: orders.team-a.apis.example.com }, { name: path, value: /payments }, { name: operations, value: "POST /payments/fetch, GET /payments/list" }, { name: service, value: payments }, { name: port, value: "8080" }, { name: issuers, value: "shared, team-a-kc" }] }
+    # team-a: the name orders again, newer: refused as a duplicate
+    - metadata: { name: orders, namespace: team-a-test, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /other }, { name: service, value: orders }, { name: port, value: "80" }] }
+    # team-a: two APIs whose paths overlap on one host: both refused
+    - metadata: { name: clash1, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, value: x.team-a.apis.example.com }, { name: path, value: /x }, { name: service, value: x }, { name: port, value: "80" }] }
+    - metadata: { name: clash2, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, value: x.team-a.apis.example.com }, { name: path, value: /x/y }, { name: service, value: x }, { name: port, value: "80" }] }
+    # team-a: /x-v2 on the same host is not under /x (segments): served
+    - metadata: { name: xv2, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, value: x.team-a.apis.example.com }, { name: path, value: /x-v2 }, { name: service, value: x }, { name: port, value: "80" }] }
+    # team-a: another tenant's host: refused
+    - metadata: { name: stolen, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, value: orders.team-b.apis.example.com }, { name: path, value: /x }, { name: service, value: x }, { name: port, value: "80" }] }
+    # team-a: the granted extra host: served
+    - metadata: { name: extra, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, value: api.team-a.example.org }, { name: path, value: /e }, { name: service, value: e }, { name: port, value: "80" }] }
+    # team-a: tls with a Service in the cluster: refused, never ignored
+    - metadata: { name: tlsapi, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /t }, { name: service, value: t }, { name: port, value: "80" }, { name: tls, value: "on" }] }
+    # team-a: a path that tries to write YAML of its own into the tenant's
+    # policy (a new object in another tenant's namespace): refused, and its
+    # reason stays quoted text everywhere
+    - metadata: { name: inject, namespace: team-a-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: "/x\n---\napiVersion: security.istio.io/v1\nkind: AuthorizationPolicy\nmetadata:\n  name: injected\n  namespace: team-b-dev\nspec:\n  action: ALLOW\n  rules: [{}]\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: injected-tail\n  namespace: team-a-test\ndata:\n  tail: >-\n   x" }, { name: service, value: x }, { name: port, value: "80" }] }
+    # Backends outside the cluster (ADR-0014). team-a: TLS checked with a
+    # public CA (SIMPLE, the default), the path rewritten.
+    - metadata: { name: partner, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /partner }, { name: rewrite, value: /api/v1 }, { name: externalHost, value: partner.example.net }, { name: port, value: "443" }] }
+    # team-b: a client certificate (MUTUAL), its own SNI, exact operations
+    - metadata: { name: mtls, namespace: team-b-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /mtls }, { name: operations, value: "GET /mtls/a" }, { name: externalHost, value: mtls.example.net }, { name: port, value: "8443" }, { name: tls, value: MUTUAL }, { name: tlsSecret, value: partner-client }, { name: tlsSni, value: sni.example.net }] }
+    # team-b: plain HTTP (DISABLE)
+    - metadata: { name: plain, namespace: team-b-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /plain }, { name: externalHost, value: plain.example.net }, { name: port, value: "80" }, { name: tls, value: DISABLE }] }
+    # team-core: two APIs on one external host, the same TLS: both served
+    - metadata: { name: corea, namespace: team-core, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /a }, { name: externalHost, value: shared.example.net }, { name: port, value: "443" }] }
+    - metadata: { name: coreb, namespace: team-core, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /b }, { name: externalHost, value: shared.example.net }, { name: port, value: "443" }, { name: tls, value: SIMPLE }] }
+    # team-a: one external host, two TLS settings: neither is served
+    - metadata: { name: extclash1, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /c1 }, { name: externalHost, value: clash.example.net }, { name: port, value: "443" }] }
+    - metadata: { name: extclash2, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /c2 }, { name: externalHost, value: clash.example.net }, { name: port, value: "443" }, { name: tls, value: DISABLE }] }
+    # team-a: external backends refused, each with its reason
+    - metadata: { name: extboth, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /eb }, { name: service, value: s }, { name: externalHost, value: x.example.net }, { name: port, value: "443" }] }
+    - metadata: { name: extincluster, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /ei }, { name: externalHost, value: catalog.team-b-dev.svc.cluster.local }, { name: port, value: "8080" }] }
+    - metadata: { name: extsvc, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /es }, { name: externalHost, value: catalog.team-b-dev.svc }, { name: port, value: "8080" }] }
+    - metadata: { name: extip, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /ip }, { name: externalHost, value: 169.254.169.254 }, { name: port, value: "80" }, { name: tls, value: DISABLE }] }
+    # a short name (the DNS search path finds a Service), and IP addresses in a name
+    - metadata: { name: extshort, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /short }, { name: externalHost, value: catalog.team-b-dev }, { name: port, value: "8080" }, { name: tls, value: DISABLE }] }
+    - metadata: { name: extnip, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /nip }, { name: externalHost, value: 10.128.0.15.nip.io }, { name: port, value: "80" }, { name: tls, value: DISABLE }] }
+    - metadata: { name: extsslip, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /sslip }, { name: externalHost, value: api-169-254-169-254.sslip.io }, { name: port, value: "80" }, { name: tls, value: DISABLE }] }
+    - metadata: { name: extlocal, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /lo }, { name: externalHost, value: localhost }, { name: port, value: "80" }] }
+    - metadata: { name: extwild, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /w }, { name: externalHost, value: "*.example.net" }, { name: port, value: "443" }] }
+    - metadata: { name: extmutual, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /m }, { name: externalHost, value: m.example.net }, { name: port, value: "443" }, { name: tls, value: MUTUAL }] }
+    - metadata: { name: extlower, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /lw }, { name: externalHost, value: m.example.net }, { name: port, value: "443" }, { name: tls, value: simple }] }
+    - metadata: { name: extplainsni, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /ps }, { name: externalHost, value: p.example.net }, { name: port, value: "80" }, { name: tls, value: DISABLE }, { name: tlsSni, value: p.example.net }] }
+    - metadata: { name: nobackend, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /nb }, { name: port, value: "80" }] }
+    # The rate limit (story G.5): team-a's team turns its API's limit off;
+    # team-b's may not (rateLimit.lockedTenants), so the limit stays; a value
+    # not on or off refuses the API.
+    - metadata: { name: rloff, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /rl }, { name: service, value: rl }, { name: port, value: "80" }, { name: rateLimit, value: "off" }] }
+    - metadata: { name: rllocked, namespace: team-b-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /rl }, { name: service, value: rl }, { name: port, value: "80" }, { name: rateLimit, value: "off" }] }
+    - metadata: { name: rlbad, namespace: team-a-dev, creationTimestamp: "2026-11-11T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /rb }, { name: service, value: rb }, { name: port, value: "80" }, { name: rateLimit, value: maybe }] }
+    # team-b: the root path, on its default issuer (second)
+    - metadata: { name: catalog, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: / }, { name: service, value: catalog }, { name: port, value: "8080" }] }
+    # team-b: names the issuer run for team-a: refused
+    - metadata: { name: borrowed, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /b }, { name: service, value: b }, { name: port, value: "80" }, { name: issuers, value: team-a-kc }] }
+    # team-b: a path with a dot-dot segment: refused
+    - metadata: { name: dotdot, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /a/../b }, { name: service, value: b }, { name: port, value: "80" }] }
+    # team-b: Template Operator refuses these instances (a parameter the api
+    # Template does not offer; an empty value), so the parent refuses them
+    # too: no rule without a route. Only the parent sees them: they render
+    # nothing of their own.
+    - metadata: { name: unknownparam, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /u }, { name: service, value: u }, { name: port, value: "80" }, { name: tenantOf, value: "{}" }] }
+    - metadata: { name: madeup, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /m }, { name: service, value: m }, { name: port, value: "80" }, { name: colour, value: blue }] }
+    - metadata: { name: emptyvalue, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /e }, { name: service, value: e }, { name: port, value: "80" }, { name: rewrite, value: "" }] }
+    # An api request that reads a parameter with valueFrom (admission refuses
+    # it, but a request can predate the policy): refused by the parent, and
+    # its value (resolved-team-b-dev.readsvalue.yaml) never shows in a reason.
+    - metadata: { name: readsvalue, namespace: team-b-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: host, valueFrom: { configMapKeyRef: { name: other, key: host, namespace: team-a-dev } } }, { name: path, value: /r }, { name: service, value: r }, { name: port, value: "80" }] }
+    # A second gateway request with a parameter the Template does not offer:
+    # the parent does not look at it (Template Operator refuses the request
+    # itself), so it is refused only as a second request. One whose name
+    # makes a skipped-tenants key over 253 characters (hashed): refused.
+    - metadata: { name: extraparam, namespace: team-core, creationTimestamp: "2026-11-20T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: baseDomain, value: evil.example }] }
+    - metadata: { name: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.y, namespace: team-core, creationTimestamp: "2026-11-01T10:00:00Z" }
+      spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }] }
+    # a tenant with no gateway, and a namespace outside every tenant: refused
+    - metadata: { name: nogw, namespace: idle-dev, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: x }, { name: port, value: "80" }] }
+    - metadata: { name: outside, namespace: unlabelled, creationTimestamp: "2026-11-10T10:00:00Z" }
+      spec: { templateRef: { name: api, namespace: mto-api-gateways }, parameters: [{ name: path, value: /x }, { name: service, value: x }, { name: port, value: "80" }] }

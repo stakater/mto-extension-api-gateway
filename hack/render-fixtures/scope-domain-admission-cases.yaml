@@ -1,0 +1,60 @@
+# Admission cases for story G.32 (AC-ISO-15) with api.clusterDomain
+# corp.example.internal and tenants.list [team-a]: the own-namespace
+# exceptions follow the cluster domain. hack/chart-render-tests.sh (scope)
+# runs them on that chart.
+users:
+  gitops: system:serviceaccount:openshift-gitops:argocd-application-controller
+cases:
+  - name: another tenant makes a ServiceEntry for a name in its own namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-ns, namespace: team-b-dev }, spec: { hosts: ["legacy.team-b-dev.svc.corp.example.internal"], addresses: ["240.240.0.14"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: legacy } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for every name in its own namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-wild, namespace: team-b-dev }, spec: { hosts: ["*.team-b-dev.svc.corp.example.internal"], addresses: ["240.240.0.15"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: legacy } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for a backend's full name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-api.svc.corp.example.internal"], addresses: ["240.240.0.16"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh for every name in its own namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own-wild-vs, namespace: team-b-dev }, spec: { hosts: ["*.team-b-dev.svc.corp.example.internal"], tcp: [{ route: [{ destination: { host: legacy } }] }] } }
+    want: allowed
+  - name: another tenant makes a VirtualService for the mesh for every name in another namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab-wild-vs, namespace: team-b-dev }, spec: { hosts: ["*.team-a-gw.svc.corp.example.internal"], tcp: [{ route: [{ destination: { host: legacy } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over the cluster domain's parent (*.example.internal)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab-over-vs, namespace: team-b-dev }, spec: { hosts: ["*.example.internal"], tcp: [{ route: [{ destination: { host: legacy } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: the listed tenant makes a VirtualService for the mesh for every name in another namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab-wild-vs, namespace: team-a-dev }, spec: { hosts: ["*.team-b-dev.svc.corp.example.internal"], tcp: [{ route: [{ destination: { host: legacy } }] }] } }
+    want: refused
+    message: "or match one with a wildcard host"
+  - name: the listed tenant makes a VirtualService for the mesh over the cluster domain's parent (*.example.internal)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab-over-vs, namespace: team-a-dev }, spec: { hosts: ["*.example.internal"], tcp: [{ route: [{ destination: { host: legacy } }] }] } }
+    want: refused
+    message: "or match one with a wildcard host"

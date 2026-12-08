@@ -1,0 +1,446 @@
+# Install this chart into the platform namespace (default mto-api-gateways).
+# That namespace holds the parent Template and TemplateInstance and the
+# team-facing api-gateway Template; only the platform has access to it. Each
+# tenant's gateway runs in the namespace of the team's request (ADR-0002).
+
+# The ServiceAccount Template Operator v2 runs as. The chart grants it what the
+# parent render needs.
+templateOperator:
+  serviceAccountName: template-operator-template-operator-v2
+  namespace: stakater-template-operator
+
+# The admission policies (templates/20-admission.yaml) need the
+# ValidatingAdmissionPolicy API (Kubernetes 1.30, OpenShift 4.17). Without
+# it, the chart refuses to render, because a team could then read objects
+# with Template Operator's rights (valueFrom). false renders without the
+# policies: only for a render outside a cluster, never on a cluster with teams.
+admission:
+  required: true
+  # Story G.8 (templates/25-tenant-admission.yaml): in a tenant namespace,
+  # admission refuses what would change or impersonate the gateway. Besides
+  # Template Operator, two kinds of writer pass:
+  # The namespace of the mesh's control plane. Its service accounts (istiod,
+  # the CNI) create each gateway's and waypoint's Deployment, Service and
+  # service account, and annotate pods.
+  meshControlPlaneNamespace: istio-system
+  # The Kubernetes and OpenShift controllers that make pods and ReplicaSets
+  # from workloads, which admission checked when a user made them. A pod made
+  # by any other writer is checked itself.
+  workloadControllers:
+    - system:serviceaccount:kube-system:deployment-controller
+    - system:serviceaccount:kube-system:replicaset-controller
+    - system:serviceaccount:kube-system:statefulset-controller
+    - system:serviceaccount:kube-system:daemon-set-controller
+    - system:serviceaccount:kube-system:job-controller
+    - system:serviceaccount:kube-system:cronjob-controller
+    - system:serviceaccount:kube-system:replication-controller
+    - system:serviceaccount:openshift-infra:deploymentconfig-controller
+    - system:kube-controller-manager
+  # The gateways outside tenant namespaces that a team's VirtualService may
+  # bind to, as "<namespace>/<name>" or "<namespace>/*", for example the
+  # platform's shared Istio ingress. Empty: a team's VirtualService may bind
+  # only to the mesh. A listed gateway lets every team publish any Service of
+  # the cluster through it, past the backend locks: calls from a gateway skip
+  # the backends' waypoint, and a team can route through a Service of its
+  # own. List one only if the platform accepts that (docs/test-cluster.md,
+  # known limits).
+  virtualServiceGateways: []
+  # Ingress classes the mesh's ingress serves: the IngressClass names whose
+  # controller is istio.io/ingress-controller, and meshConfig.ingressClass
+  # (the kubernetes.io/ingress.class annotation). A team may not create an
+  # Ingress of such a class. This guard needs meshConfig.ingressControllerMode
+  # STRICT (Istio's default) or OFF: in DEFAULT mode istiod also serves an
+  # Ingress with no class, or of a class that does not exist.
+  ingressClasses: ["istio"]
+  # Label keys the cluster puts on every pod, the gateway pods too (for
+  # example by a mutating policy). A policy that selects pods only by these
+  # keys and the gateway pods' own keys may select a gateway pod, so it is
+  # refused like a policy for the whole namespace.
+  extraGatewayPodLabelKeys: []
+
+# Tenant owners and editors create their gateway and api requests
+# (TemplateInstances). With true, the chart adds a ClusterRole for
+# TemplateInstances, aggregated into Kubernetes' admin and edit roles, which
+# the Multi-Tenant Operator binds in every tenant namespace.
+# Off by default: admin and edit are bound in every project, not only in
+# tenant namespaces, and the right covers the TemplateInstances of every
+# Template that allows the namespace, not only this extension's. Turn it on
+# only when no other Template on the cluster trusts its instances more than
+# this extension does, or grant the right to tenant roles in another way.
+teamAccess:
+  templateInstances: false
+
+# The namespace label the Multi-Tenant Operator puts on every tenant namespace.
+# A listener accepts routes only from namespaces with this label set to its
+# tenant (ADR-0002). Only the Multi-Tenant Operator and cluster admins may set it.
+tenantLabelKey: stakater.com/tenant
+
+# Which tenants may request a gateway: "all" (every tenant with a valid name)
+# or "list" (only the names in tenants.list). A team requests its tenant's one
+# gateway with a TemplateInstance of the api-gateway Template.
+# The list also sets what admission checks (story G.32). With "list", a
+# tenant that is not listed keeps its own gateways, routes, filters, policies
+# and sidecar workloads. tenant-kinds and tenant-policies check only the
+# listed tenants' namespaces. tenant-workloads checks its pod label rules
+# only there. The Route policy refuses only the listed tenants' gateway hosts
+# under baseDomain. These stay refused in the other tenants' namespaces:
+#   - the names reserved for the extension's kinds (mto-api-*, api.<api>);
+#   - a workload with a service account or gateway-name label mto-api-*,
+#     and a token for that account;
+#   - what istiod would make with these names, and a Gateway for which it
+#     would make them;
+#   - an Istio Gateway, VirtualService, ServiceEntry or mesh route that may
+#     reach a listed tenant's gateway.
+# The hosts in sharedHosts, internalHosts and extraHostnames stay refused in
+# every namespace. Before you add a tenant to the list, run
+# hack/test-cluster/tenant-precheck.sh (docs/test-cluster.md).
+tenants:
+  mode: all
+  list: []
+
+gateway:
+  # Required. Each tenant's listener serves *.<tenant>.<baseDomain>.
+  baseDomain: ""
+  port: 443
+  # The Istio revision each tenant's gateway uses (M22), rendered as the
+  # label istio.io/rev on its Gateway, so a mesh upgrade moves one tenant at a
+  # time. default is the revision for every tenant; tenants sets the revision
+  # of one tenant, for example {team-a: canary}.
+  # Empty: the mesh's default revision, and no label.
+  meshRevision:
+    default: ""
+    tenants: {}
+  # Extra host names granted per tenant, each on its own listener:
+  #   team-a: [api.team-a.example.org]
+  # A host name inside baseDomain, granted to two tenants, or overlapping
+  # another tenant's (wildcards included) is refused for both and listed in the
+  # skipped-tenants ConfigMap.
+  extraHostnames: {}
+  # OpenShift only (story G.18, ADR-0009): a host that several tenants share,
+  # split by path, as the router splits today's front-door host. Each granted
+  # path prefix gets one reencrypt Route to its tenant's gateway, and the
+  # gateway gets the listener "entry" for the router's connections:
+  #   - host: front.example.com
+  #     paths:
+  #       team-a: [/orders, /payments]
+  #       team-b: [/billing]
+  # An API of the tenant may use the host with a path under one of its
+  # prefixes. Refused, and listed in the skipped-tenants ConfigMap: a host
+  # inside baseDomain, equal to or overlapping another granted host name,
+  # listed twice, or not a host name (every prefix of the entry, for every
+  # tenant); a prefix that is not a path (that prefix); two prefixes of
+  # different tenants where one equals, or is a segment prefix of, the other
+  # (both). Only tenants on version 1.2.0 or later get the Routes and the
+  # listener.
+  sharedHosts: []
+  # OpenShift only (ADR-0009): host names on the cluster router's own domain,
+  # as today's internal host of each API, granted per tenant. Each is one DNS
+  # label under internalDomain, so the router's wildcard certificate covers it,
+  # and gets one reencrypt Route with no path to its tenant's gateway. An API
+  # answers on one with its internalHost parameter. Refused for every tenant it
+  # is granted to, and listed: any, when internalDomain is empty; one granted
+  # to two tenants, one outside internalDomain or inside baseDomain, one equal
+  # to or overlapping another granted host name. Only tenants on version 1.2.0
+  # or later get the Routes and the listener.
+  #   internalDomain: apps.cluster.example.com
+  #   internalHosts:
+  #     team-a: [orders-team-a.apps.cluster.example.com]
+  internalDomain: ""
+  internalHosts: {}
+  # Istio applies these to the gateway Deployment it creates (parametersRef).
+  # minReplicas is at least 2, so the disruption budget never blocks a drain.
+  autoscaling:
+    minReplicas: 3
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 80
+  podDisruptionBudget:
+    minAvailable: 1
+  tls:
+    # With an issuer, cert-manager issues one Certificate per listener. Without
+    # one, the platform provides the Secrets mto-api-gateway-tls and
+    # mto-api-gateway-tls-extra-<n> in the gateway's namespace; <n> is the
+    # host's place in extraHostnames.<tenant>, from 1.
+    certManager:
+      issuerRef:
+        kind: ClusterIssuer
+        name: ""
+
+# The live preflight (templates/70-preflight.yaml): a Helm hook Job before
+# every install, upgrade and rollback (an Argo CD PreSync hook), with
+# read-only rights.
+# It fails the install when a gateway request names a version the install
+# does not allow, and names the tenant. The image needs sh and kubectl; the
+# default is the OpenShift cluster's own CLI image (not tested on OpenShift
+# yet). Set runAsUser only when the image runs as root and the cluster is not
+# OpenShift.
+preflight:
+  enabled: true
+  image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+  runAsUser: null
+
+# The versions of the extension's templates that teams may name in the
+# required `version` parameter of their gateway request (ADR-0015). This
+# release ships 1.0.0, 1.1.0 and 1.2.0 (1.1.0 adds the label
+# api-gateway.stakater.com/version to every object a tenant's version
+# renders; 1.2.0 adds the entry point: shared-host prefixes and internal
+# hosts). Empty: every version the release ships. A list allows only those.
+# The preflight refuses an install that removes a version a gateway request
+# still names, and names the tenant.
+versions:
+  allowed: []
+
+istio:
+  # The Istio root namespace: the token floor and the default deny live here,
+  # and select every tenant gateway by its label (ADR-0004).
+  rootNamespace: istio-system
+  # The mesh's discovery selectors (meshConfig.discoverySelectors), when the
+  # mesh sets them. Istio ignores the routes and Services of a namespace that
+  # matches none, so an API there serves nothing; the tenant's status lists
+  # it (outsideMesh). Each entry is a matchLabels map:
+  #   - matchLabels: { istio-discovery: enabled }
+  # Empty: every namespace is in the mesh.
+  discoverySelectors: []
+  # The mesh's trust domain: the backend lock lets the tenant gateway pass by
+  # its identity, <trustDomain>/ns/<gateway namespace>/sa/mto-api-gateway-istio.
+  trustDomain: cluster.local
+
+# The backend lock (ADR-0007, story G.4): a backend Service of an API answers
+# only its tenant gateway, except on the open paths. A waypoint in the
+# backend's namespace enforces it, so the namespace needs the labels
+# istio.io/dataplane-mode: ambient and istio.io/use-waypoint naming the
+# waypoint, set through the Multi-Tenant Operator Tenant. Without them the
+# lock can't work, and the API is not served (its status says why) until the
+# labels are there or the team turns the lock off (backendLock: "off").
+backendLock:
+  # Paths on a locked backend that any caller may call: exact paths, never a
+  # pattern.
+  publicPaths: [/metrics, /health, /health/live, /health/ready, /healthz]
+  # The waypoint mto-api-gateway-waypoint of each backend namespace.
+  waypoint:
+    autoscaling:
+      minReplicas: 3
+      maxReplicas: 5
+      targetCPUUtilizationPercentage: 80
+    podDisruptionBudget:
+      minAvailable: 1
+  # Namespaces that keep a waypoint of their own; the extension renders none
+  # there, and the namespace's label must name this one:
+  #   team-a-test: shared-waypoint               # in the same namespace
+  #   team-a-dev: mesh-waypoints/team-waypoint   # in another namespace
+  existingWaypoints: {}
+  # Tenants whose teams may not turn the lock off.
+  lockedTenants: []
+  # Tenants whose locked backends also get STRICT mTLS: a caller outside the
+  # mesh is refused on every path, the open paths and scrapers included.
+  strictMtlsTenants: []
+
+# A PodMonitor per tenant gateway and per waypoint, so the platform's
+# Prometheus scrapes their metrics (on OpenShift: user workload monitoring). It needs the
+# monitoring.coreos.com/v1 API; without it the chart refuses to render, unless
+# podMonitor.enabled is false.
+monitoring:
+  podMonitor:
+    enabled: true
+    interval: 30s
+  # An alert when the waypoint of a namespace (the backend lock, ADR-0007) has
+  # no ready pod: then other pods' calls to that namespace's Services fail.
+  # A PrometheusRule in the release namespace, on kube-state-metrics'
+  # kube_deployment_status_replicas_available: the Prometheus that evaluates
+  # it must read that metric for every tenant namespace. Needs the
+  # monitoring.coreos.com/v1 PrometheusRule API. OpenShift's user workload
+  # monitoring limits a rule's queries to the rule's own namespace, unless the
+  # platform exempts that namespace (namespacesWithoutLabelEnforcement in
+  # user-workload-monitoring-config); without that, this alert never fires.
+  # Not tested on OpenShift yet.
+  waypointAlert:
+    enabled: false
+    for: 5m
+    severity: warning   # warning, critical or info
+    labels: {}          # labels on the PrometheusRule, so your Prometheus selects it
+
+auth:
+  # Every token issuer the platform trusts, by name. Each realm of a Keycloak
+  # is its own issuer, with its own URL and keys:
+  #   test-realm:
+  #     url: https://sso.example.com/realms/apis      # the token's `iss`, exact
+  #     audiences: [apis]                              # required: one or more
+  #     jwksUri: ""        # the key set's URL, when the issuer's host is not
+  #                        # reachable from the cluster; the issuer still pins `iss`
+  #     jwks: ""           # or the key set itself, as JSON (tests, fixed keys)
+  #     tenant: ""         # set: run for that tenant, only its APIs may use it
+  issuers: {}
+  # The issuers of every tenant without its own list in tenantIssuers.
+  defaultIssuers: []
+  # Per tenant: its default issuers, instead of defaultIssuers.
+  #   team-a: [test-realm]
+  tenantIssuers: {}
+  claims:
+    allowedApis: allowed_apis   # the list claim with the caller's APIs (ADR-0006)
+    caller: azp                 # the caller's identity; required on every request
+  headers:
+    caller: x-sub               # set from claims.caller
+    roles: x-roles              # set from claims.allowedApis
+
+# The headers of team settings (ADR-0012, story G.25).
+headers:
+  # Header names a team may never map a claim to (claimHeaders) or record on
+  # its traces (traceHeaders). A name ending in "*" is a prefix.
+  # auth.headers.caller and .roles are refused too, whatever they are.
+  refusedTargets:
+    - authorization
+    - proxy-authorization
+    - host
+    - cookie
+    - set-cookie
+    - x-request-id
+    - "x-forwarded-*"
+    - forwarded
+    - "x-envoy-*"
+    - traceparent
+    - tracestate
+    - "x-b3-*"
+    - b3
+    - x-ot-span-context
+    - x-cloud-trace-context
+    - grpc-trace-bin
+    - "content-*"
+    - transfer-encoding
+    - connection
+    - te
+    - upgrade
+    - "x-api-gateway-*"
+  # More header names the header filter removes from every caller, beside the
+  # claim headers: for example one a team stopped mapping, while its backend
+  # still trusts it. Never a name the gateway needs (the chart refuses those).
+  removed: []
+
+# The correlation ID a team turns on with correlationId: "on" (ADR-0012). The
+# gateway sets this header from its request id when the caller sent none.
+correlationId:
+  header: x-correlation-id
+
+telemetry:
+  # The access log providers a team may choose with accessLog. Each must be
+  # an extension provider in the mesh configuration (Istio's default is
+  # "envoy"). Empty: no team may turn on an access log.
+  accessLogProviders: []
+  tracing:
+    # Whether the mesh has a tracing provider. Only then may a team set
+    # traceHeaders, and its gateway's Telemetry sets the sampling rate.
+    enabled: false
+    # The share of a gateway's requests traced when its Telemetry is
+    # rendered, as today's per-gateway charts do.
+    samplingPercentage: 100
+
+api:
+  # The first segment of the allowed-API rule api.<tenant>.<api> (ADR-0006).
+  rulePrefix: api
+  # The cluster's DNS domain. An API's externalHost, a backend outside the
+  # cluster (ADR-0014), may not be in it: a backend in the cluster is a
+  # Service.
+  clusterDomain: cluster.local
+
+rateLimit:
+  # The rate limit of every API (ADR-0003, ADR-0004, story G.5): a counter per
+  # tenant, API, tier and caller (the token's caller claim). true renders the
+  # rate limit service in this namespace and its filter on every tenant
+  # gateway; it needs a Redis (rateLimit.redis). Off by default, because the
+  # chart has no Redis to point at: until it is on, no API is limited, and
+  # each API's status says so.
+  enabled: false
+  # The tiers, highest first. A caller's tier for an API is the highest tier
+  # role it has for that API, api.<tenant>.<api>.<tier> by exact text (and
+  # <old role>-<tier> for a migrated API); a caller with none, or with a tier
+  # not listed here, gets the last tier. unit: second, minute, hour or day.
+  tiers:
+    - { name: gold, requestsPerUnit: 100, unit: second }
+    - { name: silver, requestsPerUnit: 50, unit: second }
+    - { name: bronze, requestsPerUnit: 10, unit: second }
+  # The rate limit service down or slow: true lets the call through (as
+  # today); false refuses it with 500.
+  failureModeAllow: true
+  # How long a gateway waits for the rate limit service, per call.
+  timeout: 0.25s
+  # No limit for these tenants, or for these APIs ("<tenant>.<api>"). Their
+  # APIs get no rate limit entry; each API's status says why.
+  unlimitedTenants: []
+  unlimitedApis: []
+  # The teams of these tenants may not turn their APIs' limit off: an api
+  # request with rateLimit "off" keeps the limit, and its status says why.
+  lockedTenants: []
+  # The rate limit service (Envoy's rate limit API). It runs as the
+  # ServiceAccount ratelimit, in the ambient mesh; only tenant gateways may
+  # call it.
+  service:
+    # By digest, of a multi-arch image (amd64 and arm64). Re-pin on purpose,
+    # never move to a tag: a tag can change under running nodes.
+    image: envoyproxy/ratelimit:5ae0682e@sha256:b95206e32b1a5f824fb06062fbb85bbdfb7f5de54135e92afe8462f22c979681
+    logLevel: info
+    # Every gateway call is one call to this service. minReplicas is the floor
+    # for availability: with the disruption budget, two pods serve through a
+    # node drain. A small cluster may run one pod (autoscaling off,
+    # replicas 1); the disruption budget is then not rendered.
+    autoscaling:
+      enabled: true
+      minReplicas: 3
+      maxReplicas: 8
+      targetCPUUtilizationPercentage: 70
+    # Only when autoscaling is off.
+    replicas: 3
+    podDisruptionBudget:
+      minAvailable: 2
+    resources:
+      requests: { cpu: 200m, memory: 256Mi }
+      limits: { cpu: "1", memory: 512Mi }
+    # Redis connections per pod.
+    redisPoolSize: 32
+    # Callers already over their limit are kept in a local cache, so a refused
+    # call costs no Redis round trip. Bytes; 0 turns the cache off.
+    localCacheSizeBytes: 16777216
+    # The health check fails without a live Redis connection, so a wrong
+    # password or an unreachable Redis shows as a pod that is not ready, not
+    # as calls that are never limited.
+    redisHealthCheck: true
+  # The Redis the service counts in. The chart does not deploy one.
+  redis:
+    # sentinel: the master set and the sentinel addresses; Sentinel promotes a
+    # new primary when one is lost. single: one server at address.
+    type: sentinel
+    # host:port, for type single.
+    address: ""
+    sentinel:
+      masterSet: mymaster
+      addresses: []   # host:port of each sentinel
+    # Connect with TLS.
+    tls: false
+    # The password: a Secret in this namespace, and its key. No password when
+    # passwordSecret is empty.
+    passwordSecret: ""
+    passwordKey: redis-password
+    # The service reads the password when it starts. Change this text after a
+    # password change: the pods restart, one at a time, with the new one.
+    passwordRevision: "1"
+
+migration:
+  # Per API, "<tenant>.<api>": "<old role name>": the API also accepts the
+  # roles <old>-<tier> for every tier, as exact values, so today's tokens keep
+  # working (ADR-0006).
+  #   team-a.orders: api-orders-consumer
+  legacyRoles: {}
+
+entryPoint:
+  # OpenShift only: one passthrough Route per API host, to the tenant's
+  # gateway Service, so callers outside the cluster reach it (story G.18,
+  # simple form). The gateway terminates TLS. Off on clusters without Routes.
+  passthroughRoutes: false
+  # The gateway Service's port every Route sends to (the listener port).
+  # The reencrypt Routes of gateway.sharedHosts and gateway.internalHosts use
+  # it too; they need no setting here.
+  targetPort: 443
+
+# Template Operator sync mode of the parent Template: "revert" (default) or
+# "strict". Every other Template always syncs "strict". Never "off": it
+# freezes a tenant after its first apply, so upgrades and new tenants' changes
+# would never arrive.
+templateSync:
+  mode: revert

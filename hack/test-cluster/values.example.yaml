@@ -1,0 +1,135 @@
+# Values for a test cluster (docs/test-cluster.md). Copy this file OUT of the
+# repository before you fill it in: it names your cluster's domains, realms
+# and tenants. Replace every <...>.
+
+# The ServiceAccount Template Operator v2 runs as:
+#   oc get deploy -A -o wide | grep -i template-operator
+#   oc get deploy <name> -n <namespace> -o jsonpath='{.spec.template.spec.serviceAccountName}'
+templateOperator:
+  serviceAccountName: "<template operator service account>"
+  namespace: "<its namespace>"
+
+# Tenant owners and editors create their requests (TemplateInstances). The
+# chart default is false (charts/README.md says why). On the test cluster,
+# first check whether the platform already gives that right:
+#   oc auth can-i create templateinstances.templates.v2.stakater.com -n <a tenant namespace> --as <a tenant editor>
+# If not, true lets the chart give it, in every project.
+teamAccess:
+  templateInstances: true
+
+# On a shared cluster, let only the pilot tenant ask for a gateway. The other
+# teams then keep their own gateways, routes, filters and workloads (story
+# G.32). Grant no shared, internal or extra host that other teams' gateways
+# still use. Before you add a tenant to the list, run
+# hack/test-cluster/tenant-precheck.sh.
+tenants:
+  mode: list
+  list: ["<pilot tenant>"]
+
+gateway:
+  # Each tenant gets *.<tenant>.<baseDomain>. To use the router (entryPoint),
+  # the cluster's DNS must send these names to the router.
+  baseDomain: "<apis.test.example.com>"
+  autoscaling: { minReplicas: 2, maxReplicas: 3 }
+  tls:
+    certManager:
+      # A cert-manager ClusterIssuer (cert-manager must be installed), or ""
+      # when you make the Secrets mto-api-gateway-tls yourself in the
+      # gateway's namespace.
+      issuerRef: { kind: ClusterIssuer, name: "<cluster issuer>" }
+  # Drop 4 (story G.18): a host the router shares between tenants, split by
+  # path, and internal hosts on the router's own domain. A tenant gets them on
+  # gateway version 1.2.0. Needs the IngressController's namespaceOwnership
+  # InterNamespaceAllowed (docs/test-cluster.md).
+  # sharedHosts:
+  #   - host: "<front.test.example.com>"
+  #     paths:
+  #       "<pilot tenant>": ["</orders>"]
+  # internalDomain: "<apps.cluster.example.com>"
+  # internalHosts:
+  #   "<pilot tenant>": ["<orders-pilot.apps.cluster.example.com>"]
+
+istio:
+  # The namespace of istiod, from the Istio resource of Service Mesh 3.
+  rootNamespace: istio-system
+  # The Istio resource's spec.values.meshConfig.discoverySelectors, when it
+  # sets them (matchLabels only), so the status lists an API whose namespace
+  # the mesh ignores:
+  #   oc get istio default -o jsonpath='{.spec.values.meshConfig.discoverySelectors}'
+  discoverySelectors: []
+  #  - matchLabels: { istio-discovery: enabled }
+
+auth:
+  # One entry per realm. The url is the token's `iss`, exactly.
+  issuers:
+    test-realm:
+      url: "https://<keycloak host>/realms/<realm>"
+      audiences: ["<an audience your tokens carry>"]
+      # When istiod can't reach the Keycloak host, give the key set's URL on a
+      # host it can reach:
+      # jwksUri: "https://<internal keycloak host>/realms/<realm>/protocol/openid-connect/certs"
+  defaultIssuers: [test-realm]
+  claims:
+    # The list claim with the caller's API values (api.<tenant>.<api>).
+    allowedApis: "<roles claim>"
+    caller: azp
+
+# Old role names a token carries today, per API ("<tenant>.<api>"): the API
+# also accepts <old name>-<tier> for each tier.
+migration:
+  legacyRoles: {}
+  #  "<pilot tenant>.<api>": "<old role name>"
+
+entryPoint:
+  # One passthrough Route per API host, so callers outside the cluster reach
+  # the gateway through the router.
+  passthroughRoutes: true
+
+# Team settings (charts/README.md). The access log providers a team may
+# choose: each must be an extension provider of the mesh configuration (the
+# Istio resource's spec.values.meshConfig.extensionProviders). Istio's own is
+# "envoy". Tracing: on only when the mesh has a tracing provider.
+#   oc get istio -o jsonpath='{.items[0].spec.values.meshConfig.extensionProviders[*].name}'
+telemetry:
+  accessLogProviders: []
+  #  - envoy
+  tracing:
+    enabled: false
+    samplingPercentage: 100
+
+# The rate limit (story G.5). Off until there is a Redis the platform runs.
+# Then: one rate limit pod is enough on a test cluster.
+rateLimit:
+  enabled: false
+  # redis:
+  #   type: single
+  #   address: "<redis host>:6379"            # or type: sentinel (the default), with sentinel.addresses
+  #   passwordSecret: "<Secret in this namespace>"
+  #   passwordKey: redis-password
+  # service:
+  #   autoscaling: { enabled: false, minReplicas: 1, maxReplicas: 1, targetCPUUtilizationPercentage: 70 }
+  #   replicas: 1
+  # lockedTenants: []                          # tenants whose APIs may not turn their limit off
+
+# The backend lock (story G.4), on for every API whose team does not set
+# backendLock: "off". Each backend namespace needs the labels
+# istio.io/dataplane-mode: ambient and istio.io/use-waypoint:
+# mto-api-gateway-waypoint, set in the Tenant (docs/test-cluster.md);
+# otherwise its APIs are not served. Two waypoint pods per namespace are enough
+# on a test cluster.
+backendLock:
+  waypoint:
+    autoscaling: { minReplicas: 2, maxReplicas: 2 }
+    podDisruptionBudget: { minAvailable: 1 }
+  # A namespace that already has a waypoint of its own keeps it:
+  # existingWaypoints:
+  #   "<backend namespace>": "<its waypoint>"     # or "<namespace>/<waypoint>"
+  existingWaypoints: {}
+  # strictMtlsTenants: []                      # STRICT mTLS on locked backends: callers outside the mesh refused
+
+# A PodMonitor per tenant gateway (story G.6). OpenShift has the API; the
+# platform's user workload monitoring scrapes it.
+monitoring:
+  podMonitor:
+    enabled: true
+    interval: 30s

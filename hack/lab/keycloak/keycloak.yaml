@@ -1,0 +1,54 @@
+# A lab Keycloak for story G.27 (stable issuer keys). Not for production:
+# start-dev, an H2 database inside the container (a new pod starts empty), and
+# a lab-only admin password written here in plain text.
+#
+# Tokens carry the issuer https://idp-k.lab/realms/apis (the frontend URL is
+# fixed), while the server is reached at any address: in the cluster at
+# http://keycloak.default.svc.cluster.local:8080, from the Mac through
+# `kubectl port-forward`. Backchannel URLs (token, certs) follow the request.
+# lib/keycloak.py imports the realm `apis`.
+#
+# It runs in the namespace default: Multi-Tenant Operator's webhook refuses a new
+# namespace without the label stakater.com/tenant, unless the IntegrationConfig
+# names it privileged (the lab's: default, openshift-*, kube-*). The lab does not
+# change the IntegrationConfig.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: keycloak, namespace: default }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }  # the database is inside the pod: two pods share nothing, and the node is small
+  selector: { matchLabels: { app: keycloak } }
+  template:
+    metadata: { labels: { app: keycloak } }
+    spec:
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.4.7@sha256:9409c59bdfb65dbffa20b11e6f18b8abb9281d480c7ca402f51ed3d5977e6007  # multi-arch index
+          args: [start-dev]
+          env:
+            # Lab only: the bootstrap admin of the master realm.
+            - { name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin }
+            - { name: KC_BOOTSTRAP_ADMIN_PASSWORD, value: lab-admin-not-secret }
+            # Hostname v2: a full URL fixes the frontend URL, so the issuer.
+            - { name: KC_HOSTNAME, value: "https://idp-k.lab" }
+            - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
+            - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_HEALTH_ENABLED, value: "true" }
+            - { name: JAVA_OPTS_KC_HEAP, value: "-XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=30" }
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: management, containerPort: 9000 }
+          startupProbe: { httpGet: { path: /health/started, port: 9000 }, periodSeconds: 5, failureThreshold: 60 }
+          readinessProbe: { httpGet: { path: /health/ready, port: 9000 }, periodSeconds: 5, timeoutSeconds: 5 }
+          livenessProbe: { httpGet: { path: /health/live, port: 9000 }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 }
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: keycloak, namespace: default }
+spec:
+  selector: { app: keycloak }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]

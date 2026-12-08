@@ -1,0 +1,32 @@
+# promtool's unit test of the waypoint alert (templates/60-alerts.yaml), run by
+# hack/chart-render-tests.sh (alerts) when promtool is installed. rules.yaml is
+# the rendered rule's spec, with the default for: 5m.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # team-a-dev: the waypoint has 3 pods, then none from minute 2.
+      - series: 'kube_deployment_status_replicas_available{namespace="team-a-dev",deployment="mto-api-gateway-waypoint"}'
+        values: '3 3 0 0 0 0 0 0 0 0 0'
+      # team-a-test: the waypoint keeps its pods.
+      - series: 'kube_deployment_status_replicas_available{namespace="team-a-test",deployment="mto-api-gateway-waypoint"}'
+        values: '3x10'
+      # Another Deployment with no pod: not a waypoint, no alert.
+      - series: 'kube_deployment_status_replicas_available{namespace="team-a-test",deployment="orders"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MtoApiGatewayWaypointDown
+        exp_alerts: []
+      # Down for 4 minutes: pending, not yet firing.
+      - eval_time: 6m
+        alertname: MtoApiGatewayWaypointDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: MtoApiGatewayWaypointDown
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: team-a-dev }
+            exp_annotations:
+              summary: The API gateway waypoint in team-a-dev has no ready pod
+              description: "The waypoint mto-api-gateway-waypoint in namespace team-a-dev has no ready pod. Calls from other pods to the Services of that namespace fail until it is back; calls through the tenant's API gateway still work. See its pods: oc get pods -n team-a-dev -l gateway.networking.k8s.io/gateway-name=mto-api-gateway-waypoint"

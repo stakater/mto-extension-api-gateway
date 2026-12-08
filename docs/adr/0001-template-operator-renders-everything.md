@@ -32,15 +32,15 @@ an API team instantiates once per API.
       root namespace (ADR-0004), the rate limit service, and the admission
       policy (ADR-0008).
 
-  A team's `TemplateInstance` of `api-gateway`, with no parameters, renders
+  A team's `TemplateInstance` of `api-gateway`, with no security parameter, renders
   the tenant's `Gateway`, its scaling config and its certificates in the
   team's namespace (ADR-0002). A team's `TemplateInstance` of `api` renders
   one API's `HTTPRoute` in its namespace (ADR-0005).
 - **No custom resource and no controller.** The developer contract is one
   `TemplateInstance` per tenant for the gateway (ADR-0002) and one
   `TemplateInstance` of `api` per API (ADR-0005).
-- **Templates never use sync mode `off`**, so a promoted template generation
-  or a tenant change reaches every tenant it should (T3, ADR-0015). The parent uses `revert`; `api-gateway`,
+- **Templates never use sync mode `off`**, so a version a team chooses,
+  or a tenant change, reaches every object it should (T3, ADR-0015). The parent uses `revert`; `api-gateway`,
   `api` and `api-gateway-policy` use `strict`, so a team can't edit or delete what
   it got.
 - **The extension never takes over an object that it didn't create** (issue
@@ -85,6 +85,12 @@ an API team instantiates once per API.
 - The policy must exist before Template Operator renders anything of ours:
   the bootstrap chart applies it before the parent `TemplateInstance` (an
   Argo CD sync wave); under Helm, the preflight covers the first install.
+- The label is also in the gateway's `infrastructure.labels`, so the
+  Deployment, Service and ServiceAccount that Istio creates for the gateway
+  carry it, and the preflight doesn't take them for another owner's objects
+  (observed on kind, G.19). Every object carries the label from the first
+  release: the policy refuses to add it to a live object later, also when
+  Istio's controller does it.
 - A cluster admin who puts the label on a live object by hand makes it
   open to a takeover; the label is a platform label, like the tenant label
   (T5).
@@ -95,7 +101,7 @@ an API team instantiates once per API.
   (the first proposal).** Rejected as the API contract: its parameters
   re-create a values file, and an instance renders with the operator's rights
   and can read through `valueFrom`. Kept in a safer form for the gateway
-  itself: one `TemplateInstance` per tenant, with no parameters (ADR-0002).
+  itself: one `TemplateInstance` per tenant, with no security parameter (ADR-0002).
   Its goals (one chart, no switch for the token check, the API rule or the
   headers, a derived allowed-API rule, one upgrade) are kept — see
   ADR-0004..0006.

@@ -6,7 +6,7 @@ Guidance for working in this repository.
 
 **The API Gateway extension for the Multi-Tenant Operator.** It lets every
 Multi-Tenant Operator `Tenant` ask for its own API gateway on OpenShift, with
-one parameterless `TemplateInstance` in the namespace where the gateway should
+one `TemplateInstance` in the namespace where the gateway should
 run (ADR-0002): a Gateway API
 `Gateway` on OpenShift Service Mesh 3, with the platform's security baseline
 built in as Istio policies plus three platform-owned `EnvoyFilter`s — token
@@ -19,16 +19,19 @@ It reuses the shape of `stakater/mto-extension-vault-enterprise`: a bootstrap
 chart, Template Operator v2 objects, the parent fan-out of one child per
 `Tenant` (ADR-0001, ADR-0013).
 
-## Status: walking skeleton, render-tested only
+## Status: drop 1 for a pilot, render-tested and lab-tested
 
-G.1 is built on the code branch (`feat/g1-bootstrap-chart`, PR #14, stacked on
-the design branch): the bootstrap chart
-(`charts/mto-extension-api-gateway-bootstrap`) publishes the `api-gateway`
-Template, and a team's request renders its tenant's `Gateway` in the team's
-namespace. The next stories, in order, are in
-`docs/roadmap.md`: the kind spike (G.19) first, then the harness (G.20) and
-the baseline. **G.0, the OpenShift spike, is not done.** Nothing is proven on
-a cluster yet, and no chart is released before G.19 and G.0.
+Drop 1 is built on the code branch `feat/drop1-test-release` (from the design
+branch `design/review-gaps-and-versions` and the G.1 chart): the bootstrap
+chart (`charts/mto-extension-api-gateway-bootstrap`) publishes the
+`api-gateway` and `api` Templates, makes one policy child per tenant (token
+check, header strip filter, one ALLOW per API, optional passthrough Routes),
+and renders the root-namespace token floor and default deny and the request
+admission policies. The drops are in `docs/roadmap.md`. It passes
+`make verify` and the kind lab (`hack/lab/lab.sh chart-test`).
+**G.0, the OpenShift spike, is not done**: `docs/test-cluster.md` and
+`hack/test-cluster/smoke-test.sh` try drop 1 on an OpenShift test cluster.
+Nothing is released.
 
 `make verify` gates every PR: markdownlint, relative links, the method checks
 in `hack/check_method.py` and their tests. On the code branch, from G.1, it
@@ -63,11 +66,13 @@ story-citation checks. Regenerate the golden only after an intended change:
    the path** (ADR-0005): the team never writes a route; the template checks
    the parameters, and admission refuses `valueFrom`. The per-API `ALLOW`
    names the route's host and its path (`<path>`, `<path>/*`) or exact
-   operations, requires `azp` and every mapped claim, and accepts only the
+   operations, requires `azp` (other mapped claims are optional), and accepts only the
    API's issuers. APIs on one host whose paths overlap fail closed.
-1. **Gateway settings are validated annotations, never parameters** (ADR-0012):
-   unknown or refused keys are listed; a claim header never replaces
-   `x-sub` or `x-roles`, and never maps to a reserved header.
+1. **Gateway settings are four validated parameters, never security settings**
+   (ADR-0012): `claimHeaders`, `correlationId`, `accessLog`, `traceHeaders`;
+   the child validates each value and lists refused ones; a claim header never replaces
+   `x-sub` or `x-roles`, and never maps to a name in `headers.refusedTargets`;
+   the header filter never removes `authorization` or `host`.
 1. **The allowed-API rule is derived and closed** (ADR-0006):
    `api.<tenant>.<api>`, exact or followed by `.`; never a typed pattern,
    never a wildcard. During migration the platform may map an API to its old
@@ -75,8 +80,9 @@ story-citation checks. Regenerate the golden only after an intended change:
    tier is the caller's role for the API, matched by exact text (ADR-0003),
    never by a pattern and never with Lua.
 1. **A team's request decides only where its gateway runs** (ADR-0002); the
-   gateway is always `mto-api-gateway`. The `api-gateway` Template has no parameter a team
-   can set (all `disableOverride`); the tenant comes from the parent's
+   gateway is always `mto-api-gateway`. The `api-gateway` Template's only team
+   parameters are `version` and the four settings; every other one is
+   `disableOverride`; the tenant comes from the parent's
    `tenantOf`, keyed by the request's namespace, never from the request's
    labels; one request per tenant owns the gateway; the Template syncs
    `strict`. The render tests' `trust` and `params` checks hold this.
@@ -101,20 +107,26 @@ story-citation checks. Regenerate the golden only after an intended change:
 1. **Tenants create only `TemplateInstance`s** (ADR-0005, ADR-0008):
    admission refuses their `HTTPRoute`s.
 1. **Templates never use sync mode `off`** (T3): an upgrade must reach every
-   tenant. **A published template generation never changes**: every Template
-   change goes into the next generation, a release holds at most two, and
-   object names stay the same across generations (ADR-0015).
+   tenant. **A published version never changes**: every Template
+   change goes into a new semantic version, the platform allows versions with
+   `versions.allowed`,
+   the team chooses its version on its gateway request and the platform never
+   moves a team, and object names stay the same across versions (ADR-0015).
 1. **The extension never takes over a live object** (ADR-0001, issue #11):
    every object rendered outside `mto-api-gateways` has a name that starts
    with `mto-api-` or `api.` and the label `api-gateway.stakater.com/managed`;
    the admission policy `mto-api-gateway-no-adoption` refuses an update that
    adds the label; the preflight names a reserved name taken by another
    owner.
+1. **Templates survive empty lists and missing keys** (T6, T7): a LIST
+   parameter's JSONPath is always `.items`, never a `[*]` path, which fails on
+   an empty list; an optional key is read with `index` and `default ""`, since
+   `index` prints `<no value>` and a field path fails the render.
 1. **The bootstrap chart renders the same under Helm and Argo CD** (design
    §9): no `lookup`; required APIs checked with `.Capabilities`; live checks
    only in the preflight hook `Job`, never in a Template. A rate limit
-   configuration change creates a new `ConfigMap` and rolls the pods; a
-   running pod never reads a changed file (S1).
+   configuration change creates a new `ConfigMap` and rolls the pods, as
+   today (S1).
 
 ## Public repository
 
@@ -138,6 +150,7 @@ names of `docs/acceptance.md` (`team-a`, `orders`, `shop`) and
 | `docs/diagrams.md` | C4 and sequence diagrams. |
 | `docs/adr/` | Architecture Decision Records. |
 | `docs/planning/` | One planning doc per story, from `TEMPLATE.md`. |
+| `hack/lab/` | The kind lab (G.19): `make lab-up lab-test` checks the platform behaviours the design depends on. |
 
 **ADRs are immutable once accepted.** Supersede, don't edit.
 

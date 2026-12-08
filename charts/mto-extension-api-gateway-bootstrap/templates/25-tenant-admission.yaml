@@ -1,0 +1,1029 @@
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+{{- $to := printf "system:serviceaccount:%s:%s" .Values.templateOperator.namespace .Values.templateOperator.serviceAccountName }}
+{{- $mesh := printf "system:serviceaccount:%s:" .Values.admission.meshControlPlaneNamespace }}
+{{- $controllers := .Values.admission.workloadControllers | toJson }}
+{{- $strictTenants := .Values.backendLock.strictMtlsTenants | default list | toJson }}
+{{- $vsGateways := .Values.admission.virtualServiceGateways | default list | toJson }}
+{{- $ingressClasses := .Values.admission.ingressClasses | default list | toJson }}
+{{- $svcSuffix := printf ".svc.%s" .Values.api.clusterDomain }}
+{{- /* The namespaces whose own .svc domain ztunnel also builds from other
+       names (svc, pod and the labels of the cluster domain): their
+       ServiceEntry gets no own-namespace exception. */ -}}
+{{- $dnsLabelNs := concat (list "svc" "pod") (splitList "." .Values.api.clusterDomain) | uniq }}
+{{- /* The short forms of the Service and pod domains a pod may type (.svc,
+       .svc.cluster, .pod, .pod.cluster for cluster.local): ztunnel tries
+       such a name before the full name. */ -}}
+{{- $svcShort := list }}
+{{- range $k := list "svc" "pod" }}
+{{- $parts := splitList "." (printf "%s.%s" $k $.Values.api.clusterDomain) }}
+{{- range $i := until (sub (len $parts) 1 | int) }}
+{{- $svcShort = append $svcShort (printf ".%s" (join "." (slice $parts 0 (add1 $i)))) }}
+{{- end }}
+{{- end }}
+{{- /* The label keys a tenant's gateway and waypoint pods carry (measured on Istio 1.30.8;
+       the lab's check_tenant_admission fails when a pod carries another one),
+       and the labels istiod adds to a proxy's own before it matches a
+       selector: the cluster, the node, and the region, zone and subzone.
+       A policy selector made only of these keys may select a gateway pod.
+       admission.extraGatewayPodLabelKeys adds the keys a cluster puts on
+       every pod. */ -}}
+{{- $gwKeys := concat (.Values.admission.extraGatewayPodLabelKeys | default list) (list .Values.tenantLabelKey "api-gateway.stakater.com/gateway" "api-gateway.stakater.com/managed" "gateway.istio.io/managed" "gateway.networking.k8s.io/gateway-class-name" "gateway.networking.k8s.io/gateway-name" "istio.io/gateway-name" "istio.io/dataplane-mode" "istio.io/rev" "pod-template-hash" "service.istio.io/canonical-name" "service.istio.io/canonical-revision" "sidecar.istio.io/inject" "topology.istio.io/network" "topology.istio.io/cluster" "kubernetes.io/hostname" "topology.kubernetes.io/region" "topology.kubernetes.io/zone" "topology.istio.io/subzone") }}
+{{- /* The hosts no tenant may claim with its own Route or Ingress (story G.18,
+       ADR-0009): the hosts the extension's Routes and listeners serve. Exact
+       hosts, their parent domains (a wildcard Route at a parent covers them),
+       and the suffixes of wildcard extra hostnames. */ -}}
+{{- $base := .Values.gateway.baseDomain | default "" | lower }}
+{{- $idom := .Values.gateway.internalDomain | default "" | lower }}
+{{- $exact := list }}
+{{- $wild := list }}
+{{- range $t, $hs := .Values.gateway.extraHostnames | default dict }}
+{{- range $h := $hs }}
+{{- if hasPrefix "*." $h }}
+{{- $wild = append $wild (trimPrefix "*" ($h | lower)) }}
+{{- else }}
+{{- $exact = append $exact ($h | lower) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $s := .Values.gateway.sharedHosts | default list }}
+{{- $exact = append $exact ($s.host | lower) }}
+{{- end }}
+{{- range $t, $hs := .Values.gateway.internalHosts | default dict }}
+{{- range $h := $hs }}
+{{- $exact = append $exact ($h | lower) }}
+{{- end }}
+{{- end }}
+{{- $exact = $exact | uniq | sortAlpha }}
+{{- $wild = $wild | uniq | sortAlpha }}
+{{- $parents := list }}
+{{- range $e := $exact }}
+{{- if contains "." $e }}
+{{- $parents = append $parents (regexReplaceAll "^[^.]*\\." $e "") }}
+{{- end }}
+{{- end }}
+{{- $parents = $parents | uniq | sortAlpha }}
+{{- /* With tenants.mode list (story G.32), only the listed tenants have a
+       gateway: their hosts are *.<tenant>.<baseDomain>. */ -}}
+{{- $listed := eq .Values.tenants.mode "list" }}
+{{- $tenantDomains := list }}
+{{- range $t := .Values.tenants.list | default list | uniq | sortAlpha }}
+{{- $tenantDomains = append $tenantDomains (printf "%s.%s" $t $base) }}
+{{- end }}
+# Six admission policies (seven with tenants.mode list) for tenant
+# namespaces, the Route policy also for every
+# other namespace (story G.8, ADR-0008,
+# AC-ISO-6). The gateway runs in a namespace of its tenant, so these keep the
+# tenant's users from changing or impersonating it. Template Operator and the
+# mesh's own control plane ({{ .Values.admission.meshControlPlaneNamespace }}) pass the kinds, other-tenants
+# (but for its identity, internal annotation and Gateway name rules), policies and workloads policies; each policy
+# below says who else passes. A team's Argo
+# CD counts as the team. With tenants.mode list (story G.32), a tenant the
+# chart does not serve has no tenant gateway, so its team keeps its own
+# gateways, routes, filters, policies and workloads: tenant-kinds and
+# tenant-policies check only the namespaces of the listed tenants,
+# tenant-workloads checks its rules on pod labels, annotations and waypoints
+# only there, and the Route policy refuses only their gateway hosts under
+# the base domain. What may reach a listed tenant's gateway stays refused in
+# every tenant namespace: the names and the identity of the gateway and the
+# waypoint (tenant-workloads' other rules, the gateway-name labels with a
+# value mto-api-*, tenant-exec, tenant-tokens), and an Istio Gateway, a
+# VirtualService, a mesh route or a ServiceEntry that a listed tenant's
+# gateway, or the sidecars that call it, would take
+# (mto-api-gateway-other-tenants, below).
+#   - mto-api-gateway-tenant-kinds: no Gateway API object (a Gateway, a
+#     route, a ListenerSet), EnvoyFilter, WasmPlugin, TrafficExtension or
+#     Istio Gateway is created, or has its spec, labels or annotations
+#     changed; no VirtualService binds to a gateway, except the mesh and the
+#     platform's gateways in admission.virtualServiceGateways, and none names
+#     a Service mto-api-* or matches one with a wildcard host (a waypoint
+#     applies it to the gateway's Service). The extension
+#     renders the gateway and the routes. Istio adds an Istio Gateway, and
+#     the VirtualServices bound to it, to every gateway pod its selector
+#     matches. No Ingress of a class in admission.ingressClasses is created
+#     or changed: istiod serves such an Ingress on the platform's Istio
+#     ingress, past the backend lock. Cluster-wide objects (a GatewayClass)
+#     are not checked.
+#   - mto-api-gateway-other-tenants (tenants.mode list only): in the
+#     namespaces of the tenants that are not listed, no Istio Gateway whose
+#     selector may match a listed tenant's gateway pods, no VirtualService
+#     bound to a gateway mto-api-*, no VirtualService for the mesh or
+#     ServiceEntry with a host that names a Service mto-api-* or matches
+#     other namespaces' Services (a ServiceEntry: whatever its exportTo, and
+#     no host under another namespace's .svc domain, as ztunnel answers it
+#     in every ambient pod's DNS), no ServiceEntry exported by name to a
+#     namespace that may be a listed tenant's, no Gateway API route whose
+#     parent is a Service mto-api-*, and no Istio Gateway, VirtualService
+#     or ServiceEntry that gets an annotation internal.istio.io/* (istiod's
+#     own; with them an Istio Gateway skips its selector). The mesh's
+#     control plane may not create a
+#     Deployment, Service or ServiceAccount named mto-api-* there, or make or
+#     change a Deployment so that its pods newly run as a service account
+#     mto-api-* or carry a gateway-name label mto-api-*: istiod makes them
+#     for a team's own Gateway that asks for these names. And no Gateway API
+#     Gateway for which istiod would name its objects mto-api-*
+#     (<name>-<class>, or as its annotations say), from anyone but Template
+#     Operator: it would never run.
+#   - mto-api-gateway-tenant-policies: no AuthorizationPolicy,
+#     RequestAuthentication, Telemetry or ProxyConfig (istiod builds the
+#     gateway's pods with it) that may apply to a gateway pod: one
+#     that targets a Gateway or a Service mto-api-* (a waypoint may serve
+#     the gateway's Service), one with neither a selector nor a target (it
+#     applies to every pod of the namespace), or one whose selector uses only
+#     labels a gateway pod has. Measured on the kind lab (check_namespace_allow):
+#     such an ALLOW lets a token for another API through the gateway. An
+#     AuthorizationPolicy with DENY (it only refuses more), AUDIT (it only
+#     logs) or ALLOW with no rules (Istio's "allow-nothing") may apply. A
+#     team's policy for its own workloads, with a selector or a target, is
+#     allowed. In a tenant of backendLock.strictMtlsTenants, a
+#     PeerAuthentication that selects workloads is STRICT on every port.
+#   - mto-api-gateway-tenant-workloads: no pod, and no workload that makes
+#     pods, uses a service account named mto-api-* (the gateway's and the
+#     waypoint's identities, which the backend lock trusts), or adds the pod
+#     label istio.io/dataplane-mode=none, sidecar.istio.io/inject=true (label
+#     or annotation) or istio.io/rev (out of the ambient mesh, past the lock),
+#     the pod annotation ambient.istio.io/bypass-inbound-capture,
+#     istio.io/reroute-virtual-interfaces or sidecar.istio.io/status
+#     (inbound calls skip the mesh, and STRICT mTLS with it), the labels
+#     istio.io/use-waypoint, istio.io/use-waypoint-namespace or
+#     gateway.istio.io/managed (Istio sends no call to a Service with it
+#     through a waypoint: past the lock), istio.io/ingress-use-waypoint other
+#     than true (an Istio ingress gateway's calls skip the waypoint; removing a
+#     true one too), or gateway.networking.k8s.io/gateway-name or
+#     istio.io/gateway-name (a gateway's Service selects its pods by them) to
+#     a pod or a Service. Nobody else creates a Service named mto-api-*
+#     (istiod makes the gateway's and the waypoint's) or changes its spec,
+#     or creates a Deployment named mto-api-*, or removes or changes the label
+#     gateway.istio.io/managed of such a Service or Deployment (istiod would
+#     stop keeping it). Nobody scales the waypoint mto-api-gateway-waypoint to
+#     0 or pauses it: a new waypoint with no ready pod leaves the lock off for
+#     good. A workload or pod that uses such a
+#     service account keeps its pod template; a rolling restart may change
+#     its kubectl.kubernetes.io/restartedAt annotation. The controllers in
+#     admission.workloadControllers pass: they make pods from workloads that
+#     this policy already checked.
+#   - mto-api-gateway-tenant-exec: no exec, attach, port-forward or debug
+#     container into a pod named mto-api-* (the gateway's and the waypoint's
+#     pods). A user who may update admission policy bindings passes: that
+#     user can remove the binding anyway.
+#   - mto-api-gateway-tenant-tokens: no token for a service account named
+#     mto-api-*, by a TokenRequest or a token Secret, except a TokenRequest
+#     from a node's kubelet (user system:node:*).
+#   - mto-api-gateway-tenant-routes: in every namespace, not only the
+#     tenants' (the router serves a Route of any namespace on a shared host),
+#     no Route and no Ingress for a host the extension serves (story G.18,
+#     ADR-0009): a host of a tenant's gateway
+#     (*.<tenant>.<baseDomain>), an extra hostname (wildcards included), a
+#     shared host (any path) or an internal host. Template Operator makes the
+#     extension's own Routes. A wildcard Route (wildcardPolicy Subdomain)
+#     is refused when its domain covers such a host. A Route with no host gets
+#     <name>-<namespace> or its subdomain on the domain of each router that
+#     admits it: it is refused when that is the first label of such a host,
+#     or, with gateway.internalDomain, when the host it gets there is one, or
+#     when that has more than one label (on a router whose domain is the
+#     base domain, orders.team-a would be a tenant gateway's host; the policy
+#     does not know every router's domain), or when it is a wildcard Route. An update that
+#     keeps a Route's host, path, subdomain and wildcard policy, or an
+#     Ingress's rules, passes. Nobody else changes the spec of the
+#     extension's own Routes (its label, or a name mto-api-*), whatever the
+#     new host. A user who may update admission policy
+#     bindings passes, as for tenant-exec: during a move, the platform puts an
+#     old release's Route back. OpenShift serves Routes from its own API server;
+#     on a version that does not apply admission policies to them, this policy
+#     stops only the Ingresses (docs/test-cluster.md, known limits).
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-kinds
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        {{- include "mto-extension-api-gateway-bootstrap.tenantNamespaces" . | nindent 8 }}
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io", "extensions.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["*"]
+      - apiGroups: ["networking.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["envoyfilters", "gateways", "virtualservices"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["ingresses"]
+  matchConditions:
+    # A GatewayClass is cluster-wide: the namespace selector does not skip it,
+    # and its request has no namespace.
+    - name: in-a-namespace
+      expression: "has(request.namespace) && request.namespace != ''"
+    - name: not-template-operator-or-the-mesh
+      expression: "request.userInfo.username != '{{ $to }}' && !request.userInfo.username.startsWith('{{ $mesh }}')"
+  variables:
+    # A VirtualService for the mesh, or for a gateway the platform lists
+    # ("<namespace>/<name>" or "<namespace>/*"), passes.
+    - name: vsGatewaysOk
+      expression: >-
+        !has(object.spec.gateways) || object.spec.gateways.all(g, g == 'mesh' ||
+        g in {{ $vsGateways }} || (g.contains('/') && (g.split('/')[0] + '/*') in {{ $vsGateways }}))
+    # A waypoint applies a VirtualService of the Service's namespace (and of
+    # its own) to every Service it serves. When the gateway's namespace uses a
+    # waypoint, the gateway's Service is one of them. So no host may name a
+    # Service mto-api-*, or match one with a wildcard. Istio adds
+    # .<namespace>.svc.<domain> to a host with no dot (other than "*"), so a
+    # wildcard with no dot, such as *-istio, matches in the namespace.
+    # istiod matches VirtualService hosts in lower case, so the rule does too.
+    - name: vsHostsOk
+      expression: >-
+        !has(object.spec.hosts) || object.spec.hosts.map(h, h.lowerAscii()).all(h, !h.contains('mto-api-') &&
+        !(h.startsWith('*') && (!h.contains('.') || h.substring(1).endsWith('{{ $svcSuffix }}') || '{{ $svcSuffix }}'.endsWith(h.substring(1)))))
+    - name: vsAllowed
+      expression: >-
+        object.kind == 'VirtualService' && has(object.spec) && variables.vsGatewaysOk && variables.vsHostsOk
+    # istiod reads an Ingress's class from the annotation
+    # kubernetes.io/ingress.class first, then from spec.ingressClassName.
+    - name: ingressClass
+      expression: >-
+        object.kind != 'Ingress' ? '' :
+        has(object.metadata.annotations) && 'kubernetes.io/ingress.class' in object.metadata.annotations ? object.metadata.annotations['kubernetes.io/ingress.class'] :
+        has(object.spec) && has(object.spec.ingressClassName) ? object.spec.ingressClassName : ''
+    - name: ingressAllowed
+      expression: >-
+        object.kind == 'Ingress' && !(variables.ingressClass in {{ $ingressClasses }})
+    - name: kept
+      expression: >-
+        request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec) &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+  validations:
+    # An update that keeps the spec, labels and annotations passes, so an
+    # object made before this policy can still lose a finalizer.
+    - expression: "variables.vsAllowed || variables.ingressAllowed || variables.kept"
+      messageExpression: >-
+        object.kind == 'Ingress' ?
+        'in a tenant namespace, an Ingress may not use the class ' + variables.ingressClass + ': istiod would serve it on the Istio ingress of the platform, past the backend lock (ADR-0007, ADR-0008)' :
+        object.kind == 'VirtualService' && has(object.spec) && !variables.vsGatewaysOk ?
+        'in a tenant namespace, a VirtualService may bind only to the mesh or to a gateway the platform lists: ' + request.userInfo.username + ' may not bind one to another gateway (ADR-0008)' :
+        object.kind == 'VirtualService' && has(object.spec) ?
+        'in a tenant namespace, a VirtualService may not name a Service mto-api-*, or match one with a wildcard host: a waypoint would send the calls to the API gateway elsewhere. ' + request.userInfo.username + ' may name its own Services (ADR-0008)' :
+        'in a tenant namespace, only the API gateway extension makes a ' + object.kind + ': ' + request.userInfo.username + ' may not create one or change its spec, labels or annotations (ADR-0008)'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-kinds
+spec:
+  policyName: mto-api-gateway-tenant-kinds
+  validationActions: [Deny]
+{{- if $listed }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-other-tenants
+spec:
+  failurePolicy: Fail
+  # tenants.mode list (story G.32): the namespaces of the tenants that are not
+  # listed. tenant-kinds does not check them, so their teams keep their own
+  # Istio Gateways, VirtualServices and Gateway API routes. But istiod adds
+  # an Istio Gateway from any namespace to every gateway pod its selector
+  # matches (with the labels istiod adds to every proxy), and sidecars in every namespace follow a VirtualService for the
+  # mesh, a ServiceEntry, and a route whose parent is a Service (istiod makes
+  # a VirtualService for the mesh from it). So none may reach a listed
+  # tenant's gateway. tenant-workloads lets the mesh's control plane through,
+  # as istiod makes the gateways' Deployments and Services; here, istiod
+  # would make the names and the identity of a tenant gateway only for a
+  # team's own Gateway that asks for them (the annotations
+  # gateway.istio.io/service-account and gateway.istio.io/name-override, or
+  # its parameters, also on a change of a Gateway it serves already), and
+  # they would act as the tenant's gateway once it is listed.
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ .Values.tenantLabelKey | quote }}, operator: Exists }
+        - { key: {{ .Values.tenantLabelKey | quote }}, operator: NotIn, values: {{ .Values.tenants.list | uniq | sortAlpha | toJson }} }
+    resourceRules:
+      - apiGroups: ["networking.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gateways", "virtualservices", "serviceentries"]
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gateways", "httproutes", "grpcroutes", "tcproutes", "tlsroutes", "udproutes"]
+      # Only new ones: istiod still updates and deletes what it made before.
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["services", "serviceaccounts"]
+      # An update too: istiod changes the pods of a Deployment it made when
+      # the team changes its Gateway.
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments"]
+  matchConditions:
+    - name: not-template-operator
+      expression: "request.userInfo.username != '{{ $to }}'"
+  variables:
+    - name: mesh
+      expression: "request.userInfo.username.startsWith('{{ $mesh }}')"
+    - name: istioGateway
+      expression: "object.kind == 'Gateway' && object.apiVersion.startsWith('networking.istio.io/')"
+    # An Istio Gateway's selector; with none, it selects every gateway pod.
+    - name: selector
+      expression: "variables.istioGateway && has(object.spec) && has(object.spec.selector) ? object.spec.selector : {}"
+    # True when the selector may match a pod of a listed tenant's gateway or
+    # waypoint: it uses only labels those pods have, and the gateway name, the
+    # canonical name, the class (istio, istio-waypoint) and the tenant it
+    # gives, if any, may be theirs. Or when the Istio Gateway has an
+    # annotation internal.istio.io/*: with gateway-service and
+    # parent-namespace, istiod skips the selector (internalAnnBad, below).
+    - name: mayReachGateway
+      expression: >-
+        variables.istioGateway && (has(object.metadata.annotations) && object.metadata.annotations.exists(k, k.startsWith('internal.istio.io/')) ||
+        variables.selector.all(k, k in {{ $gwKeys | toJson }}) &&
+        ['gateway.networking.k8s.io/gateway-name', 'istio.io/gateway-name', 'service.istio.io/canonical-name'].all(k, !(k in variables.selector) || variables.selector[k].startsWith('mto-api-')) &&
+        (!('gateway.networking.k8s.io/gateway-class-name' in variables.selector) || variables.selector['gateway.networking.k8s.io/gateway-class-name'] in ['istio', 'istio-waypoint']) &&
+        (!({{ .Values.tenantLabelKey | quote }} in variables.selector) || variables.selector[{{ .Values.tenantLabelKey | quote }}] in {{ .Values.tenants.list | uniq | sortAlpha | toJson }}))
+    - name: gateways
+      expression: "object.kind == 'VirtualService' && has(object.spec) && has(object.spec.gateways) ? object.spec.gateways : []"
+    - name: hosts
+      expression: "(object.kind == 'VirtualService' || object.kind == 'ServiceEntry') && has(object.spec) && has(object.spec.hosts) ? object.spec.hosts.map(h, h.lowerAscii()) : []"
+    # istiod names the Istio Gateway it makes for a Gateway API Gateway after
+    # it, so a VirtualService may not bind to a gateway named mto-api-*.
+    - name: vsGatewayBad
+      expression: "variables.gateways.exists(g, g.contains('mto-api-'))"
+    # For the mesh (a VirtualService with no gateways, or "mesh"; a
+    # ServiceEntry), no host may name a Service mto-api-*, or match the
+    # Services of other namespaces: "*", or a wildcard (Istio matches it by
+    # suffix) over .svc.<cluster domain>, except *.<its own
+    # namespace>.svc.<cluster domain>. In a VirtualService, a host with no
+    # dot gets the namespace's suffix, so it stays in its namespace; Istio
+    # keeps a ServiceEntry's host as it is (*local matches every Service).
+    # A VirtualService exported only to its own namespace ("." or its name;
+    # "~" to none, which wins over every name but "*") passes: istiod gives
+    # it to no sidecar or gateway of another namespace, and a waypoint takes
+    # one only from its own or the Service's namespace (read in the Istio
+    # 1.30.8 source, not measured).
+    # A ServiceEntry does not: istiod sends every ServiceEntry to every
+    # ztunnel, whatever its exportTo, and ztunnel answers its hosts in the
+    # DNS of every ambient pod. Before the full name of a Service, it tries
+    # the name the pod asked for with its search domain
+    # (<name>.<pod's namespace>.svc.<cluster domain>), then that name with
+    # the search domain taken off (<service>.<namespace>, or with .svc),
+    # each with its wildcards. For a name it does not serve itself (a pod of
+    # a headless Service, an ExternalName Service), it tries every such form
+    # before it asks the cluster DNS: <name>.<namespace> of any length, and
+    # each name the pod's resolver asks with a search domain added. So a
+    # ServiceEntry may not have:
+    # - a host under the cluster domain, but for its own namespace's
+    #   .svc.<cluster domain> (not when that namespace is svc, pod or a
+    #   label of the cluster domain: ztunnel builds such names from others);
+    # - a host that ends with .svc, .pod, or one of them with the first
+    #   labels of the cluster domain (.svc.cluster);
+    # - a host with a dot whose last label may be a listed tenant's
+    #   namespace: the tenant's name, or a name that starts with it and "-".
+    # Istio keeps a host's case; istiod and Envoy match VirtualService hosts
+    # in lower case, so the rules do too.
+    - name: private
+      expression: >-
+        has(object.spec) && has(object.spec.exportTo) && size(object.spec.exportTo) > 0 && !('*' in object.spec.exportTo) &&
+        ('~' in object.spec.exportTo || object.spec.exportTo.all(e, e in ['.', request.namespace]))
+    # The last label of each ServiceEntry host with a dot.
+    - name: seLastLabels
+      expression: >-
+        object.kind == 'ServiceEntry' ? variables.hosts.filter(h, h.contains('.')).map(h, h.substring(h.lastIndexOf('.') + 1)) : []
+    - name: hostBad
+      expression: >-
+        (object.kind == 'ServiceEntry' || (!variables.private && object.kind == 'VirtualService' && (size(variables.gateways) == 0 || 'mesh' in variables.gateways))) &&
+        variables.hosts.exists(h, h.contains('mto-api-') || h == '*' ||
+        (h.startsWith('*') && (h.contains('.') || object.kind == 'ServiceEntry') && (h != '*.' + request.namespace + '{{ $svcSuffix }}' || request.namespace in {{ $dnsLabelNs | toJson }}) &&
+         (h.substring(1).endsWith('{{ $svcSuffix }}') || '{{ $svcSuffix }}'.endsWith(h.substring(1)))) ||
+        (object.kind == 'ServiceEntry' && h.endsWith('.{{ .Values.api.clusterDomain }}') && (!h.endsWith('.' + request.namespace + '{{ $svcSuffix }}') || request.namespace in {{ $dnsLabelNs | toJson }})) ||
+        (object.kind == 'ServiceEntry' && {{ $svcShort | toJson }}.exists(s, h.endsWith(s)))) ||
+        variables.seLastLabels.exists(l, l != request.namespace &&
+         {{ .Values.tenants.list | default list | uniq | sortAlpha | toJson }}.exists(t, l == t || l.startsWith(t + '-')))
+    # A ServiceEntry exported by name to a namespace that may be a listed
+    # tenant's (the tenant's name, or a name that starts with it and "-"):
+    # istiod puts it in one list with that namespace's own ServiceEntries,
+    # oldest first, and the oldest takes the host in the proxies there. So
+    # an older one would take an API's external host (ADR-0014) from the
+    # tenant gateway (read in the Istio 1.30.8 source, not measured). With
+    # "*" or "~" in exportTo, istiod ignores the names: the entry is public,
+    # after the namespace's own ones, or seen by no namespace.
+    - name: seExportBad
+      expression: >-
+        object.kind == 'ServiceEntry' && has(object.spec) && has(object.spec.exportTo) &&
+        !('*' in object.spec.exportTo) && !('~' in object.spec.exportTo) &&
+        object.spec.exportTo.exists(e, e != request.namespace &&
+         {{ .Values.tenants.list | default list | uniq | sortAlpha | toJson }}.exists(t, e == t || e.startsWith(t + '-')))
+    # A route whose parent is a Service (a mesh route): istiod makes a
+    # VirtualService for the mesh with that Service's host.
+    - name: routeParentBad
+      expression: >-
+        object.kind in ['HTTPRoute', 'GRPCRoute', 'TCPRoute', 'TLSRoute', 'UDPRoute'] && has(object.spec) && has(object.spec.parentRefs) &&
+        object.spec.parentRefs.exists(p, has(p.kind) && p.kind == 'Service' && p.name.startsWith('mto-api-'))
+    - name: specKept
+      expression: "request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec)"
+    # istiod reads its own internal.istio.io/ annotations from a stored Istio
+    # object as it reads them from what it makes: with gateway-service and
+    # parent-namespace, an Istio Gateway skips its selector and joins the
+    # gateway pods of that Service, in that namespace. istiod never stores
+    # them, and Istio's validating webhook refuses some of them only where
+    # it checks the object. So none may be added or changed here.
+    - name: internalAnnBad
+      expression: >-
+        object.apiVersion.startsWith('networking.istio.io/') && has(object.metadata.annotations) &&
+        object.metadata.annotations.exists(k, k.startsWith('internal.istio.io/') &&
+        !(request.operation == 'UPDATE' && has(oldObject.metadata.annotations) && k in oldObject.metadata.annotations && oldObject.metadata.annotations[k] == object.metadata.annotations[k]))
+    # A Deployment's pod identity: its service account and its gateway-name
+    # labels (a tenant gateway's Service selects its pods by them).
+    - name: podIds
+      expression: >-
+        object.kind != 'Deployment' || !has(object.spec.template.spec) ? [] : [
+        'sa=' + (has(object.spec.template.spec.serviceAccountName) ? object.spec.template.spec.serviceAccountName : ''),
+        'sa=' + (has(object.spec.template.spec.serviceAccount) ? object.spec.template.spec.serviceAccount : ''),
+        'gw=' + (has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) && 'gateway.networking.k8s.io/gateway-name' in object.spec.template.metadata.labels ? object.spec.template.metadata.labels['gateway.networking.k8s.io/gateway-name'] : ''),
+        'gw=' + (has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) && 'istio.io/gateway-name' in object.spec.template.metadata.labels ? object.spec.template.metadata.labels['istio.io/gateway-name'] : '')]
+    - name: oldPodIds
+      expression: >-
+        request.operation != 'UPDATE' || oldObject.kind != 'Deployment' || !has(oldObject.spec.template.spec) ? [] : [
+        'sa=' + (has(oldObject.spec.template.spec.serviceAccountName) ? oldObject.spec.template.spec.serviceAccountName : ''),
+        'sa=' + (has(oldObject.spec.template.spec.serviceAccount) ? oldObject.spec.template.spec.serviceAccount : ''),
+        'gw=' + (has(oldObject.spec.template.metadata) && has(oldObject.spec.template.metadata.labels) && 'gateway.networking.k8s.io/gateway-name' in oldObject.spec.template.metadata.labels ? oldObject.spec.template.metadata.labels['gateway.networking.k8s.io/gateway-name'] : ''),
+        'gw=' + (has(oldObject.spec.template.metadata) && has(oldObject.spec.template.metadata.labels) && 'istio.io/gateway-name' in oldObject.spec.template.metadata.labels ? oldObject.spec.template.metadata.labels['istio.io/gateway-name'] : '')]
+    # What istiod makes for a team's Gateway that asks for the names or the
+    # identity of a tenant gateway: a new object named mto-api-*, or a
+    # Deployment whose pods newly run as a service account mto-api-* or carry
+    # a gateway-name label mto-api-*. What it made before keeps its identity.
+    - name: identityBad
+      expression: >-
+        variables.mesh && (request.operation == 'CREATE' && object.kind in ['Deployment', 'Service', 'ServiceAccount'] && has(object.metadata.name) && object.metadata.name.startsWith('mto-api-') ||
+        variables.podIds.exists(a, a.substring(3).startsWith('mto-api-') && !(a in variables.oldPodIds)))
+    # For a team's Gateway API Gateway, identityBad refuses what istiod makes
+    # if istiod names it mto-api-*, so the Gateway would never run: refused at
+    # once. istiod names the Deployment and Service of a managed Gateway by
+    # gateway.istio.io/name-override and its service account by
+    # gateway.istio.io/service-account, or else <name>-<class>; the classes
+    # istio-waypoint, istio-east-west and istio-agentgateway keep <name>. An
+    # unmanaged Gateway (more than one address, or one that is not an
+    # IPAddress) gets none. One list of such names for the object and, on an
+    # update, one for the old object: a name asked for before passes.
+    - name: gwNames
+      expression: >-
+        object.kind != 'Gateway' || !object.apiVersion.startsWith('gateway.networking.k8s.io/') ? [] :
+        ([object] + (request.operation == 'UPDATE' ? [oldObject] : [])).map(g,
+        has(g.spec) && has(g.spec.addresses) && (size(g.spec.addresses) > 1 || size(g.spec.addresses) == 1 && has(g.spec.addresses[0].type) && g.spec.addresses[0].type != 'IPAddress') ? [] :
+        ['gateway.istio.io/name-override', 'gateway.istio.io/service-account'].map(a,
+        has(g.metadata.annotations) && a in g.metadata.annotations && g.metadata.annotations[a] != '' ? g.metadata.annotations[a] :
+        (has(g.metadata.name) ? g.metadata.name : '') +
+        (has(g.spec) && has(g.spec.gatewayClassName) && !(g.spec.gatewayClassName in ['istio-waypoint', 'istio-east-west', 'istio-agentgateway']) ? '-' + g.spec.gatewayClassName : '')).filter(n, n.startsWith('mto-api-')))
+    - name: gwNameBad
+      expression: "size(variables.gwNames) > 0 && variables.gwNames[0].exists(n, !(size(variables.gwNames) == 2 && n in variables.gwNames[1]))"
+  validations:
+    # An update that keeps the spec passes, so an object made before this
+    # policy can still lose a finalizer. The mesh's control plane passes.
+    - expression: "variables.mesh || variables.specKept || !(variables.mayReachGateway || variables.vsGatewayBad || variables.hostBad || variables.routeParentBad || variables.seExportBad)"
+      messageExpression: >-
+        variables.seExportBad ?
+        request.userInfo.username + ' may not export a ServiceEntry by name to a namespace of a tenant that the API gateway extension serves: ' +
+        'the oldest ServiceEntry for a host takes it in the proxies there, the API gateway too. Export it to your own namespaces, or to all (ADR-0008)' :
+        variables.mayReachGateway ?
+        request.userInfo.username + ' may not make an Istio Gateway whose selector may match the pods of an API gateway, or that has an annotation internal.istio.io/*: istiod adds it to every gateway pod it matches, in any namespace. ' +
+        'Select your own gateway pods, for example by gateway.networking.k8s.io/gateway-name: <your Gateway> (ADR-0008)' :
+        variables.vsGatewayBad ?
+        request.userInfo.username + ' may not bind a VirtualService to a gateway mto-api-*: it is an API gateway (ADR-0008)' :
+        variables.routeParentBad ?
+        request.userInfo.username + ' may not make a ' + object.kind + ' whose parent is a Service mto-api-*: istiod would make a VirtualService for the mesh from it, ' +
+        'and sidecars in every namespace would follow it (ADR-0008)' :
+        request.userInfo.username + ' may not make a ' + object.kind + ' for the mesh that names a Service mto-api-*, or that matches the Services of other namespaces: ' +
+        'sidecars in every namespace would follow it, and ztunnel answers the hosts of a ServiceEntry for every ambient pod, whatever its exportTo. ' +
+        'Name your own hosts (ADR-0008)'
+    - expression: "!variables.internalAnnBad"
+      messageExpression: >-
+        request.userInfo.username + ' may not set an annotation internal.istio.io/* on a ' + object.kind + ': istiod sets them only on what it makes in memory, ' +
+        'and with them an Istio Gateway joins the gateway pods of another namespace (ADR-0008)'
+    - expression: "!variables.identityBad"
+      messageExpression: >-
+        'in the namespace of a tenant that the API gateway extension does not serve, the mesh may not make a ' + object.kind + ' named mto-api-*, or give the pods of a Deployment a service account mto-api-* or a gateway-name label mto-api-*: ' +
+        'a Gateway of the team asks for the names of a tenant gateway (gateway.istio.io/service-account, gateway.istio.io/name-override or its parameters), ' +
+        'and they would act as the gateway of the tenant once it is listed (ADR-0008)'
+    - expression: "!variables.gwNameBad"
+      messageExpression: >-
+        request.userInfo.username + ' may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-* ' +
+        '(<name>-<class>, gateway.istio.io/name-override or gateway.istio.io/service-account): the names are reserved for the API gateway extension, ' +
+        'so istiod could not make them here and the Gateway would not run. Choose another name (ADR-0008)'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-other-tenants
+spec:
+  policyName: mto-api-gateway-other-tenants
+  validationActions: [Deny]
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        {{- include "mto-extension-api-gateway-bootstrap.tenantNamespaces" . | nindent 8 }}
+    resourceRules:
+      - apiGroups: ["security.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["authorizationpolicies", "requestauthentications", "peerauthentications"]
+      - apiGroups: ["telemetry.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["telemetries"]
+      - apiGroups: ["networking.istio.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["proxyconfigs"]
+  matchConditions:
+    - name: not-template-operator-or-the-mesh
+      expression: "request.userInfo.username != '{{ $to }}' && !request.userInfo.username.startsWith('{{ $mesh }}')"
+  variables:
+    - name: targets
+      expression: >-
+        !has(object.spec) ? [] :
+        (has(object.spec.targetRef) ? [object.spec.targetRef] : []) + (has(object.spec.targetRefs) ? object.spec.targetRefs : [])
+    - name: selector
+      expression: "has(object.spec) && has(object.spec.selector) && has(object.spec.selector.matchLabels) ? object.spec.selector.matchLabels : {}"
+    # True when the policy targets a Service mto-api-*: a waypoint applies a
+    # policy that targets a Service it serves, and the gateway's Service is
+    # one when its namespace uses a waypoint.
+    - name: gwServiceTarget
+      expression: >-
+        variables.targets.exists(t, has(t.kind) && t.kind == 'Service' && has(t.name) && t.name.startsWith('mto-api-'))
+    # True when the policy targets a Gateway or a Service mto-api-*, or has no
+    # target and only selector keys that gateway pods carry (no selector:
+    # every pod).
+    - name: mayApplyToGateway
+      expression: >-
+        variables.targets.exists(t, t.kind == 'Gateway') || variables.gwServiceTarget ||
+        (size(variables.targets) == 0 && variables.selector.all(k, k in {{ $gwKeys | toJson }}))
+    - name: action
+      expression: "has(object.spec) && has(object.spec.action) ? object.spec.action : 'ALLOW'"
+    - name: specKept
+      expression: "request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec)"
+  validations:
+    # DENY only refuses more, AUDIT only logs, and an ALLOW with no rules
+    # (or no spec) allows nothing.
+    # An update that keeps the spec passes, so a policy made before this one
+    # can still lose a finalizer and be deleted.
+    # A PeerAuthentication has no effect on a gateway pod (out of ambient
+    # capture); the next rule checks it.
+    - expression: >-
+        object.kind == 'PeerAuthentication' || !variables.mayApplyToGateway || variables.specKept ||
+        (object.kind == 'AuthorizationPolicy' && (variables.action in ['DENY', 'AUDIT'] ||
+         (variables.action == 'ALLOW' && (!has(object.spec) || !has(object.spec.rules) || size(object.spec.rules) == 0))))
+      messageExpression: >-
+        'in a tenant namespace, a ' + object.kind + ' may not apply to the API gateway: ' +
+        (variables.targets.exists(t, t.kind == 'Gateway') ? 'it targets a Gateway' :
+         variables.gwServiceTarget ? 'it targets a Service mto-api-*, which a waypoint may serve' :
+         size(variables.selector) == 0 ? 'with no selector and no target it applies to every pod of the namespace, the gateway too' :
+         'its selector uses only labels the gateway pods have') +
+        '. Select your own workloads with a label of theirs, or target your Service' +
+        (object.kind == 'AuthorizationPolicy' ? ' (DENY, AUDIT and an ALLOW with no rules may apply to every pod)' : '') + ' (ADR-0008)'
+    # In a tenant with STRICT mTLS, Istio uses the oldest PeerAuthentication
+    # that selects a pod, so a team's weaker one made first would undo the
+    # backend lock's STRICT one. One for the whole namespace (no selector, or
+    # no labels in it) ranks below it.
+    - expression: >-
+        object.kind != 'PeerAuthentication' || !has(object.spec) || !has(object.spec.selector) ||
+        !has(object.spec.selector.matchLabels) || size(object.spec.selector.matchLabels) == 0 || variables.specKept ||
+        !(namespaceObject.metadata.labels[?'{{ .Values.tenantLabelKey }}'].orValue('') in {{ $strictTenants }}) ||
+        (has(object.spec.mtls) && has(object.spec.mtls.mode) && object.spec.mtls.mode == 'STRICT' &&
+         (!has(object.spec.portLevelMtls) || object.spec.portLevelMtls.all(p, has(object.spec.portLevelMtls[p].mode) && object.spec.portLevelMtls[p].mode == 'STRICT')))
+      messageExpression: >-
+        'in a tenant with STRICT mTLS (backendLock.strictMtlsTenants), a PeerAuthentication that selects workloads must be STRICT, on every port too: ' +
+        'Istio uses the oldest one for a pod, so a weaker one could undo the backend lock (ADR-0007)'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-policies
+spec:
+  policyName: mto-api-gateway-tenant-policies
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-workloads
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ .Values.tenantLabelKey | quote }}, operator: Exists }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "replicationcontrollers", "services"]
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "deployments/scale", "replicasets", "statefulsets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+      - apiGroups: ["apps.openshift.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deploymentconfigs"]
+  matchConditions:
+    - name: not-template-operator-the-mesh-or-a-controller
+      expression: >-
+        request.userInfo.username != '{{ $to }}' && !request.userInfo.username.startsWith('{{ $mesh }}') &&
+        !(request.userInfo.username in {{ $controllers }})
+  variables:
+    - name: update
+      expression: "request.operation == 'UPDATE'"
+    # A Pod itself, or a workload's pod template; a Service has labels only.
+    # (a ReplicationController may have no template).
+    - name: template
+      expression: >-
+        object.kind in ['Pod', 'Service'] ? object :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template :
+        has(object.spec) && has(object.spec.template) ? object.spec.template : {}
+    - name: oldTemplate
+      expression: >-
+        oldObject.kind in ['Pod', 'Service'] ? oldObject :
+        oldObject.kind == 'CronJob' ? oldObject.spec.jobTemplate.spec.template :
+        has(oldObject.spec) && has(oldObject.spec.template) ? oldObject.spec.template : {}
+    - name: meta
+      expression: "has(variables.template.metadata) ? variables.template.metadata : {}"
+    - name: oldMeta
+      expression: "has(variables.oldTemplate.metadata) ? variables.oldTemplate.metadata : {}"
+    - name: labels
+      expression: "has(variables.meta.labels) ? variables.meta.labels : {}"
+    - name: oldLabels
+      expression: "variables.update && has(variables.oldMeta.labels) ? variables.oldMeta.labels : {}"
+    - name: podSpec
+      expression: "object.kind != 'Service' && has(variables.template.spec) ? variables.template.spec : {}"
+    - name: oldPodSpec
+      expression: "oldObject.kind != 'Service' && has(variables.oldTemplate.spec) ? variables.oldTemplate.spec : {}"
+    - name: serviceAccount
+      expression: >-
+        has(variables.podSpec.serviceAccountName) ? variables.podSpec.serviceAccountName :
+        has(variables.podSpec.serviceAccount) ? variables.podSpec.serviceAccount : 'default'
+    # The service account before an update: moving a workload off mto-api-*
+    # changes its template, and istiod would put the gateway's account back.
+    - name: oldServiceAccount
+      expression: >-
+        !variables.update ? '' :
+        has(variables.oldPodSpec.serviceAccountName) ? variables.oldPodSpec.serviceAccountName :
+        has(variables.oldPodSpec.serviceAccount) ? variables.oldPodSpec.serviceAccount : 'default'
+    # A rolling restart: kubectl, or the OpenShift web console.
+    - name: restartKeys
+      expression: "object.kind == 'Pod' ? [] : ['kubectl.kubernetes.io/restartedAt', 'openshift.openshift.io/restartedAt']"
+    - name: annotations
+      expression: "has(variables.meta.annotations) ? variables.meta.annotations : {}"
+    - name: oldAnnotations
+      expression: "has(variables.oldMeta.annotations) ? variables.oldMeta.annotations : {}"
+    {{- if $listed }}
+    # tenants.mode list (story G.32): true in a namespace of a listed tenant.
+    # The rules on pod labels, annotations and waypoints check only these;
+    # the rules on the names, the service accounts and the gateway-name
+    # labels mto-api-* check every tenant, so nothing made after the install
+    # and before a tenant is listed acts as its gateway.
+    - name: listedNs
+      expression: >-
+        namespaceObject.metadata.labels[?'{{ .Values.tenantLabelKey }}'].orValue('') in {{ .Values.tenants.list | uniq | sortAlpha | toJson }}
+    {{- end }}
+  validations:
+    - expression: >-
+        object.kind == 'Service' || !(variables.serviceAccount.startsWith('mto-api-') || variables.oldServiceAccount.startsWith('mto-api-')) ||
+        (variables.update && variables.podSpec == variables.oldPodSpec && variables.labels == variables.oldLabels &&
+         variables.annotations.all(k, k in variables.restartKeys || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k])) &&
+         variables.oldAnnotations.all(k, k in variables.restartKeys || k in variables.annotations))
+      messageExpression: >-
+        'in a tenant namespace, the service account ' + (variables.serviceAccount.startsWith('mto-api-') ? variables.serviceAccount : variables.oldServiceAccount) +
+        ' is the API gateway\'s: ' + request.userInfo.username +
+        ' may not run a ' + object.kind + ' as it, or change the pod template of one that does (ADR-0007, ADR-0008)'
+    # A pod leaves ambient capture, and so skips the backend lock, with
+    # istio.io/dataplane-mode=none or with a sidecar: the label (or the
+    # annotation) sidecar.istio.io/inject=true, or the label istio.io/rev (the
+    # injector's per-pod revision trigger), gets a pod one from the injector;
+    # the annotation sidecar.istio.io/status is the injector's mark, which a
+    # pod can carry without the sidecar. A pod made by a controller in a
+    # namespace with sidecar injection passes as the controller's.
+    - expression: >-
+        {{ if $listed }}!variables.listedNs || {{ end }}object.kind == 'Service' ||
+        (variables.labels[?'istio.io/dataplane-mode'].orValue('') != 'none' || variables.oldLabels[?'istio.io/dataplane-mode'].orValue('') == 'none') &&
+        (variables.labels[?'sidecar.istio.io/inject'].orValue('') != 'true' || variables.oldLabels[?'sidecar.istio.io/inject'].orValue('') == 'true') &&
+        (variables.annotations[?'sidecar.istio.io/inject'].orValue('') != 'true' || (variables.update && variables.oldAnnotations[?'sidecar.istio.io/inject'].orValue('') == 'true')) &&
+        (!('istio.io/rev' in variables.labels) || variables.oldLabels[?'istio.io/rev'].orValue('') == variables.labels['istio.io/rev'])
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not label or annotate a pod istio.io/dataplane-mode=none or sidecar.istio.io/inject=true, ' +
+        'or add or change its label istio.io/rev: the pod would leave the ambient mesh and the backend lock (ADR-0007, ADR-0008)'
+    - expression: >-
+        {{ if $listed }}!variables.listedNs || {{ end }}object.kind == 'Service' ||
+        ['ambient.istio.io/bypass-inbound-capture', 'istio.io/reroute-virtual-interfaces', 'sidecar.istio.io/status'].all(k, !(k in variables.annotations) ||
+         (variables.update && k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.annotations[k]))
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not add or change the pod annotation ambient.istio.io/bypass-inbound-capture, ' +
+        'istio.io/reroute-virtual-interfaces or sidecar.istio.io/status: calls to the pod would skip the ambient mesh, and STRICT mTLS with it (ADR-0007, ADR-0008)'
+    - expression: >-
+        {{ if $listed }}!variables.listedNs || {{ end }}['istio.io/use-waypoint', 'istio.io/use-waypoint-namespace', 'gateway.istio.io/managed'].all(k, !(k in variables.labels) ||
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.labels[k]))
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not add or change the label istio.io/use-waypoint, istio.io/use-waypoint-namespace or gateway.istio.io/managed on a ' +
+        (object.kind == 'Service' ? 'Service' : 'pod') + ': the namespace\'s waypoint locks the backends (ADR-0007, ADR-0008)'
+    # Istio reads istio.io/ingress-use-waypoint on a Service before the one on
+    # its namespace. Any value but true lets an Istio ingress gateway's calls
+    # skip the waypoint. A team may set true (it only adds the waypoint): only
+    # "true" itself, as Istio 1.24 compares it exactly and 1.25 to 1.29 ignore
+    # case (1.30 also reads 1 and t). Removing a value any of them reads as
+    # true is refused.
+    - expression: >-
+        {{ if $listed }}!variables.listedNs || ({{ end }}'istio.io/ingress-use-waypoint' in variables.labels ?
+        (variables.labels['istio.io/ingress-use-waypoint'] == 'true' ||
+         ('istio.io/ingress-use-waypoint' in variables.oldLabels && variables.oldLabels['istio.io/ingress-use-waypoint'] == variables.labels['istio.io/ingress-use-waypoint'])) :
+        !('istio.io/ingress-use-waypoint' in variables.oldLabels && variables.oldLabels['istio.io/ingress-use-waypoint'].lowerAscii() in ['1', 't', 'true']){{ if $listed }}){{ end }}
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may set the label istio.io/ingress-use-waypoint on a ' +
+        (object.kind == 'Service' ? 'Service' : 'pod') + ' only to true, and may not remove it when it is true: calls from an Istio ingress gateway would skip the waypoint and the backend lock (ADR-0007, ADR-0008)'
+    # With tenants.mode list, a tenant that is not listed may use these labels
+    # for its own gateways, but not with a value mto-api-*: a workload made
+    # with it before the tenant is listed would join its gateway's Service.
+    - expression: >-
+        ['gateway.networking.k8s.io/gateway-name', 'istio.io/gateway-name'].all(k, !(k in variables.labels) ||
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.labels[k]){{ if $listed }} ||
+        (!variables.listedNs && !variables.labels[k].startsWith('mto-api-')){{ end }})
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not add or change the label gateway.networking.k8s.io/gateway-name or istio.io/gateway-name{{ if $listed }}' +
+        (variables.listedNs ? '' : ' with a value mto-api-*') + '{{ end }} on a ' +
+        (object.kind == 'Service' ? 'Service' : 'pod') + ': a gateway\'s Service selects its pods by it, so the pod would get the callers\' calls (ADR-0008)'
+    # The gateway's and the waypoint's Services: istiod makes them. It does
+    # not take over one it did not make, unless that one has the label
+    # gateway.istio.io/managed (then the maker's other fields stay). So
+    # nobody else creates one or changes its spec.
+    - expression: >-
+        object.kind != 'Service' || !object.metadata.name.startsWith('mto-api-') ||
+        (variables.update && has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec))
+      messageExpression: "'in a tenant namespace, ' + request.userInfo.username + ' may not create the Service ' + object.metadata.name + ' or change its spec: the mesh makes it for the API gateway (ADR-0008)'"
+    # istiod names the gateway's and the waypoint's Deployments mto-api-*. It
+    # does not take over one it did not make, unless that one has the label
+    # gateway.istio.io/managed (then the maker's other fields stay): a
+    # Deployment made first would keep the waypoint from ever starting, and
+    # the lock off, or run the maker's pods. An update passes,
+    # so a team can still scale or pause its gateway.
+    - expression: >-
+        object.kind != 'Deployment' || variables.update || !object.metadata.name.startsWith('mto-api-')
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not create the Deployment ' + object.metadata.name +
+        ': the mesh makes it for the API gateway or the waypoint, and does not take over one it did not make (ADR-0007, ADR-0008)'
+    # istiod keeps only the objects that carry its label gateway.istio.io/managed.
+    - expression: >-
+        !variables.update || !(object.kind in ['Deployment', 'Service']) || !object.metadata.name.startsWith('mto-api-') ||
+        ((has(object.metadata.labels) && 'gateway.istio.io/managed' in object.metadata.labels) ==
+         (has(oldObject.metadata.labels) && 'gateway.istio.io/managed' in oldObject.metadata.labels) &&
+         (!has(object.metadata.labels) || object.metadata.labels[?'gateway.istio.io/managed'].orValue('') ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels[?'gateway.istio.io/managed'].orValue('') : '')))
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not remove or change the label gateway.istio.io/managed of the ' + object.kind + ' ' +
+        object.metadata.name + ': the mesh keeps only the objects that carry it (ADR-0007, ADR-0008)'
+    # istiod sets no replicas on the waypoint's Deployment, and sees a new
+    # waypoint only once a pod is ready: until then the calls go straight to
+    # the backends. Scaled to 0 (a Deployment, or its scale, where 0 is left
+    # out) or paused, a new waypoint never starts, and the lock stays off. A
+    # value that was already there passes.
+    - expression: >-
+        !variables.update || !(object.kind in ['Deployment', 'Scale']) || object.metadata.name != 'mto-api-gateway-waypoint' ||
+        ((has(object.spec) && has(object.spec.replicas) && object.spec.replicas > 0 ||
+          !(has(oldObject.spec) && has(oldObject.spec.replicas) && oldObject.spec.replicas > 0)) &&
+         (!(has(object.spec) && has(object.spec.paused) && object.spec.paused) ||
+          has(oldObject.spec) && has(oldObject.spec.paused) && oldObject.spec.paused))
+      messageExpression: >-
+        'in a tenant namespace, ' + request.userInfo.username + ' may not scale the waypoint mto-api-gateway-waypoint to 0 or pause it: ' +
+        'a new waypoint with no ready pod leaves the backend lock off (ADR-0007, ADR-0008)'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-workloads
+spec:
+  policyName: mto-api-gateway-tenant-workloads
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-exec
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ .Values.tenantLabelKey | quote }}, operator: Exists }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  matchConditions:
+    - name: a-gateway-or-waypoint-pod
+      expression: "request.name.startsWith('mto-api-')"
+  validations:
+    - expression: "authorizer.group('admissionregistration.k8s.io').resource('validatingadmissionpolicybindings').check('update').allowed()"
+      messageExpression: "'in a tenant namespace, ' + request.userInfo.username + ' may not exec, attach, port-forward or add a debug container to ' + request.name + ': it is an API gateway pod (ADR-0008)'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-exec
+spec:
+  policyName: mto-api-gateway-tenant-exec
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-tokens
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ .Values.tenantLabelKey | quote }}, operator: Exists }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["serviceaccounts/token"]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: a-token-for-a-gateway-account
+      expression: >-
+        has(request.subResource) && request.subResource == 'token' ? request.name.startsWith('mto-api-') :
+        object.type == 'kubernetes.io/service-account-token' && has(object.metadata.annotations) &&
+        object.metadata.annotations[?'kubernetes.io/service-account.name'].orValue('').startsWith('mto-api-')
+  validations:
+    - expression: "has(request.subResource) && request.subResource == 'token' && request.userInfo.username.startsWith('system:node:')"
+      messageExpression: "'in a tenant namespace, ' + request.userInfo.username + ' may not get a token for the API gateway\\'s service account ' + (has(request.subResource) && request.subResource == 'token' ? request.name : object.metadata.annotations['kubernetes.io/service-account.name']) + ' (ADR-0007, ADR-0008)'"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-tokens
+spec:
+  policyName: mto-api-gateway-tenant-tokens
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: mto-api-gateway-tenant-routes
+spec:
+  failurePolicy: Fail
+  # Every namespace, not only the tenants': the router serves a Route of any
+  # namespace on a shared host (InterNamespaceAllowed, R2).
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["route.openshift.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["routes"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["ingresses"]
+  matchConditions:
+    - name: not-template-operator
+      expression: "request.userInfo.username != '{{ $to }}'"
+  variables:
+    - name: exact
+      expression: {{ $exact | toJson | quote }}
+    - name: parents
+      expression: {{ $parents | toJson | quote }}
+    - name: wild
+      expression: {{ $wild | toJson | quote }}
+    {{- if $listed }}
+    # tenants.mode list: the domains of the listed tenants' gateways.
+    - name: tenantDomains
+      expression: {{ $tenantDomains | toJson | quote }}
+    {{- end }}
+    - name: routeHost
+      expression: >-
+        object.kind == 'Route' && has(object.spec.host) ? object.spec.host.lowerAscii() : ''
+    # A Route with no host gets <label>.<the router's domain>; the label is its
+    # subdomain, or <name>-<namespace>.
+    - name: genLabel
+      expression: >-
+        object.kind != 'Route' || variables.routeHost != '' ? '' :
+        has(object.spec.subdomain) && object.spec.subdomain != '' ? object.spec.subdomain.lowerAscii() :
+        (object.metadata.name + '-' + request.namespace).lowerAscii()
+    # The hosts the object claims; "*.<domain>" for a wildcard. The router
+    # serves a wildcard Route for every host one label under its host's
+    # parent domain.
+    - name: claims
+      expression: >-
+        object.kind == 'Ingress' ?
+        (has(object.spec.rules) ? object.spec.rules.filter(r, has(r.host) && r.host != '').map(r, r.host.lowerAscii()) : []) :
+        variables.routeHost != '' ?
+        [has(object.spec.wildcardPolicy) && object.spec.wildcardPolicy == 'Subdomain' ?
+          '*.' + variables.routeHost.substring(variables.routeHost.indexOf('.') + 1) : variables.routeHost] :
+        {{ $idom | toJson }} != '' ? [variables.genLabel + '.' + {{ $idom | toJson }}] : []
+    # A host of a tenant's gateway is two labels or more under baseDomain;
+    # with tenants.mode list, only one under a listed tenant's domain.
+    - name: refused
+      expression: >-
+        {{- if $listed }}
+        variables.claims.filter(h, h.startsWith('*.') ?
+        (variables.tenantDomains.exists(d, h.substring(2) == d || h.substring(2).endsWith('.' + d)) || h.substring(2) in variables.parents || variables.wild.exists(w, h.substring(1).endsWith(w))) :
+        (variables.tenantDomains.exists(d, h.endsWith('.' + d)) || h in variables.exact || variables.wild.exists(w, h.endsWith(w))))
+        {{- else }}
+        variables.claims.filter(h, h.startsWith('*.') ?
+        (h.substring(2).endsWith('.' + {{ $base | toJson }}) || h.substring(2) in variables.parents || variables.wild.exists(w, h.substring(1).endsWith(w))) :
+        ((h.endsWith('.' + {{ $base | toJson }}) && h.substring(0, size(h) - size({{ $base | toJson }}) - 1).contains('.')) || h in variables.exact || variables.wild.exists(w, h.endsWith(w))))
+        {{- end }}
+    - name: genClash
+      expression: >-
+        variables.genLabel == '' ? [] : variables.exact.filter(e, e.startsWith(variables.genLabel + '.'))
+    # Why else a Route with no host may get a granted host: a wildcard one
+    # covers every host on a router's domain, and a label of more than one
+    # part (a subdomain, or a name with a dot) may be a granted host on
+    # another router's domain (the base domain on a router shard, for
+    # example). On OpenShift the API server sets the host of a Route with
+    # no host and no subdomain before admission, so the name case is for
+    # clusters where Route is a custom resource. With tenants.mode list, a
+    # label of more than one part is refused only when it holds a listed
+    # tenant's name after its first part (on a router whose domain is the
+    # base domain, or one of its parents, it gets a listed tenant's host),
+    # or when the platform lists a wildcard extra host name.
+    - name: genBad
+      expression: >-
+        variables.genLabel == '' ? '' :
+        has(object.spec.wildcardPolicy) && object.spec.wildcardPolicy == 'Subdomain' ?
+        'with no host and wildcardPolicy Subdomain: it may cover every host on the domain of a router that admits it. Set a host (ADR-0009)' :
+        {{- if $listed }}
+        variables.genLabel.contains('.') && (size(variables.wild) > 0 ||
+        {{ .Values.tenants.list | uniq | sortAlpha | toJson }}.exists(t, variables.genLabel.endsWith('.' + t) || variables.genLabel.contains('.' + t + '.'))) ?
+        {{- else }}
+        variables.genLabel.contains('.') ?
+        {{- end }}
+        'with no host: it gets ' + variables.genLabel + ', more than one label, on the domain of each router that admits it,' +
+        ' which may be a host that the platform gave to an API gateway. Set a host, or a subdomain or name of one label (ADR-0009)' : ''
+    # The extension's own Routes (its label, or a name mto-api-*): only
+    # Template Operator changes their spec, whatever the new host.
+    - name: ours
+      expression: >-
+        request.operation == 'UPDATE' && object.kind == 'Route' && ((has(oldObject.metadata.labels) && 'api-gateway.stakater.com/managed' in oldObject.metadata.labels) ||
+        oldObject.metadata.name.startsWith('mto-api-'))
+    - name: kept
+      expression: >-
+        request.operation == 'UPDATE' && (object.kind == 'Ingress' ?
+        has(object.spec.rules) == has(oldObject.spec.rules) && (!has(object.spec.rules) || object.spec.rules == oldObject.spec.rules) :
+        [has(object.spec.host) ? object.spec.host : '', has(object.spec.path) ? object.spec.path : '', has(object.spec.subdomain) ? object.spec.subdomain : '', has(object.spec.wildcardPolicy) ? object.spec.wildcardPolicy : ''] ==
+        [has(oldObject.spec.host) ? oldObject.spec.host : '', has(oldObject.spec.path) ? oldObject.spec.path : '', has(oldObject.spec.subdomain) ? oldObject.spec.subdomain : '', has(oldObject.spec.wildcardPolicy) ? oldObject.spec.wildcardPolicy : ''])
+  validations:
+    # A user who may update admission policy bindings passes: that user can
+    # remove the binding anyway. During a move, the platform puts an old
+    # release's Route back this way (docs/migration.md, 3.g).
+    - expression: >-
+        (!variables.ours || object.spec == oldObject.spec) &&
+        ((size(variables.refused) == 0 && size(variables.genClash) == 0 && variables.genBad == '') || variables.kept) ||
+        authorizer.group('admissionregistration.k8s.io').resource('validatingadmissionpolicybindings').check('update').allowed()
+      messageExpression: >-
+        variables.ours && object.spec != oldObject.spec ?
+        request.userInfo.username + ' may not change the spec of the Route ' + object.metadata.name +
+        ': the API gateway extension made it, and only Template Operator changes it (ADR-0008)' :
+        size(variables.refused) > 0 ?
+        request.userInfo.username + ' may not make ' + (object.kind == 'Ingress' ? 'an Ingress' : 'a Route') + ' for ' + variables.refused[0] +
+        (variables.refused[0].startsWith('*.') ? ': it covers a host' : ': it is a host') +
+        ' that the platform gave to an API gateway, and the router would send its calls past the gateway. Use a host the platform did not give (ADR-0009)' :
+        size(variables.genClash) > 0 ?
+        request.userInfo.username + ' may not make the Route ' + object.metadata.name + ' with no host: it gets ' +
+        variables.genLabel + '.<the router\'s domain>, which may be ' + variables.genClash[0] +
+        ', a host that the platform gave to an API gateway. Set a host, or another name or subdomain (ADR-0009)' :
+        request.userInfo.username + ' may not make the Route ' + object.metadata.name + ' ' + variables.genBad
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: mto-api-gateway-tenant-routes
+spec:
+  policyName: mto-api-gateway-tenant-routes
+  validationActions: [Deny]
+{{- end }}

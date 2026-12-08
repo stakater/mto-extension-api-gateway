@@ -83,6 +83,9 @@ def plan_docs(root):
 def check_roadmap(root, plans):
     errors, seen, in_progress = [], set(), []
     planned = {code: path for path, code in plans.items() if code}
+    for line in read(root, ROADMAP).splitlines():
+        if line.startswith("**Story ") and not STORY_RE.match(line):
+            errors.append(f"{ROADMAP}: a story line not in the form **Story X.0 — Title** <marker> *<status>*: {line[:80]}")
     for code, marker, status, block in parse_stories(read(root, ROADMAP)):
         where = f"{ROADMAP}: story {code}"
         if code in seen:
@@ -187,7 +190,8 @@ def git_show(root, ref, rel):
 
 def check_adr_diff(root, base):
     r = subprocess.run(
-        ["git", "-C", root, "diff", "--name-only", f"{base}...HEAD", "--", ADR_DIR],
+        # --no-renames: a renamed ADR shows as its old path deleted, never as a new file without a past.
+        ["git", "-C", root, "diff", "--no-renames", "--name-only", f"{base}...HEAD", "--", ADR_DIR],
         capture_output=True, text=True, check=True,
     )
     errors = []

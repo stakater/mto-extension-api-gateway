@@ -2,7 +2,8 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-16 (on 2026-11-19, old role names accepted during
-  migration by a platform mapping)
+  migration by a platform mapping; on 2026-12-05, where the mapping is
+  checked)
 
 ## Context
 
@@ -32,10 +33,19 @@ claim matches any value of a list claim, exactly or by prefix (M10).
   when an API moves (G.9), the platform maps the API to its old role name
   (`migration.legacyRoles`, for example `team-a.orders: api-orders-consumer`).
   The API's rule then also accepts `<old>-<tier>` for each tier the platform
-  defines, as exact values, never a wildcard. The parent refuses an old name
-  mapped to APIs of two tenants, or one that is the start of another mapped
-  old name. A team can't set it. Renaming the roles in the identity provider
+  defines, as exact values, never a wildcard. The chart refuses to install
+  with an old name mapped to APIs of two tenants, or with an old name that
+  starts with another mapped old name and `-` (`api-orders-consumer` and
+  `api-orders-consumer-v2`): a role `<old>-<tier>` of the one could then
+  also be a role of the other. A team can't set the mapping. Renaming the roles in the identity provider
   later removes the mapping.
+- **A new API may use the old form too.** Until the customer's realm chart can
+  create `api.<tenant>.<api>.<tier>` roles (it creates only
+  `api-<api>-consumer-<tier>` today, and refuses others), the platform maps a
+  new API to an old-form name in the same way, so the API needs no change in
+  the realm chart. G.11 removes the need. An old role with a tier the platform
+  doesn't define (today's pattern accepted any tier) is refused: such callers
+  get a defined tier role first (docs/migration.md, step 3.c).
 
 ## Consequences
 

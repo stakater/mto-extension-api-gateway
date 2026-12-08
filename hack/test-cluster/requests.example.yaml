@@ -1,0 +1,40 @@
+# What the pilot team writes (docs/test-cluster.md): its gateway request and
+# one API. Replace every <...>. The team applies this with its own login.
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata:
+  name: api-gateway
+  namespace: "<a namespace of the tenant, for the gateway>"
+spec:
+  templateRef: { name: api-gateway, namespace: mto-api-gateways }
+  parameters:
+    - { name: version, value: "1.0.0" }
+    # Optional team settings (charts/README.md). A refused value is listed in
+    # the ConfigMap mto-api-gateway-apis of this namespace, with the reason.
+    # - { name: claimHeaders, value: "<claim>=<header>" }
+    # - { name: correlationId, value: "on" }
+    # - { name: accessLog, value: "<a provider of telemetry.accessLogProviders>" }
+    # - { name: traceHeaders, value: "<header>,<header>" }
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata:
+  # The API's name: the URL is https://<name>.<tenant>.<baseDomain><path>
+  name: "<api name>"
+  namespace: "<the namespace of the backend Service>"
+spec:
+  templateRef: { name: api, namespace: mto-api-gateways }
+  parameters:
+    - { name: path, value: "</public/path>" }
+    - { name: service, value: "<backend Service>" }
+    - { name: port, value: "<Service port>" }
+    # Optional:
+    # - { name: rewrite, value: "</path/the/backend/expects>" }
+    # - { name: operations, value: "GET </public/path/x>, POST </public/path/y>" }
+    # - { name: host, value: "<another host of the tenant>" }
+    # - { name: rateLimit, value: "off" }      # no rate limit for this API (when the platform allows it)
+    # - { name: backendLock, value: "off" }    # no backend lock: any caller in the cluster can reach the Service
+# A backend outside the cluster (charts/README.md): instead of service, set
+#   - { name: externalHost, value: "<host.example.com>" }
+#   - { name: port, value: "443" }
+#   - { name: tlsSecret, value: "<a Secret in the gateway's namespace with ca.crt>" }   # for a private CA
