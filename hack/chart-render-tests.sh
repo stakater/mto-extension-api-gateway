@@ -17,10 +17,10 @@
 # parent-params.yaml; then each team request through the published api-gateway
 # Template, each API request through the published api Template, and each
 # tenant's child TemplateInstance (made by the parent) through the child
-# Template api-gateway-policy-v1-0-0.
+# Template of its version (api-gateway-policy-v1-0-0 or -v1-1-0).
 #
-#   1. structure   — the bootstrap renders the parent Template and instance, the
-#                    child Template and the two root policies; every gotemplate
+#   1. structure   — the bootstrap renders the parent Template and instance, a
+#                    child Template per version and the root policies; every gotemplate
 #                    the chain carries equals its files/, byte for byte.
 #   2. params      — every parameter a gotemplate reads is declared; a team sets
 #                    only version and the four team settings on api-gateway and
@@ -32,8 +32,8 @@
 #                    the parent, team, api and child renders equal the golden.
 #   5. emission    — the parent publishes api-gateway and api, open only to
 #                    tenant namespaces, with the right maps; one owner request
-#                    per tenant (oldest valid, ties by name; a version not allowed
-#                    is refused); one child per tenant with a gateway; every
+#                    per tenant (oldest valid, ties by name; a version the
+#                    release does not ship is refused); one child per tenant with a gateway; every
 #                    skip listed; list mode limits the maps.
 #   6. requests    — the owner request renders mto-api-gateway in its own
 #                    namespace; every other request renders only its status.
@@ -75,10 +75,13 @@
 #                    label both select. Mutation-tested.
 #  20. routes      — with passthroughRoutes, one passthrough Route per API host;
 #                    without, none.
-#  21. admission   — the five admission policies render only where the API
-#                    server serves ValidatingAdmissionPolicy v1, pin the
-#                    versions, check requests only when their spec changes,
-#                    and name Template Operator's account as the chart binds it.
+#  21. admission   — the eleven admission policies (six for the extension's
+#                    requests and names, five for tenant namespaces, G.8)
+#                    render only where the API server serves
+#                    ValidatingAdmissionPolicy v1, pin the versions, check
+#                    requests only when their spec changes, and name Template
+#                    Operator's account as the chart binds it; every case of
+#                    admission-cases.yaml passes. Mutation-tested.
 #  22. settings    — ADR-0012: the team settings rules (settings-cases.yaml),
 #                    and the fixtures through the parent: the owner request's
 #                    valid settings reach the child, refused ones are listed,
@@ -120,6 +123,14 @@
 #                    and the cluster has the PrometheusRule API, on the
 #                    waypoints the extension makes; its unit test with promtool
 #                    when promtool is installed.
+#  29. versions     — ADR-0015: 1.0.0's tenant objects equal the frozen
+#                    golden-1.0.0.yaml; a tenant on 1.1.0 differs only by the
+#                    version label; a narrowed versions.allowed keeps an
+#                    owner's gateway; gateway.meshRevision per tenant.
+#                    Mutation-tested.
+#  30. preflight    — design §9: the hook Job, read-only, the allowed versions,
+#                    off with preflight.enabled=false; no lookup, no hook on a
+#                    Template; its script against a stub kubectl.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -139,6 +150,7 @@ GWLABEL=api-gateway.stakater.com/gateway
 VAP=admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 PODMON=monitoring.coreos.com/v1/PodMonitor
 CHILD=api-gateway-policy-v1-0-0
+CHILD11=api-gateway-policy-v1-1-0  # ADR-0015: one child Template per shipped version
 CHECK_TPL="$BOOTSTRAP/files/api-check.tpl"
 SETTINGS_TPL="$BOOTSTRAP/files/settings-check.tpl"
 PARENT_TPL="$BOOTSTRAP/files/parent-gotemplate.tpl"
@@ -171,7 +183,12 @@ sorted_docs() { # sorted_docs <file...> -> stable, key-sorted documents
   "$YQ" ea -P '[.] | map(select(.kind != null)) | sort_by(.apiVersion + "|" + .kind + "|" + (.metadata.namespace // "") + "|" + .metadata.name) | .[] | sort_keys(..) | (... comments = "") | splitDoc' "$@"
 }
 trim() { sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$1"; }
-same() { diff -q <(trim "$1") <(trim "$2") > /dev/null; } # same <file> <file>, ignoring trailing blank lines
+same() { # same <file> <file>, ignoring trailing blank lines; a diff that fails stops the run
+  local rc=0
+  diff -q <(trim "$1") <(trim "$2") > /dev/null || rc=$?
+  [ "$rc" -le 1 ] || { echo "FAIL setup: diff failed ($rc) on $1 and $2"; exit 1; }
+  return "$rc"
+}
 
 for tool in "$HELM" "$YQ" "$GO"; do
   command -v "$tool" > /dev/null || { echo "FAIL setup: $tool not found"; exit 1; }
@@ -252,51 +269,72 @@ render_parent() { # render_parent <bootstrap> <out>
 render_parent "$WORK/bootstrap.yaml" "$WORK/parent.yaml"
 render_parent "$WORK/bootstrap-certs.yaml" "$WORK/parent-certs.yaml"
 render_parent "$WORK/bootstrap-list.yaml" "$WORK/parent-list.yaml"
-pick "$WORK/parent.yaml" Template api-gateway > "$WORK/team.tpl"
-pick "$WORK/parent-certs.yaml" Template api-gateway > "$WORK/team-certs.tpl"
-pick "$WORK/parent.yaml" Template api > "$WORK/api.tpl"
 pick "$WORK/bootstrap.yaml" Template "$CHILD" > "$WORK/child.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD" > "$WORK/child-routes.tpl"
+pick "$WORK/bootstrap.yaml" Template "$CHILD11" > "$WORK/child-v11.tpl"
+pick "$WORK/bootstrap-routes.yaml" Template "$CHILD11" > "$WORK/child-routes-v11.tpl"
 
-mkdir -p "$WORK/team" "$WORK/team-certs" "$WORK/api" "$WORK/child" "$WORK/child-routes"
-: > "$WORK/team.yaml"; : > "$WORK/team-certs.yaml"; : > "$WORK/api.yaml"; : > "$WORK/child.yaml"; : > "$WORK/child-routes.yaml"
-while read -r ns name want; do
-  case "$ns" in ''|'#'*) continue ;; esac
-  fixture_ti "$ns" "$name" api-gateway > "$WORK/team/$ns.$name.ti"
-  resolved=()
-  [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
-  render_or_deny "$want" "$WORK/team.tpl" "$WORK/team/$ns.$name.ti" "$WORK/team/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
-  render_or_deny "$want" "$WORK/team-certs.tpl" "$WORK/team/$ns.$name.ti" "$WORK/team-certs/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
-  cat "$WORK/team/$ns.$name.yaml" >> "$WORK/team.yaml"
-  cat "$WORK/team-certs/$ns.$name.yaml" >> "$WORK/team-certs.yaml"
-done < "$FIXTURES/team-instances.txt"
-while read -r ns name want; do
-  case "$ns" in ''|'#'*) continue ;; esac
-  fixture_ti "$ns" "$name" api > "$WORK/api/$ns.$name.ti"
-  resolved=()
-  [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
-  render_or_deny "$want" "$WORK/api.tpl" "$WORK/api/$ns.$name.ti" "$WORK/api/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
-  cat "$WORK/api/$ns.$name.yaml" >> "$WORK/api.yaml"
-done < "$FIXTURES/api-instances.txt"
-# The cluster's routes and Services, as each child's instance reads them by
-# the tenant label (story G.3): the api renders' own, and the fixture's.
-"$YQ" e 'select(.kind == "HTTPRoute" or .kind == "Service")' "$WORK/api.yaml" > "$WORK/objects.yaml"
-printf -- '---\n' >> "$WORK/objects.yaml"
-cat "$FIXTURES/cluster-objects.yaml" >> "$WORK/objects.yaml"
-OBJECTS="$WORK/objects.yaml"
+# render_tenants <dir> <params> <parent> <parent-certs>: every tenant object of
+# the fixture, as Template Operator renders it: each team and api request, then
+# each child the parent makes (by its templateRef's version), with the routes
+# and Services the children read. <dir>/<kind>/<ns>.<name>.yaml holds one
+# render; <dir>/team.yaml, team-certs.yaml, api.yaml, child.yaml and
+# child-routes.yaml hold them all.
+render_tenants() {
+  local d="$1" p="$2" parent="$3" certs="$4" ns name want c sfx
+  local -a resolved
+  mkdir -p "$d/team" "$d/team-certs" "$d/api" "$d/child" "$d/child-routes"
+  pick "$parent" Template api-gateway > "$d/team.tpl"
+  pick "$certs" Template api-gateway > "$d/team-certs.tpl"
+  pick "$parent" Template api > "$d/api.tpl"
+  : > "$d/team.yaml"; : > "$d/team-certs.yaml"; : > "$d/api.yaml"; : > "$d/child.yaml"; : > "$d/child-routes.yaml"
+  OBJECTS=""
+  while read -r ns name want; do
+    case "$ns" in ''|'#'*) continue ;; esac
+    PARAMS="$p" fixture_ti "$ns" "$name" api-gateway > "$d/team/$ns.$name.ti"
+    resolved=()
+    [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
+    render_or_deny "$want" "$d/team.tpl" "$d/team/$ns.$name.ti" "$d/team/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
+    render_or_deny "$want" "$d/team-certs.tpl" "$d/team/$ns.$name.ti" "$d/team-certs/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
+    cat "$d/team/$ns.$name.yaml" >> "$d/team.yaml"
+    cat "$d/team-certs/$ns.$name.yaml" >> "$d/team-certs.yaml"
+  done < "$FIXTURES/team-instances.txt"
+  while read -r ns name want; do
+    case "$ns" in ''|'#'*) continue ;; esac
+    PARAMS="$p" fixture_ti "$ns" "$name" api > "$d/api/$ns.$name.ti"
+    resolved=()
+    [ -f "$FIXTURES/resolved-$ns.$name.yaml" ] && resolved=(-resolved "$FIXTURES/resolved-$ns.$name.yaml")
+    render_or_deny "$want" "$d/api.tpl" "$d/api/$ns.$name.ti" "$d/api/$ns.$name.yaml" ${resolved[@]+"${resolved[@]}"}
+    cat "$d/api/$ns.$name.yaml" >> "$d/api.yaml"
+  done < "$FIXTURES/api-instances.txt"
+  # The cluster's routes and Services, as each child's instance reads them by
+  # the tenant label (story G.3): the api renders' own, and the fixture's.
+  "$YQ" e 'select(.kind == "HTTPRoute" or .kind == "Service")' "$d/api.yaml" > "$d/objects.yaml"
+  printf -- '---\n' >> "$d/objects.yaml"
+  cat "$FIXTURES/cluster-objects.yaml" >> "$d/objects.yaml"
+  OBJECTS="$d/objects.yaml"
+  for c in $(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$parent"); do
+    pick "$parent" TemplateInstance "$c" > "$d/child/$c.ti"
+    case "$("$YQ" e '.spec.templateRef.name' "$d/child/$c.ti")" in
+      "$CHILD") sfx="" ;;
+      "$CHILD11") sfx="-v11" ;;
+      *) echo "FAIL setup: child $c is on no known version"; exit 1 ;;
+    esac
+    render "$WORK/child$sfx.tpl" "$d/child/$c.ti" "$d/child/$c.yaml"
+    render "$WORK/child-routes$sfx.tpl" "$d/child/$c.ti" "$d/child-routes/$c.yaml"
+    cat "$d/child/$c.yaml" >> "$d/child.yaml"
+    cat "$d/child-routes/$c.yaml" >> "$d/child-routes.yaml"
+  done
+}
+render_tenants "$WORK" "$PARAMS" "$WORK/parent.yaml" "$WORK/parent-certs.yaml"
 children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK/parent.yaml")
-for c in $children; do
-  pick "$WORK/parent.yaml" TemplateInstance "$c" > "$WORK/child/$c.ti"
-  render "$WORK/child.tpl" "$WORK/child/$c.ti" "$WORK/child/$c.yaml"
-  render "$WORK/child-routes.tpl" "$WORK/child/$c.ti" "$WORK/child-routes/$c.yaml"
-  cat "$WORK/child/$c.yaml" >> "$WORK/child.yaml"
-  cat "$WORK/child-routes/$c.yaml" >> "$WORK/child-routes.yaml"
-done
+[ "$(C="$CHILD" count 'select(.kind == "TemplateInstance" and .spec.templateRef.name != strenv(C))' "$WORK/parent.yaml")" = 0 ] \
+  || { echo "FAIL setup: a child is not on $CHILD (every fixture tenant is on 1.0.0)"; exit 1; }
 
 # --- 1. structure -------------------------------------------------------------
 
 boot_kinds=$(per_doc 'select(.kind == "Template" or .kind == "TemplateInstance" or .kind == "AuthorizationPolicy") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
-want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
+want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
 "$YQ" e '.spec.gotemplate' "$WORK/parent.yaml.tpl" > "$WORK/embedded-parent.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "teamGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-team.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "apiGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-api.tpl"
@@ -481,7 +519,7 @@ while read -r ns name want; do
 done < "$FIXTURES/team-instances.txt"
 total_gw=$(count 'select(.kind == "Gateway")' "$WORK/team.yaml")
 [ "$total_gw" = "$n_ok" ] && [ "$n_ok" -gt 0 ] || { req_ok=1; req_msg="$req_msg gateways=$total_gw want $n_ok;"; }
-grep -q 'the version is not one the platform allows (1.0.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
+grep -q 'the version is not one this release ships (1.0.0, 1.1.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
 # No tenant gets a load balancer (M13): the annotation is on the Gateway itself.
 not_cip=$(per_doc 'select(.kind == "Gateway" and .metadata.annotations["networking.istio.io/service-type"] != "ClusterIP") | .metadata.namespace' "$WORK/team.yaml" "$WORK/team-certs.yaml" | csv)
 [ -z "$not_cip" ] || { req_ok=1; req_msg="$req_msg gateways without service-type ClusterIP: [$not_cip];"; }
@@ -721,6 +759,8 @@ must_fail "sync off" "templateSync.mode" "${V[@]}" --set templateSync.mode=off
 # These reach CEL string literals and YAML keys as they are.
 must_fail "a quote in Template Operator's account" "templateOperator.serviceAccountName" "${V[@]}" --set "templateOperator.serviceAccountName=to' || true || '"
 must_fail "a quote in Template Operator's namespace" "templateOperator.namespace" "${V[@]}" --set "templateOperator.namespace=x' || true || '"
+must_fail "a quote in the mesh's namespace" "admission.meshControlPlaneNamespace" "${V[@]}" --set "admission.meshControlPlaneNamespace=x') || true || ('"
+must_fail "an empty Ingress class" "admission.ingressClasses" "${V[@]}" --set-json 'admission.ingressClasses=["istio",""]'
 must_fail "a tenant label key with a colon" "tenantLabelKey" "${V[@]}" --set "tenantLabelKey=a: b"
 must_fail "minReplicas 1" "minReplicas" "${V[@]}" --set gateway.autoscaling.minReplicas=1
 must_fail "max below min" "maxReplicas" "${V[@]}" --set gateway.autoscaling.minReplicas=4 --set gateway.autoscaling.maxReplicas=3
@@ -733,7 +773,8 @@ must_fail "a tenant's issuer as default" "which is run for tenant team-a" "${V[@
 must_fail "another tenant's issuer" "auth.tenantIssuers.team-b names team-a-kc" "${V[@]}" --set 'auth.tenantIssuers.team-b={team-a-kc}'
 must_fail "an unknown tenant issuer" "auth.tenantIssuers.team-b names nope" "${V[@]}" --set 'auth.tenantIssuers.team-b={nope}'
 must_fail "a version this release lacks" "versions.allowed" "${V[@]}" --set 'versions.allowed={2.0.0}'
-must_fail "no version" "versions.allowed" "${V[@]}" --set-json 'versions.allowed=[]'
+must_fail "a version named twice" "versions.allowed" "${V[@]}" --set-json 'versions.allowed=["1.0.0","1.0.0"]'
+must_fail "a mesh revision that is not a DNS label" "meshRevision" "${V[@]}" --set 'gateway.meshRevision.tenants.team-a=Bad_Rev'
 must_fail "a legacy key without the tenant" "migration.legacyRoles" "${V[@]}" --set migration.legacyRoles.orders=x
 must_fail "one old role name for two tenants" "to APIs of tenants" "${V[@]}" --set migration.legacyRoles.team-b\\.payments=api-orders-consumer
 must_fail "an old role name that starts another" "do not start with each other" "${V[@]}" --set migration.legacyRoles.team-a\\.payments=api-orders-consumer-v2
@@ -894,6 +935,9 @@ Role $RELEASE-manager:  configmaps $ALL
 ClusterRoleBinding $RELEASE-reader: ClusterRole/$RELEASE-reader <- $TO_SUBJECT
 ClusterRoleBinding $RELEASE-manager: ClusterRole/$RELEASE-manager <- $TO_SUBJECT
 RoleBinding $RELEASE-manager: Role/$RELEASE-manager <- $TO_SUBJECT
+ClusterRole mto-api-gateway-preflight: templates.v2.stakater.com templateinstances get,list
+ClusterRole mto-api-gateway-preflight:  namespaces get
+ClusterRoleBinding mto-api-gateway-preflight: ClusterRole/mto-api-gateway-preflight <- ServiceAccount $NS/mto-api-gateway-preflight
 EOF
 rbac_dump "$WORK/bootstrap-team.yaml" | LC_ALL=C sort > "$WORK/rbac.got"
 if ! diff "$WORK/rbac.want" "$WORK/rbac.got" > "$WORK/rbac.diff"; then
@@ -1067,12 +1111,12 @@ fi
 adm=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
 adm_none=$(count 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding")' "$WORK/bootstrap-novap.yaml")
 deny=$(per_doc 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + "=" + (.spec.validationActions | join(";"))' "$WORK/bootstrap.yaml" | csv)
-pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0"\]' || true)
-pols="no-adoption not-root rendered-only request-finalizer requests reserved-names"
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0"\]' || true)
+pols="no-adoption not-root rendered-only request-finalizer requests reserved-names tenant-exec tenant-kinds tenant-policies tenant-tokens tenant-workloads"
 want_adm=$(for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do for p in $pols; do echo "$k/mto-api-gateway-$p"; done; done | csv)
 want_deny=$(for p in $pols; do echo "mto-api-gateway-$p=Deny"; done | csv)
 # Template Operator's identity, as the chart binds its role.
-to_sa=$(per_doc 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding") | .subjects[] | "system:serviceaccount:" + .namespace + ":" + .name' "$WORK/bootstrap.yaml" | LC_ALL=C sort -u)
+to_sa=$(per_doc 'select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and .metadata.name != "mto-api-gateway-preflight") | .subjects[] | "system:serviceaccount:" + .namespace + ":" + .name' "$WORK/bootstrap.yaml" | LC_ALL=C sort -u)
 vap() { N="$1" "$YQ" e "select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == strenv(N)) | $2" "$WORK/bootstrap.yaml"; }
 ro=$(vap mto-api-gateway-rendered-only '(.spec.matchConstraints.resourceRules[0].operations | join(",")) + " " + (.spec.matchConstraints.resourceRules[0].resources | contains(["services"]) | tostring) + " " + .spec.validations[0].expression')
 nr=$(vap mto-api-gateway-not-root '.spec.matchConstraints.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]')
@@ -1082,7 +1126,7 @@ ro_kinds=$(vap mto-api-gateway-rendered-only '.spec.matchConstraints.resourceRul
 sc=$(vap mto-api-gateway-requests '.spec.matchConditions[] | select(.name == "spec-changes") | .expression')
 adm_msg=""
 [ "$adm" = "$want_adm" ] && [ "$adm_none" = 0 ] && [ "$deny" = "$want_deny" ] || adm_msg="with the capability [$adm]; without it $adm_none objects; actions [$deny];"
-[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\"];"
+[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\"] (every shipped version, versions.allowed empty);"
 [ "$(printf '%s\n' "$to_sa" | grep -c .)" = 1 ] || adm_msg="$adm_msg Template Operator bound as [$to_sa], want one;"
 [ "$ro" = "CREATE false request.userInfo.username == '$to_sa'" ] || adm_msg="$adm_msg rendered-only [$ro];"
 [ "$nr" = "istio-system" ] || adm_msg="$adm_msg not-root namespace [$nr];"
@@ -1106,6 +1150,30 @@ sed 's/object.spec.parameters.all(p, !has(p.valueFrom))/true/' "$WORK/bootstrap.
 if "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
   adm_msg="$adm_msg a policy that allows valueFrom passes every case (mutation not caught);"
 fi
+# G.8: a tenant policy that lets a namespace-wide ALLOW reach the gateway, or
+# a team change the gateway's pod template, must fail a case too.
+for mut in "s/(size(variables.targets) == 0 \&\& variables.selector.all(/(false \&\& variables.selector.all(/" \
+           "s/variables.podSpec == variables.oldPodSpec \&\& variables.labels == variables.oldLabels \&\&/true \&\&/"; do
+  sed "$mut" "$WORK/bootstrap.yaml" > "$WORK/bootstrap-mut-vap.yaml"
+  if cmp -s "$WORK/bootstrap.yaml" "$WORK/bootstrap-mut-vap.yaml"; then
+    adm_msg="$adm_msg the G.8 mutation matched nothing: $mut;"
+  elif "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
+    adm_msg="$adm_msg a broken G.8 policy passes every case ($mut);"
+  fi
+done
+# A CEL function a Kubernetes 1.30 API server refuses in a new policy (isIP
+# came in 1.30; a 1.30 server compiles new expressions as 1.29) must stop
+# vap-eval at load, before any case runs, in a variable or in a message.
+for mut in "s/|| object.spec.gateways.all(g,/|| isIP('1.2.3.4') \&\& object.spec.gateways.all(g,/" \
+           "s/' may not create the Deployment ' + object.metadata.name/' may not create the Deployment ' + (isIP('1.2.3.4') ? object.metadata.name : '')/"; do
+  sed "$mut" "$WORK/bootstrap.yaml" > "$WORK/bootstrap-mut-vap.yaml"
+  if cmp -s "$WORK/bootstrap.yaml" "$WORK/bootstrap-mut-vap.yaml"; then
+    adm_msg="$adm_msg the CEL version mutation matched nothing: $mut;"
+  elif "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > "$WORK/vap-eval-mut.out" 2>&1 \
+      || ! grep -q "does not compile" "$WORK/vap-eval-mut.out"; then
+    adm_msg="$adm_msg a function newer than Kubernetes 1.29 CEL is not refused at load ($mut);"
+  fi
+done
 check admission "$([ -z "$adm_msg" ] && echo 0 || echo 1)" "$adm_msg"
 
 # --- 22. settings (ADR-0012) --------------------------------------------------
@@ -1600,6 +1668,13 @@ OBJECTS="$WORK/objects-bypass.yaml" render "$WORK/child.tpl" "$ti_a" "$WORK/bl-b
 [ "$(apis_cm "$WORK/bl-bypass.yaml" lockBypass)" = "team-a-dev/orders: the Service orders carries istio.io/use-waypoint=none, so its calls may skip the waypoint" ] || bl_msg="$bl_msg bypass: lockBypass [$(apis_cm "$WORK/bl-bypass.yaml" lockBypass)];"
 got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/bl-bypass.yaml" refused) | sed -n 's/^> //p' || true)
 [ "$got" = "team-a-dev/orders: the Service orders carries a waypoint label of its own, so its calls may skip the backend lock: the API is not served until the label goes (ADR-0007)" ] || bl_msg="$bl_msg bypass: refused [$got];"
+# The label gateway.istio.io/managed: Istio sends no call to such a Service
+# through a waypoint. Listed, held back, as above.
+"$YQ" e '(select(.kind == "Service" and .metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .metadata.labels) = {"gateway.istio.io/managed": "istio.io-mesh-controller"}' "$WORK/objects.yaml" > "$WORK/objects-managed.yaml"
+OBJECTS="$WORK/objects-managed.yaml" render "$WORK/child.tpl" "$ti_a" "$WORK/bl-managed.yaml"
+[ "$(apis_cm "$WORK/bl-managed.yaml" lockBypass)" = "team-a-dev/orders: the Service orders carries gateway.istio.io/managed=istio.io-mesh-controller, so its calls may skip the waypoint" ] || bl_msg="$bl_msg managed: lockBypass [$(apis_cm "$WORK/bl-managed.yaml" lockBypass)];"
+got=$(diff <(apis_cm "$base_a" refused) <(apis_cm "$WORK/bl-managed.yaml" refused) | sed -n 's/^> //p' || true)
+[ "$got" = "team-a-dev/orders: the Service orders carries a waypoint label of its own, so its calls may skip the backend lock: the API is not served until the label goes (ADR-0007)" ] || bl_msg="$bl_msg managed: refused [$got];"
 # A headless backend Service: calls go to the pods' addresses and skip the
 # waypoint (measured on the kind lab, 2026-12-05): listed, held back.
 "$YQ" e '(select(.kind == "Service" and .metadata.namespace == "team-a-dev" and .metadata.name == "orders") | .spec.clusterIP) = "None"' "$WORK/objects.yaml" > "$WORK/objects-headless.yaml"
@@ -1764,6 +1839,239 @@ else
   echo "note alerts: promtool is not installed, so the alert's logic did not run"
 fi
 check alerts "$([ -z "$al_msg" ] && echo 0 || echo 1)" "$al_msg"
+
+# --- 29. versions (story G.28, ADR-0015) --------------------------------------
+
+# Every fixture tenant is on 1.0.0. A version's templates never change once
+# shipped: each tenant object in golden-1.0.0.yaml (frozen; make golden does
+# not touch it) must render the same. Then team-b moves to 1.1.0: only its
+# objects change, and only by the label api-gateway.stakater.com/version (and
+# its status lists the allowed versions). Then the platform narrows
+# versions.allowed to 1.1.0: team-a stays on 1.0.0 and keeps its gateway,
+# with a notice. And gateway.meshRevision puts istio.io/rev on one tenant's
+# Gateway.
+ver_msg=""
+VLABEL='api-gateway.stakater.com/version'
+sorted_docs "$WORK/team.yaml" "$WORK/team-certs.yaml" "$WORK/api.yaml" "$WORK/child.yaml" "$WORK/child-routes.yaml" > "$WORK/tenants-1.0.0.yaml"
+# The status of a request on a version this release does not ship is no 1.0.0
+# render: it lists the shipped versions, which the next release changes.
+"$YQ" e 'select((.data.reason // "") | test("is not one this release ships") | not)' "$WORK/tenants-1.0.0.yaml" > "$WORK/tenants-1.0.0-frozen.yaml"
+# FREEZE_1_0_0=1 makes the frozen golden, or adds the objects of a new fixture
+# to it; it refuses when a frozen object changed.
+if [ -n "${FREEZE_1_0_0:-}" ] && [ ! -f "$FIXTURES/golden-1.0.0.yaml" ]; then
+  cp "$WORK/tenants-1.0.0-frozen.yaml" "$FIXTURES/golden-1.0.0.yaml"
+  echo "note froze $FIXTURES/golden-1.0.0.yaml"
+fi
+if [ ! -f "$FIXTURES/golden-1.0.0.yaml" ]; then
+  ver_msg="$ver_msg no frozen golden-1.0.0.yaml;"
+else
+  # Each frozen object, by kind/namespace/name, must be in today's render as it is.
+  key='[.kind, .metadata.namespace // "", .metadata.name] | join("/")'
+  "$YQ" e -o=json -I=0 "select(. != null) | {\"k\": ($key), \"v\": .}" "$FIXTURES/golden-1.0.0.yaml" | LC_ALL=C sort > "$WORK/frozen.jsonl"
+  "$YQ" e -o=json -I=0 "select(. != null) | {\"k\": ($key), \"v\": .}" "$WORK/tenants-1.0.0-frozen.yaml" | LC_ALL=C sort > "$WORK/now.jsonl"
+  changed=$(LC_ALL=C comm -23 "$WORK/frozen.jsonl" "$WORK/now.jsonl" | sed -n 's/^{"k":"\([^"]*\)".*/\1/p' | head -5 | csv || true)
+  [ -z "$changed" ] || ver_msg="$ver_msg 1.0.0 objects changed: [$changed];"
+  keys_of() { sed -n 's/^{"k":"\([^"]*\)".*/\1/p' "$1" | LC_ALL=C sort -u; }
+  added=$(LC_ALL=C comm -13 <(keys_of "$WORK/frozen.jsonl") <(keys_of "$WORK/now.jsonl") | head -5 | csv || true)
+  if [ -n "${FREEZE_1_0_0:-}" ] && [ -z "$changed" ] && [ -n "$added" ]; then
+    cp "$WORK/tenants-1.0.0-frozen.yaml" "$FIXTURES/golden-1.0.0.yaml"
+    echo "note added to $FIXTURES/golden-1.0.0.yaml: $added"
+    cp "$WORK/now.jsonl" "$WORK/frozen.jsonl"; added=""
+  fi
+  [ -z "$added" ] || ver_msg="$ver_msg new objects on 1.0.0 (FREEZE_1_0_0=1 adds them): [$added];"
+  # The same objects, each once: an object rendered twice is a change too.
+  cmp -s "$WORK/frozen.jsonl" "$WORK/now.jsonl" || [ -n "$changed$added" ] || ver_msg="$ver_msg the 1.0.0 objects differ from the frozen golden (an object rendered twice);"
+  [ "$(grep -c . "$WORK/frozen.jsonl")" -gt 20 ] || ver_msg="$ver_msg the frozen golden has too few objects;"
+fi
+[ "$(grep -c "$VLABEL" "$WORK/tenants-1.0.0.yaml" || true)" = 0 ] || ver_msg="$ver_msg a 1.0.0 object carries $VLABEL;"
+# team-b on 1.1.0.
+"$YQ" e '(.parameters.templateInstances[] | select(.metadata.namespace == "team-b-dev" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "version") | .value) = "1.1.0"' "$PARAMS" > "$WORK/params-v11.yaml"
+render "$WORK/parent.yaml.tpl" "$WORK/parent.yaml.ti" "$WORK/parent-v11.yaml" -resolved "$WORK/params-v11.yaml"
+got=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + .spec.templateRef.name' "$WORK/parent-v11.yaml" | csv)
+[ "$got" = "api-gateway-policy-1234=$CHILD,api-gateway-policy-team-a=$CHILD,api-gateway-policy-team-b=$CHILD11,api-gateway-policy-team=$CHILD" ] || ver_msg="$ver_msg children [$got];"
+got=$("$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-versions") | .data | to_entries | map(.key + "=" + .value) | join(",")' "$WORK/parent-v11.yaml")
+[ "$got" = "1234=1.0.0,team=1.0.0,team-a=1.0.0,team-b=1.1.0" ] || ver_msg="$ver_msg mto-api-gateway-versions [$got];"
+# Every tenant object again, with team-b on 1.1.0, then with every tenant on
+# 1.1.0. Only the moved tenants' renders change; each object in a changed
+# render carries the label 1.1.0, and its status the version 1.1.0 and the
+# allowed versions. Without these, every object is as on 1.0.0.
+moved_renders() { # moved_renders <dir> <label>: the renders in <dir> that differ from 1.0.0's
+  local f rel n v
+  for f in "$1"/{team,team-certs,api,child,child-routes}/*.yaml; do
+    rel=${f#"$1/"}
+    same "$f" "$WORK/$rel" && continue
+    echo "$rel"
+    n=$(count 'select(.metadata.labels["api-gateway.stakater.com/managed"] == "true")' "$f"); v=$(count "select(.metadata.labels[\"$VLABEL\"] == \"1.1.0\")" "$f")
+    [ "$n" -gt 0 ] && [ "$n" = "$v" ] || echo "! $2: $rel: $v of $n objects carry $VLABEL=1.1.0"
+  done
+}
+moved_as_before() { # moved_as_before <dir> <label>: without the version, the objects are 1.0.0's
+  local got
+  local -a docs
+  docs=("$1"/{team,team-certs,api,child,child-routes}.yaml)
+  got=$(per_doc "select(.kind == \"ConfigMap\" and .metadata.labels[\"$VLABEL\"] == \"1.1.0\" and .data.version) | .data.version" "${docs[@]}" | sort -u | csv)
+  [ "$got" = "1.1.0" ] || echo "! $2: the moved statuses name the versions [$got]"
+  "$YQ" e "del(.metadata.labels[\"$VLABEL\"]) | del(.data.versionsAllowed) | (select(.kind == \"ConfigMap\" and .data.version == \"1.1.0\") | .data.version) = \"1.0.0\"" "${docs[@]}" > "$1/strip.yaml"
+  sorted_docs "$1/strip.yaml" > "$1/sorted.yaml"
+  same "$1/sorted.yaml" "$WORK/tenants-1.0.0.yaml" || echo "! $2: the objects differ from 1.0.0 by more than the version: $(diff "$WORK/tenants-1.0.0.yaml" "$1/sorted.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true)"
+}
+render "$WORK/parent-certs.yaml.tpl" "$WORK/parent-certs.yaml.ti" "$WORK/parent-certs-v11.yaml" -resolved "$WORK/params-v11.yaml"
+render_tenants "$WORK/v11" "$WORK/params-v11.yaml" "$WORK/parent-v11.yaml" "$WORK/parent-certs-v11.yaml"
+moved=$(moved_renders "$WORK/v11" team-b); moved="$moved
+$(moved_as_before "$WORK/v11" team-b)"
+for rel in $(printf '%s\n' "$moved" | grep -v '^!' || true); do
+  case "$rel" in */team-b-dev.*|*/api-gateway-policy-team-b.yaml) ;; *) ver_msg="$ver_msg $rel changed when team-b moved;" ;; esac
+done
+# Every team-b render that has an object moves.
+nb=0
+for f in "$WORK"/{team,team-certs}/team-b-dev.api-gateway.yaml "$WORK"/api/team-b-dev.*.yaml "$WORK"/{child,child-routes}/api-gateway-policy-team-b.yaml; do
+  [ "$(count 'select(. != null)' "$f")" -gt 0 ] || continue
+  nb=$((nb + 1)); want=${f#"$WORK/"}
+  printf '%s\n' "$moved" | grep -qxF "$want" || ver_msg="$ver_msg $want did not move to 1.1.0;"
+done
+[ "$nb" -ge 8 ] || ver_msg="$ver_msg only $nb team-b renders;"
+got=$(per_doc 'select(.kind == "ConfigMap" and .data.versionsAllowed) | .metadata.namespace + "=" + .data.versionsAllowed' "$WORK"/v11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
+[ "$got" = "team-b-dev=1.0.0,1.1.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
+# Every tenant on 1.1.0: every object carries the label, but the statuses of
+# the two requests that name no tenant's gateway; and so do the kinds the
+# fixture renders only for some tenants (certificates, Routes, Telemetry).
+"$YQ" e '(.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway") | .spec.parameters[] | select(.name == "version" and .value == "1.0.0") | .value) = "1.1.0"' "$PARAMS" > "$WORK/params-all11.yaml"
+render "$WORK/parent.yaml.tpl" "$WORK/parent.yaml.ti" "$WORK/parent-all11.yaml" -resolved "$WORK/params-all11.yaml"
+render "$WORK/parent-certs.yaml.tpl" "$WORK/parent-certs.yaml.ti" "$WORK/parent-certs-all11.yaml" -resolved "$WORK/params-all11.yaml"
+render_tenants "$WORK/all11" "$WORK/params-all11.yaml" "$WORK/parent-all11.yaml" "$WORK/parent-certs-all11.yaml"
+OBJECTS="$WORK/objects.yaml"
+moved="$moved
+$(moved_renders "$WORK/all11" all) 
+$(moved_as_before "$WORK/all11" all)"
+got=$(per_doc "select(.metadata.labels[\"$VLABEL\"] != \"1.1.0\") | .kind + \"/\" + .metadata.namespace + \"/\" + .metadata.name" "$WORK"/all11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
+[ "$got" = "ConfigMap/idle-dev/api.nogw,ConfigMap/n1234/mto-api-gateway-status.c" ] || ver_msg="$ver_msg every tenant on 1.1.0: objects without $VLABEL=1.1.0 [$got];"
+got=$(per_doc "select(.metadata.labels[\"$VLABEL\"] == \"1.1.0\") | .kind" "$WORK"/all11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
+for k in Certificate Gateway HTTPRoute Route Telemetry; do
+  case ",$got," in *",$k,"*) ;; *) ver_msg="$ver_msg every tenant on 1.1.0: no $k carries the label (kinds [$got]);" ;; esac
+done
+bad=$(printf '%s\n' "$moved" | sed -n 's/^! //p' | head -3 | paste -sd';' - || true)
+[ -z "$bad" ] || ver_msg="$ver_msg $bad;"
+# The platform allows only 1.1.0: team-a (on 1.0.0) keeps its gateway, with a notice.
+bootstrap "$WORK/bootstrap-narrow.yaml" --api-versions "$VAP" --set-json 'versions.allowed=["1.1.0"]'
+render_parent "$WORK/bootstrap-narrow.yaml" "$WORK/parent-narrow.yaml"
+got=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + .spec.templateRef.name' "$WORK/parent-narrow.yaml" | csv)
+[ "$got" = "api-gateway-policy-1234=$CHILD,api-gateway-policy-team-a=$CHILD,api-gateway-policy-team-b=$CHILD,api-gateway-policy-team=$CHILD" ] || ver_msg="$ver_msg narrowed: children [$got];"
+got=$("$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-versions") | .data["team-a"]' "$WORK/parent-narrow.yaml")
+[ "$got" = "1.0.0 (no longer allowed: move to one of 1.1.0)" ] || ver_msg="$ver_msg narrowed: team-a's version [$got];"
+pick "$WORK/parent-narrow.yaml" Template api-gateway > "$WORK/team-narrow.tpl"
+render "$WORK/team-narrow.tpl" "$WORK/team/team-a-test.edge.ti" "$WORK/team-a-narrow.yaml"
+got=$(per_doc 'select(.kind == "Gateway" or (.kind == "ConfigMap" and .data.status)) | .kind + " " + (.data.status // "") + " " + (.data.notice // "")' "$WORK/team-a-narrow.yaml" | csv)
+[ "$got" = "ConfigMap ok version 1.0.0 is no longer allowed by the platform: move to one of 1.1.0,Gateway  " ] || ver_msg="$ver_msg narrowed: team-a renders [$got];"
+# team-b on 1.1.0 under the narrowed list: its status lists the allowed
+# versions (1.1.0), not the shipped ones, and has no notice.
+render "$WORK/parent-narrow.yaml.tpl" "$WORK/parent-narrow.yaml.ti" "$WORK/parent-narrow-v11.yaml" -resolved "$WORK/params-v11.yaml"
+pick "$WORK/parent-narrow-v11.yaml" Template api-gateway > "$WORK/team-narrow-v11.tpl"
+render "$WORK/team-narrow-v11.tpl" "$WORK/v11/team/team-b-dev.api-gateway.ti" "$WORK/team-b-narrow-v11.yaml"
+got=$(per_doc 'select(.kind == "ConfigMap" and .data.status) | .data.status + " " + (.data.versionsAllowed // "") + " " + (.data.notice // "none")' "$WORK/team-b-narrow-v11.yaml" | csv)
+[ "$got" = "ok 1.1.0 none" ] || ver_msg="$ver_msg narrowed: team-b on 1.1.0 renders [$got];"
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap-narrow.yaml" | grep -c '\["1.1.0"\]' || true)
+[ "$pinned" -ge 1 ] || ver_msg="$ver_msg narrowed: admission does not pin [\"1.1.0\"];"
+# A default mesh revision, and one tenant on another.
+bootstrap "$WORK/bootstrap-rev.yaml" --api-versions "$VAP" --set gateway.meshRevision.default=stable --set gateway.meshRevision.tenants.team-b=canary
+render_parent "$WORK/bootstrap-rev.yaml" "$WORK/parent-rev.yaml"
+pick "$WORK/parent-rev.yaml" Template api-gateway > "$WORK/team-rev.tpl"
+got=$(for r in team-b-dev.api-gateway team-a-test.edge; do render "$WORK/team-rev.tpl" "$WORK/team/$r.ti" "$WORK/rev-$r.yaml"; "$YQ" e 'select(.kind == "Gateway") | .metadata.namespace + "=" + (.metadata.labels["istio.io/rev"] // "none")' "$WORK/rev-$r.yaml"; done | csv)
+[ "$got" = "team-b-dev=canary,team-a-test=stable" ] || ver_msg="$ver_msg mesh revisions [$got];"
+# Without versions.allowed every shipped version is allowed; a narrowed list keeps the two child Templates.
+[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 2 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
+# Mutations: a version gate that also opens on 1.0.0 must change team-a's
+# child; an owner election on the allowed list (not the shipped one) must drop
+# team-a's child when the list is narrowed.
+sed 's/semverCompare ">=1.1.0"/semverCompare ">=1.0.0"/' "$WORK/child.tpl" > "$WORK/mut-ver-gate.tpl"
+if cmp -s "$WORK/mut-ver-gate.tpl" "$WORK/child.tpl"; then ver_msg="$ver_msg mutation gate: the pattern no longer matches;"
+else
+  pick "$WORK/parent.yaml" TemplateInstance api-gateway-policy-team-a > "$WORK/mut-ver-gate.ti"
+  render "$WORK/mut-ver-gate.tpl" "$WORK/mut-ver-gate.ti" "$WORK/mut-ver-gate.yaml"
+  ! same "$WORK/mut-ver-gate.yaml" "$WORK/child/api-gateway-policy-team-a.yaml" || ver_msg="$ver_msg a gate that labels 1.0.0 passes (mutation not caught);"
+fi
+pick "$WORK/bootstrap-narrow.yaml" Template "$RELEASE-parent" | sed 's/(has $r.version $.parameters.versionsShipped)/(has $r.version $.parameters.versionsAllowed)/' > "$WORK/mut-ver-owner.yaml.tpl"
+if cmp -s "$WORK/mut-ver-owner.yaml.tpl" "$WORK/parent-narrow.yaml.tpl"; then ver_msg="$ver_msg mutation owner: the pattern no longer matches;"
+else
+  render "$WORK/mut-ver-owner.yaml.tpl" "$WORK/parent-narrow.yaml.ti" "$WORK/mut-ver-owner.yaml" -resolved "$PARAMS"
+  [ "$(count 'select(.kind == "TemplateInstance" and .metadata.name == "api-gateway-policy-team-a")' "$WORK/mut-ver-owner.yaml")" = 0 ] || ver_msg="$ver_msg an owner election on the allowed list passes (mutation not caught);"
+fi
+check versions "$([ -z "$ver_msg" ] && echo 0 || echo 1)" "$ver_msg"
+
+# --- 30. preflight (design §9, ADR-0015, AC-OPS-7) -----------------------------
+
+# The live preflight is a Helm hook (an Argo CD PreSync hook) with read-only
+# rights; it checks the versions this install allows. The chart uses no
+# lookup, and no Template carries a hook (Template Operator runs none).
+pf_msg=""
+got=$(per_doc 'select(.metadata.name == "mto-api-gateway-preflight") | .kind + " " + .metadata.annotations["helm.sh/hook"] + " " + .metadata.annotations["helm.sh/hook-weight"] + " " + .metadata.annotations["helm.sh/hook-delete-policy"]' "$WORK/bootstrap.yaml" | csv)
+want="ClusterRole pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,ClusterRoleBinding pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,Job pre-install,pre-upgrade,pre-rollback 0 before-hook-creation,hook-succeeded,ServiceAccount pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded"
+[ "$got" = "$want" ] || pf_msg="$pf_msg hooks [$got];"
+allowed_env() { "$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec.containers[0].env[] | select(.name == "ALLOWED") | .value' "$1"; }
+[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
+[ "$(allowed_env "$WORK/bootstrap-narrow.yaml")" = "1.1.0" ] || pf_msg="$pf_msg narrowed ALLOWED [$(allowed_env "$WORK/bootstrap-narrow.yaml")];"
+bootstrap "$WORK/bootstrap-nopf.yaml" --api-versions "$VAP" --set preflight.enabled=false
+[ "$(count 'select(.metadata.name == "mto-api-gateway-preflight")' "$WORK/bootstrap-nopf.yaml")" = 0 ] || pf_msg="$pf_msg renders with preflight.enabled=false;"
+[ "$(count 'select(.kind == "Template" and .metadata.annotations["helm.sh/hook"])' "$WORK/bootstrap.yaml")" = 0 ] || pf_msg="$pf_msg a Template carries a Helm hook;"
+if grep -rnE '(^|[^[:alnum:]_])lookup[[:space:]]+["$(.`]' "$BOOTSTRAP/templates" "$BOOTSTRAP/files" > "$WORK/lookup.out"; then
+  pf_msg="$pf_msg the chart uses lookup: $(head -1 "$WORK/lookup.out");"
+fi
+# The query: run as kubectl runs it (hack/gotpl) on crafted requests, it keeps
+# each gateway request of this release that is not being deleted, one per line.
+job_env() { "$YQ" e "select(.kind == \"Job\" and .metadata.name == \"mto-api-gateway-preflight\") | .spec.template.spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
+(cd "$REPO_ROOT" && "$GO" build -o "$WORK/gotpl" ./hack/gotpl) || pf_msg="$pf_msg hack/gotpl does not build;"
+ti() { # ti <namespace> <name> <templateRef name> <templateRef namespace> <version or -> [deleting]
+  local params='[]'; [ "$5" = - ] || params="[{\"name\":\"version\",\"value\":\"$5\"}]"
+  printf '{"metadata":{"namespace":"%s","name":"%s"%s},"spec":{"templateRef":{"name":"%s","namespace":"%s"},"parameters":%s}}' \
+    "$1" "$2" "$([ -z "${6:-}" ] || echo ',"deletionTimestamp":"2026-12-05T10:00:00Z"')" "$3" "$4" "$params"
+}
+printf '{"kind":"List","items":[%s,%s,%s,%s,%s,%s]}' \
+  "$(ti team-a-dev api-gateway api-gateway "$NS" 1.0.0)" "$(ti team-c-dev api-gateway api-gateway "$NS" 1.1.0)" \
+  "$(ti team-d-dev api-gateway api-gateway "$NS" 0.9.0 deleting)" "$(ti team-e-dev other api-gateway elsewhere 0.1.0)" \
+  "$(ti team-f-dev db 'db|x' "$NS" 9.9.9)" "$(ti team-g-dev second api-gateway "$NS" -)" > "$WORK/pf-list.json"
+QUERY_JOB=$(job_env "$WORK/bootstrap.yaml" QUERY)
+"$WORK/gotpl" -template "$QUERY_JOB" < "$WORK/pf-list.json" > "$WORK/pf-rows.txt" 2>&1 || pf_msg="$pf_msg the query does not run: $(head -1 "$WORK/pf-rows.txt");"
+got=$(csv < "$WORK/pf-rows.txt")
+[ "$got" = "team-a-dev|api-gateway|1.0.0,team-c-dev|api-gateway|1.1.0,team-g-dev|second|" ] || pf_msg="$pf_msg the query keeps [$got];"
+# The script itself, with the Job's env, against a stub kubectl that answers
+# only the calls the script must make: it names the tenant of each request on
+# a version the install does not allow, passes when every version is allowed,
+# and fails when kubectl fails.
+"$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec.containers[0].args[0]' "$WORK/bootstrap.yaml" > "$WORK/preflight.sh"
+mkdir -p "$WORK/stub"
+cat > "$WORK/stub/kubectl" <<'STUB'
+#!/bin/sh
+case "$*" in
+  "get templateinstances.templates.v2.stakater.com -A -o go-template=$STUB_QUERY")
+    [ -z "${STUB_FAIL:-}" ] || exit 1
+    cat "$STUB_ROWS" ;;
+  "get namespace team-a-dev -o jsonpath={.metadata.labels.stakater\.com/tenant}") echo team-a ;;
+  "get namespace team-g-dev -o jsonpath={.metadata.labels.stakater\.com/tenant}") ;;
+  *) echo "stub: unexpected kubectl $*" >&2; exit 3 ;;
+esac
+STUB
+chmod +x "$WORK/stub/kubectl"
+pf_run() { # pf_run <render> [fail]
+  env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$1" ALLOWED)" QUERY="$(job_env "$1" QUERY)" TENANT_LABEL="$(job_env "$1" TENANT_LABEL)" \
+    STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows.txt" STUB_FAIL="${2:-}" sh "$WORK/preflight.sh" 2>&1
+}
+out=$(pf_run "$WORK/bootstrap-narrow.yaml") && rc=0 || rc=$?
+got=$(printf '%s\n' "$out" | grep '^tenant ' | csv || true)
+[ "$rc" = 1 ] && [ "$got" = "tenant team-a: the gateway request team-a-dev/api-gateway names version 1.0.0,tenant (none): the gateway request team-g-dev/second names version (none)" ] \
+  || pf_msg="$pf_msg the script with only 1.1.0 allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)];"
+printf '%s\n' 'team-a-dev|api-gateway|1.0.0' 'team-c-dev|api-gateway|1.1.0' > "$WORK/pf-rows-ok.txt"
+out=$(env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$WORK/bootstrap.yaml" ALLOWED)" QUERY="$QUERY_JOB" TENANT_LABEL="$(job_env "$WORK/bootstrap.yaml" TENANT_LABEL)" \
+  STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows-ok.txt" sh "$WORK/preflight.sh" 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] || pf_msg="$pf_msg the script with every version allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)];"
+# No gateway request at all (a first install): it passes.
+: > "$WORK/pf-rows-none.txt"
+out=$(env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$WORK/bootstrap.yaml" ALLOWED)" QUERY="$QUERY_JOB" TENANT_LABEL="$(job_env "$WORK/bootstrap.yaml" TENANT_LABEL)" \
+  STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows-none.txt" sh "$WORK/preflight.sh" 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^preflight passed' || pf_msg="$pf_msg the script with no request gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)];"
+out=$(pf_run "$WORK/bootstrap.yaml" fail) && rc=0 || rc=$?
+[ "$rc" != 0 ] || pf_msg="$pf_msg the script passes when kubectl fails;"
+sc=$("$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec | (.securityContext.runAsNonRoot | tostring) + " " + (.containers[0].securityContext.readOnlyRootFilesystem | tostring) + " " + (.containers[0].securityContext.allowPrivilegeEscalation | tostring)' "$WORK/bootstrap.yaml")
+[ "$sc" = "true true false" ] || pf_msg="$pf_msg security context [$sc];"
+check preflight "$([ -z "$pf_msg" ] && echo 0 || echo 1)" "$pf_msg"
 
 echo
 if [ "$fails" -gt 0 ]; then

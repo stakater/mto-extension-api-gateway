@@ -37,6 +37,16 @@ istio() {
   helm upgrade --install ztunnel ztunnel --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system --wait >/dev/null
 }
 
+# The lab's client.py, in the ConfigMap the client pods mount; the kubelet
+# updates the mounted file within about a minute.
+client_config() {
+  local ns
+  for ns in team-a-test team-a-outside; do
+    kubectl create configmap lab-client -n "$ns" --from-file=client.py="$HERE/lib/client.py" \
+      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  done
+}
+
 fixture() {
   say "fixture (docs/acceptance.md)"
   python3 "$HERE/lib/tokens.py" keys
@@ -46,10 +56,7 @@ fixture() {
   kubectl apply -f "$m/30-backends.yaml" -f "$m/40-rules.yaml" -f "$m/50-ratelimit.yaml" >/dev/null
   python3 "$HERE/lib/ratelimit_filter.py" | kubectl apply -f - >/dev/null
   kubectl apply -f "$m/60-lock.yaml" -f "$m/70-external.yaml" >/dev/null
-  for ns in team-a-test team-a-outside; do
-    kubectl create configmap lab-client -n "$ns" --from-file=client.py="$HERE/lib/client.py" \
-      --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  done
+  client_config
   kubectl apply -f "$m/80-clients.yaml" >/dev/null
   say "waiting for the gateway, the waypoint and the pods"
   kubectl wait --for=condition=Programmed gateway/mto-api-gateway gateway/mto-api-gateway-waypoint -n team-a-dev --timeout=300s
@@ -98,6 +105,20 @@ chart() {
     || kubectl apply -f "$HERE/manifests/podmonitor-crd.yaml" >/dev/null
   sed -e "s|__JWKS_A__|$(python3 "$HERE/lib/tokens.py" jwks a)|" -e "s|__JWKS_B__|$(python3 "$HERE/lib/tokens.py" jwks b)|" \
     "$HERE/chart/values.yaml" > "$STATE/chart-values.yaml"
+  # AC-OPS-4 compares team-y's objects before and after an upgrade from a
+  # release without 1.1.0 (drop 2); any other install leaves no snapshot.
+  rm -f "$STATE/drop3-before-install.json"
+  # A helm or kubectl error here stops the run (set -e), so it never reads as
+  # "no earlier install" or "no 1.1.0".
+  rel=$(helm list -n mto-api-gateways -q -f '^mto-api-gateway$')
+  yns=$(kubectl get ns team-y-gw --ignore-not-found -o name)
+  if [ -n "$rel" ] && [ -n "$yns" ]; then
+    v11=$(kubectl get templates.templates.v2.stakater.com api-gateway-policy-v1-1-0 -n mto-api-gateways --ignore-not-found -o name)
+    if [ -z "$v11" ]; then
+      say "saving team-y's objects before the upgrade that adds 1.1.0, for AC-OPS-4"
+      (cd "$HERE/lib" && python3 -c 'import chart_checks; chart_checks.snapshot()')
+    fi
+  fi
   helm upgrade --install mto-api-gateway "$repo/charts/mto-extension-api-gateway-bootstrap" -n mto-api-gateways \
     -f "$STATE/chart-values.yaml" --wait >/dev/null
   kubectl apply -f "$HERE/chart/fixture.yaml" >/dev/null
@@ -108,7 +129,10 @@ chart() {
   kubectl apply -f "$HERE/chart/backend.yaml" -f "$HERE/chart/requests.yaml" >/dev/null
   say "waiting for the gateway"
   for _ in $(seq 60); do kubectl get gateway mto-api-gateway -n team-y-gw >/dev/null 2>&1 && break; sleep 5; done
-  kubectl wait --for=condition=Programmed gateway/mto-api-gateway -n team-y-gw --timeout=300s
+  # Its pods, not Programmed: Istio can keep Programmed=False after pods that
+  # start late (docs/test-cluster.md, known limits).
+  for _ in $(seq 60); do kubectl get deploy mto-api-gateway-istio -n team-y-gw >/dev/null 2>&1 && break; sleep 5; done
+  kubectl rollout status deploy/mto-api-gateway-istio -n team-y-gw --timeout=300s >/dev/null
   kubectl rollout status deploy -n team-y-api --timeout=300s >/dev/null
   say "ready: hack/lab/lab.sh chart-test"
 }
@@ -132,7 +156,7 @@ case "${1:-}" in
   up) up ;;
   test) python3 "$HERE/lib/checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
   chart) chart ;;
-  chart-test) python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  chart-test) client_config; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
   down) kind delete cluster --name "$CLUSTER" ;;
   *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

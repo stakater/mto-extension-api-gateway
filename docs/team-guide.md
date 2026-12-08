@@ -298,6 +298,42 @@ adds `operations` to an API that has a `rewrite`:
 To fix it, correct the request and apply it again. Here: remove
 `operations`, or remove `rewrite` and use the backend's own path.
 
+Some changes are refused at once by the cluster, and the message says why.
+The gateway runs in your namespace, so in your tenant's namespaces you
+can't:
+
+- make a `Gateway` (a Gateway API one or an Istio one), a route, an
+  `EnvoyFilter` or a `WasmPlugin`. The extension makes your gateway and your
+  routes;
+- bind a `VirtualService` to a gateway. A `VirtualService` for the mesh is
+  fine, and so is one for a shared ingress that your platform team allows.
+  It may not name the gateway's Services (`mto-api-*`), or use a wildcard
+  host such as `*.<namespace>.svc.cluster.local`;
+- make an `Ingress` of the mesh's class (`istio`). An `Ingress` for your
+  platform's router is fine;
+- make an Istio policy or `ProxyConfig` that applies to every pod of a
+  namespace. The gateway is one of these pods. Select your own pods with a
+  label of theirs, or target your Service. A `DENY` policy, and an `ALLOW`
+  with no rules ("allow-nothing"), may apply to every pod. Only such a
+  policy, or an `AUDIT` one, may target the gateway's Services
+  (`mto-api-*`);
+- run a pod as the gateway's service account, give a pod the gateway's
+  label `gateway.networking.k8s.io/gateway-name`, make or change a Service
+  named `mto-api-*`, make a Deployment of that name, remove the label
+  `gateway.istio.io/managed` from one, scale the waypoint
+  `mto-api-gateway-waypoint` to 0 or pause it, or open a shell in a
+  gateway pod;
+- label a pod `istio.io/dataplane-mode=none`, label or annotate it
+  `sidecar.istio.io/inject=true`, add or change its label `istio.io/rev`,
+  annotate it
+  `ambient.istio.io/bypass-inbound-capture`,
+  `istio.io/reroute-virtual-interfaces` or `sidecar.istio.io/status`,
+  or add the label `istio.io/use-waypoint` or `gateway.istio.io/managed` to
+  a pod or a Service: then your backend skips its lock. The same goes for
+  the label `istio.io/ingress-use-waypoint` with any value but `true`;
+- when your tenant has STRICT mTLS, make a `PeerAuthentication` for your
+  pods that is not `STRICT` on every port.
+
 ## 12. Publish a backend outside the cluster
 
 Set `externalHost` in place of `service`, with `port`.

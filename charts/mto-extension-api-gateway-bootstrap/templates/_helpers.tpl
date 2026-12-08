@@ -180,14 +180,37 @@ reason, before anything reaches a tenant.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if not (has "1.0.0" .Values.versions.allowed) -}}
-{{- fail "versions.allowed must include 1.0.0: this release ships only 1.0.0" -}}
-{{- end -}}
+{{- $shipped := include "mto-extension-api-gateway-bootstrap.shippedVersions" . | fromJsonArray -}}
 {{- range $v := .Values.versions.allowed -}}
-{{- if ne $v "1.0.0" -}}
-{{- fail (printf "versions.allowed names %s, which this release does not ship (it ships 1.0.0)" $v) -}}
+{{- if not (has $v $shipped) -}}
+{{- fail (printf "versions.allowed names %s, which this release does not ship (it ships %s)" $v (join ", " $shipped)) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/* The versions of the templates this release ships (ADR-0015), oldest
+     first. A version's templates never change once shipped: the render tests
+     keep 1.0.0's output (hack/render-fixtures/golden-1.0.0.yaml). */}}
+{{- define "mto-extension-api-gateway-bootstrap.shippedVersions" -}}
+["1.0.0","1.1.0"]
+{{- end -}}
+
+{{/* The versions teams may name: versions.allowed, or every shipped one. */}}
+{{- define "mto-extension-api-gateway-bootstrap.allowedVersions" -}}
+{{- if .Values.versions.allowed -}}
+{{- toJson .Values.versions.allowed -}}
+{{- else -}}
+{{- include "mto-extension-api-gateway-bootstrap.shippedVersions" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Each tenant's mesh revision: tenant -> revision, with "*" for the default. */}}
+{{- define "mto-extension-api-gateway-bootstrap.meshRevisions" -}}
+{{- $out := dict "*" (toString .Values.gateway.meshRevision.default) -}}
+{{- range $t, $r := .Values.gateway.meshRevision.tenants -}}
+{{- $_ := set $out $t (toString $r) -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{/* The issuers as the parent's parameter: name -> url, audiences, keys, tenant. */}}

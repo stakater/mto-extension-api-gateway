@@ -48,3 +48,13 @@ rateLimit:
     type: single
     address: redis.platform.svc:6379
     passwordSecret: redis-auth
+admission:
+  # A shared ingress outside tenant namespaces, by name and by namespace.
+  virtualServiceGateways: [istio-system/public-ingress, shared-ingress/*]
+  # A second class the mesh's ingress serves, so a case reads the value.
+  ingressClasses: [istio, mesh-public]
+  extraGatewayPodLabelKeys: [example.com/cost-centre]
+# A tenant with STRICT mTLS that no fixture request uses: only the admission
+# cases name it (mto-api-gateway-tenant-policies, PeerAuthentication).
+backendLock:
+  strictMtlsTenants: [team-s]

@@ -1,0 +1,123 @@
+{{- /* The live preflight (design §9, ADR-0015): a hook Job that runs before
+       every install and upgrade, and as a PreSync hook on every Argo CD sync.
+       It also runs before a rollback to this release. It reads the cluster,
+       changes nothing, and fails the install when a
+       gateway request names a version this install does not allow, so a
+       release or a narrowed versions.allowed never removes a tenant's gateway.
+       Its log names each tenant and request. Today it checks the versions
+       (story G.28); the other live checks of design §9 come later. The check
+       runs in the Job, not with lookup, so it also works when Argo CD
+       renders the chart with helm template. */ -}}
+{{- if .Values.preflight.enabled }}
+{{- $hook := dict "helm.sh/hook" "pre-install,pre-upgrade,pre-rollback" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- /* The gateway requests that are not being deleted, as
+       namespace|name|version. kubectl filters them, so a free-text field of
+       another TemplateInstance (a templateRef with a "|") can't shift a row;
+       the version is last, so a "|" in it stays in it. */ -}}
+{{- $query := printf "{{range .items}}{{$i := .}}{{with .spec.templateRef}}{{if and (eq (printf \"%%v\" .name) %q) (eq (printf \"%%v\" .namespace) %q) (not $i.metadata.deletionTimestamp)}}{{$i.metadata.namespace}}|{{$i.metadata.name}}|{{range $i.spec.parameters}}{{if eq (printf \"%%v\" .name) \"version\"}}{{.value}}{{end}}{{end}}{{\"\\n\"}}{{end}}{{end}}{{end}}" "api-gateway" .Release.Namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mto-api-gateway-preflight
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+---
+# Read only: the gateway requests, and the namespaces' tenant labels.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mto-api-gateway-preflight
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+rules:
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templateinstances"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mto-api-gateway-preflight
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "-10") $hook) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mto-api-gateway-preflight
+subjects:
+  - kind: ServiceAccount
+    name: mto-api-gateway-preflight
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mto-api-gateway-preflight
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    {{- toYaml (merge (dict "helm.sh/hook-weight" "0") $hook) | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      serviceAccountName: mto-api-gateway-preflight
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        {{- with .Values.preflight.runAsUser }}
+        runAsUser: {{ . }}
+        {{- end }}
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      containers:
+        - name: preflight
+          image: {{ .Values.preflight.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          env:
+            - name: HOME
+              value: /tmp
+            - name: ALLOWED
+              value: {{ include "mto-extension-api-gateway-bootstrap.allowedVersions" . | fromJsonArray | join " " | quote }}
+            - name: QUERY
+              value: {{ $query | quote }}
+            - name: TENANT_LABEL
+              value: {{ .Values.tenantLabelKey | replace "." "\\." | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              # The gateway requests not being deleted, as namespace|name|version
+              # (QUERY, a go-template).
+              requests=$(kubectl get templateinstances.templates.v2.stakater.com -A -o go-template="$QUERY")
+              refused=$(printf '%s\n' "$requests" | while IFS='|' read -r ns name version; do
+                [ -n "$ns" ] || continue
+                case " $ALLOWED " in (*" $version "*) continue ;; esac
+                tenant=$(kubectl get namespace "$ns" -o jsonpath="{.metadata.labels.$TENANT_LABEL}" 2>/dev/null || true)
+                echo "tenant ${tenant:-(none)}: the gateway request $ns/$name names version ${version:-(none)}"
+              done)
+              if [ -n "$refused" ]; then
+                echo "preflight failed: this install allows the versions $ALLOWED, and these gateway requests name another one:"
+                echo "$refused"
+                echo "Move each request to an allowed version first (its version parameter), also a tenant's second request that has no gateway, or delete that one; or keep the version in versions.allowed (ADR-0015)."
+                exit 1
+              fi
+              echo "preflight passed: every gateway request names an allowed version ($ALLOWED)"
+{{- end }}

@@ -58,7 +58,15 @@ spec:
       disableOverride: true
     - name: versionsAllowed
       type: array
-      value: {{ .Values.versions.allowed | toJson }}
+      value: {{ include "mto-extension-api-gateway-bootstrap.allowedVersions" . }}
+      disableOverride: true
+    - name: versionsShipped
+      type: array
+      value: {{ include "mto-extension-api-gateway-bootstrap.shippedVersions" . }}
+      disableOverride: true
+    - name: meshRevisions
+      type: object
+      value: {{ include "mto-extension-api-gateway-bootstrap.meshRevisions" . }}
       disableOverride: true
     - name: issuers
       type: object
