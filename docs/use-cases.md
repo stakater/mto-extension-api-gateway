@@ -205,9 +205,10 @@ that the platform provides. The Service is `ClusterIP`. Sources:
 **What changes.** Callers that come through the router: nothing. A caller
 that uses a node port of the gateway loses it; check the access logs before
 the move. API team: nothing. Platform team: chooses the certificate source
-for the `tenant` and `extra-<n>` listeners. Story G.0 measures how a
-reencrypted connection reaches the `entry` listener, and story G.18 renders
-the entry point.
+for the `tenant` and `extra-<n>` listeners. Story G.18 renders the `entry`
+listener, from version `1.2.0` (drop 4). The kind lab measured, with the
+OpenShift 4.18 router, that the reencrypted connection carries no TLS
+server name (gateway-baseline R4); story G.0 confirms it on OpenShift.
 
 ### UC-04 Gateway autoscaling and disruption budget
 
@@ -344,10 +345,14 @@ spec:
 on the host gets `403` from the tenant gateway, not `404`. API team: sets
 `host` and `path`, as today. Platform team: grants each tenant a prefix that
 is shorter than today's per-API path, so the old `Route` keeps the traffic
-until the switch. Admission refuses a tenant's own `Route` for the shared
-host (story G.23). Story G.0 confirms that the router prefers the longest
-path before any production move. The front door and its DNS stay with the
-platform.
+until the switch. The tenant's gateway needs version `1.2.0` or later.
+Admission refuses a tenant's own `Route` for the shared host
+(`mto-api-gateway-tenant-routes`, story G.18), where OpenShift applies
+admission policies to `Route`s ([test-cluster.md](test-cluster.md), known
+limits). The router matches a path by segments, so `/orders-v2` never takes
+`/orders-v2x` (measured on the kind lab with the OpenShift 4.18 router).
+Story G.0 confirms that the router prefers the longest path before any
+production move. The front door and its DNS stay with the platform.
 
 ### UC-08 Internal host per API
 
@@ -387,10 +392,12 @@ gateway:
 **What changes.** Callers: nothing, when the platform grants today's name.
 API team: names the host in `internalHost`. Platform team: grants only the
 names that callers use ([migration §3.b](migration.md) reads the router's
-access log). Each name is one DNS label under the domain. The switch deletes
-the old gateway's internal `Route`, and the router then admits the tenant's
-`Route` (gateway-baseline R5). Story G.0 measures how long the host has no
-backend.
+access log). Each name is one DNS label under the domain. The tenant's
+gateway needs version `1.2.0` or later. The switch deletes the old gateway's
+internal `Route`, and the router then admits the tenant's `Route`
+(gateway-baseline R5: on the kind lab, at once, with the calls moved within
+about 1 s). Story G.0 measures how long the host has no backend on
+OpenShift.
 
 ### UC-09 API with only an internal host
 
@@ -416,8 +423,9 @@ Sources: [design §3.4](design.md),
     - { name: port,         value: "80" }
 ```
 
-**What changes.** Callers: nothing. API team: one more parameter. Platform
-team: grants the internal host (UC-08).
+**What changes.** Callers: nothing. API team: one more parameter, and
+version `1.2.0` or later on the gateway request. Platform team: grants the
+internal host (UC-08).
 
 ### UC-10 Public path and path rewrite
 
@@ -1680,7 +1688,9 @@ fail after a key change ([design §12](design.md), UC-49).
 ### UC-49 Realm import again and new signing keys
 
 **Status:** Changed. The mesh reloads keys every 3 minutes, and
-`realmRevision` goes. A signing key that never changes is Later (story G.27).
+`realmRevision` goes. A signing key pinned in the realm import, and a new
+key brought in by overlap, refuse no token (story G.27,
+[issuer-keys.md](issuer-keys.md)).
 
 **Today.** Each import of the realm makes new signing keys. The realm chart
 tells the administrator to change `gateway.auth.jwt.realmRevision` on every
@@ -1985,7 +1995,7 @@ sealed value, whose checksum rolls the rate limit pods. The gateway's TLS
 certificate: the service CA rotates it.
 
 **New design.** Client secrets: not changed. Signing keys: the 3-minute
-reload (UC-49), and story G.27 later. The Redis password: the platform team
+reload (UC-49), and a pinned key with rotation by overlap (story G.27). The Redis password: the platform team
 changes the Secret in `mto-api-gateways` and
 `rateLimit.redis.passwordRevision`. Gateway certificates: the service CA for
 the `entry` listener, and the platform's issuer or Secret for the others.

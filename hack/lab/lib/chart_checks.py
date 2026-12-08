@@ -318,7 +318,14 @@ def check_admission():
              "metadata": {"name": "api.early", "namespace": API_NS},
              "spec": {"parentRefs": [{"name": "mto-api-gateway", "namespace": GW_NS}], "rules": [{"backendRefs": [{"name": "orders", "port": 80}]}]}}
     refused, err = admission_error(route)  # the lab's owner may not create routes at all (RBAC); an admin may
-    c.expect("G.8", "an admin creates a route api.early in a tenant namespace: refused (reserved name)",
+    # Two policies refuse it (reserved-names and tenant-kinds); the API server reports either one.
+    c.expect("G.8", "an admin creates a route api.early in a tenant namespace: refused (reserved name, or a Gateway API object)",
+             (refused, "reserved for the API gateway extension" in err or "only the API gateway extension makes a HTTPRoute" in err),
+             (True, True), err[-140:] or "accepted")
+    # The same name on a ConfigMap: only the reserved-names policy can refuse it, so this row tests that policy alone.
+    early_cm = {"apiVersion": "v1", "kind": "ConfigMap", "data": {"x": "y"}, "metadata": {"name": "api.early", "namespace": API_NS}}
+    refused, err = admission_error(early_cm)
+    c.expect("G.8", "an admin creates a ConfigMap api.early in a tenant namespace: refused (reserved name)",
              (refused, "reserved for the API gateway extension" in err), (True, True), err[-140:] or "accepted")
     ours = {"api-gateway.stakater.com/managed": "true"}
     root_ap = {"apiVersion": "security.istio.io/v1", "kind": "AuthorizationPolicy",
@@ -1292,8 +1299,9 @@ def check_waypoints():
         cleanup(("idlesvc deleted", lambda: delete("service", "team-y-dev", "idlesvc")),
                 ("the Tenant's labels back", lambda: tenant_specific(SPECIFIC)),
                 ("team-y-dev's label removed", lambda: label_back("team-y-dev", "")))
+    # Template Operator removes it at its next render; on this lab its controllers restart often, so allow 10 minutes.
     c.expect("G.4", "label removed: the idle waypoint goes",
-             until(lambda: exists("gateway", "team-y-dev", "mto-api-gateway-waypoint"), False, timeout=240), False)
+             until(lambda: exists("gateway", "team-y-dev", "mto-api-gateway-waypoint"), False, timeout=600), False)
 
 
 def check_waypoint_ready():
@@ -1306,8 +1314,12 @@ def check_waypoint_ready():
     dev = "team-y-dev"
     # A waypoint that starts. A quota of no pods keeps it from starting, so the window lasts as long as the check needs.
     quota = {"apiVersion": "v1", "kind": "ResourceQuota", "metadata": {"name": "lab-no-pods", "namespace": dev}, "spec": {"hard": {"pods": "0"}}}
-    # The waypoints check before may leave its waypoint's pods in dev for a while: they would bind the Service at once.
-    until(lambda: c.kc("get", "pods", "-n", dev, "-l", "gateway.networking.k8s.io/gateway-name", "-o", "name", check=False).strip(), "", timeout=300)
+    # The waypoints check before may leave its waypoint in dev for a while: its pods would bind the Service at once.
+    left = until(lambda: c.kc("get", "pods,gateways", "-n", dev, "-l", "gateway.networking.k8s.io/gateway-name", "-o", "name",
+                              check=False).strip() + c.kc("get", "gateway", "mto-api-gateway-waypoint", "-n", dev, "--ignore-not-found",
+                                                          "-o", "name", check=False).strip(), "", timeout=900)
+    if left:
+        raise RuntimeError(f"the idle waypoint of the check before is still in {dev}: {left}")
     try:
         c.apply(json.dumps(quota))
         c.apply(json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "wpsvc", "namespace": dev},
@@ -1330,10 +1342,12 @@ def check_waypoint_ready():
                 ("wpsvc deleted", lambda: delete("service", dev, "wpsvc")),
                 ("the Tenant's labels back", lambda: tenant_specific(SPECIFIC)),
                 ("team-y-dev's label removed", lambda: label_back(dev, "")))
-    # The waypoint of team-y-api with no ready pod.
+    # The waypoint of team-y-api with no ready pod. Admission refuses to scale it to 0 (G.8), also for an admin, so a
+    # quota of no pods keeps its deleted pods from coming back.
     t = orders_token()
     pods = c.kc("get", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, "-o", "jsonpath={.spec.replicas}").strip()
-    c.kc("scale", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, "--replicas=0")
+    c.apply(json.dumps(dict(quota, metadata={"name": "lab-no-pods", "namespace": API_NS})))
+    c.kc("delete", "pods", "-n", API_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway-waypoint", "--wait=false")
     try:
         c.expect("ADR-0007", "a waypoint with no ready pod: intruder's call to Service orders fails (fail closed)",
                  until(lambda: str(intr(LOCK_SVC)).startswith("ERR conn"), True, timeout=120), True)
@@ -1341,7 +1355,7 @@ def check_waypoint_ready():
         c.expect("ADR-0007", "... Istio keeps the Service bound, so lockNotReady can't show it (the alert does)",
                  (bound(API_NS, "orders"), apis_cm("lockNotReady")), ("True", ""))
     finally:
-        c.kc("scale", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, f"--replicas={pods}")
+        c.kc("delete", "resourcequota", "lab-no-pods", "-n", API_NS, "--ignore-not-found")
     c.expect("ADR-0007", f"the waypoint back with {pods} ready pods",
              until(lambda: c.kc("get", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, "-o", "jsonpath={.status.readyReplicas}",
                                 check=False).strip(), pods, timeout=300), pods)
@@ -1352,7 +1366,8 @@ ALICE = "alice"  # a tenant user with the Istio and Gateway API rights some clus
 ALICE_ROLE = {"apiVersion": "v1", "kind": "List", "items": [
     {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": "lab-tenant-mesh-editor"},
      "rules": [{"apiGroups": ["gateway.networking.k8s.io", "gateway.networking.x-k8s.io", "networking.istio.io", "security.istio.io",
-                             "telemetry.istio.io", "extensions.istio.io", "templates.v2.stakater.com", "apps", "batch", "networking.k8s.io"],
+                             "telemetry.istio.io", "extensions.istio.io", "templates.v2.stakater.com", "apps", "batch", "networking.k8s.io",
+                             "route.openshift.io"],
                 "resources": ["*"], "verbs": ["*"]},
                {"apiGroups": [""], "resources": ["pods", "pods/exec", "pods/attach", "pods/portforward", "pods/ephemeralcontainers",
                                                  "services", "secrets", "serviceaccounts", "serviceaccounts/token", "configmaps"], "verbs": ["*"]}]}] + [
@@ -1775,11 +1790,317 @@ def check_lifecycle_g7():
         delete(TI, zns, "api-gateway")
 
 
+# G.18, ADR-0009: the entry point through the real OpenShift router (hack/lab/router/setup.sh). The lab CA stands in
+# for OpenShift's service CA: the lab makes each gateway's entry certificate, as the service CA would for the
+# annotation the chart puts on the gateway's Service.
+ROUTER = "https://router-default.openshift-ingress.svc.cluster.local"
+ZNS = "team-z-dev"
+ENTRY_VALUES = """gateway:
+  sharedHosts:
+    - host: front.lab
+      paths:
+        team-y: [/orders]
+        team-z: [/billing]
+  internalDomain: apps.lab
+  internalHosts:
+    team-y: [orders-team-y.apps.lab]
+"""
+BILLING = {"apiVersion": "v1", "kind": "List", "items": [
+    {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "billing", "namespace": ZNS},
+     "spec": {"selector": {"matchLabels": {"app": "billing"}}, "template": {"metadata": {"labels": {"app": "billing"}}, "spec": {"containers": [
+         {"name": "httpbin", "image": "ghcr.io/mccutchen/go-httpbin:2.15.0", "ports": [{"containerPort": 8080}],
+          "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}},
+          "readinessProbe": {"httpGet": {"path": "/status/200", "port": 8080}, "periodSeconds": 5}}]}}}},
+    {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "billing", "namespace": ZNS},
+     "spec": {"selector": {"app": "billing"}, "ports": [{"name": "http", "port": 80, "targetPort": 8080}]}}]}
+
+
+def via_router(host, path, token=""):
+    """A call to the router, with host as SNI and Host, as a caller outside the cluster makes it."""
+    out = c.client(c.OUTSIDER, "req", ROUTER + path, host, token)
+    try:
+        return json.loads(out.splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"status": "ERR", "body": out[-160:]}
+
+
+def entry_routes(ns):
+    """host+path -> Admitted status of the extension's entry Routes in ns."""
+    out = json.loads(c.kc("get", "routes.route.openshift.io", "-n", ns, "-l", "api-gateway.stakater.com/managed", "-o", "json"))  # an error fails the check
+    got = {}
+    for r in out["items"]:
+        if not r["metadata"]["name"].startswith("mto-api-entry-"):
+            continue
+        conds = [x for i in r.get("status", {}).get("ingress", []) for x in i.get("conditions", []) if x["type"] == "Admitted"]
+        got[r["spec"]["host"] + r["spec"].get("path", "")] = conds[0]["status"] if conds else "-"
+    return got
+
+
+def entry_secret(ns, name):
+    crt = subprocess.run([os.path.join(HERE, "..", "router", "setup.sh"), "cert", name, f"mto-api-gateway-istio.{ns}.svc",
+                          f"mto-api-gateway-istio.{ns}.svc.cluster.local"], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1]
+    c.apply(c.kc("create", "secret", "tls", "mto-api-gateway-entry-tls", "-n", ns, "--cert", crt, "--key", crt[:-4] + ".key",
+                 "--dry-run=client", "-o", "yaml"))
+
+
+def check_entry():
+    """G.18: two tenants share front.lab by path and team-y has an internal host, each through a reencrypt Route of
+    the extension and the real OpenShift router to the tenant's gateway; the router sends no SNI; a team's own Route or
+    Ingress for a granted host is refused; a tenant below 1.2.0 gets no Route, and its line says why."""
+    if not c.kc("get", "deploy", "router-default", "-n", "openshift-ingress", "--ignore-not-found", "-o", "name", check=False).strip():
+        raise RuntimeError("the lab router is not installed: run hack/lab/router/setup.sh first")
+    yt = tok({"azp": f"front-{c.RUN}", "allowed_apis": ["api.team-y.front"]})
+    zt = tok({"azp": f"billing-{c.RUN}", "allowed_apis": ["api.team-z.billing"]})
+    c.apply(json.dumps(ALICE_ROLE))
+    try:
+        entry_secret(GW_NS, "entry-team-y")
+        entry_secret(ZNS, "entry-team-z")
+        helm_chart(extra=ENTRY_VALUES)
+        c.apply(json.dumps(BILLING))
+        set_version("1.2.0")
+        instance(ZNS, "api-gateway", "api-gateway", {"version": "1.2.0"})
+        instance(API_NS, "front", "api", {"host": "front.lab", "path": "/orders/v2", "rewrite": "/anything/orders/v1",
+                                         "internalHost": "orders-team-y.apps.lab", "service": "orders", "port": "80"})
+        instance(API_NS, "inner", "api", {"host": "-", "internalHost": "orders-team-y.apps.lab", "path": "/inner",
+                                         "rewrite": "/anything/inner", "service": "orders", "port": "80"})
+        instance(ZNS, "billing", "api", {"host": "front.lab", "path": "/billing", "rewrite": "/anything/billing", "service": "billing",
+                                       "port": "80", "backendLock": "off"})
+        instance(API_NS, "grab", "api", {"host": "front.lab", "path": "/billing/admin", "service": "orders", "port": "80"})
+        want_y = {"front.lab/orders": "True", "orders-team-y.apps.lab": "True"}
+        c.expect("AC-ISO-10 AC-ISO-13", "team-y on 1.2.0: one reencrypt Route per grant, admitted by the router",
+                 until(lambda: entry_routes(GW_NS), want_y, timeout=300), want_y)
+        c.expect("AC-ISO-10", "team-z on 1.2.0: its Route for front.lab/billing, admitted beside team-y's (another namespace)",
+                 until(lambda: entry_routes(ZNS), {"front.lab/billing": "True"}, timeout=300), {"front.lab/billing": "True"})
+        c.expect("G.18", "team-y's request status lists its grants",
+                 (cm(GW_NS, "mto-api-gateway-status.api-gateway", "sharedHosts"), cm(GW_NS, "mto-api-gateway-status.api-gateway", "internalHosts")),
+                 ("front.lab/orders", "orders-team-y.apps.lab"))
+        c.expect("G.18", "the gateway's entry listener: no host name, the entry certificate",
+                 c.kc("get", "gateway", "mto-api-gateway", "-n", GW_NS, "-o",
+                      "jsonpath={range .spec.listeners[?(@.name=='entry')]}{.hostname}|{.tls.certificateRefs[0].name}{end}").strip(),
+                 "|mto-api-gateway-entry-tls")
+        c.expect("G.18 R3", "the gateway's Service carries the service CA annotation (Istio copies it from the Gateway)",
+                 c.kc("get", "service", "mto-api-gateway-istio", "-n", GW_NS, "-o",
+                      r"jsonpath={.metadata.annotations.service\.beta\.openshift\.io/serving-cert-secret-name}").strip(), "mto-api-gateway-entry-tls")
+        c.expect("G.18", "api front: ok, with its public and internal URL",
+                 until(lambda: (cm(API_NS, "api.front"), cm(API_NS, "api.front", "url"), cm(API_NS, "api.front", "internalUrl")),
+                       ("ok", "https://front.lab/orders/v2", "https://orders-team-y.apps.lab/orders/v2"), timeout=180),
+                 ("ok", "https://front.lab/orders/v2", "https://orders-team-y.apps.lab/orders/v2"))
+        c.expect("G.18", "api inner (host \"-\"): ok, only on the internal host",
+                 until(lambda: (cm(API_NS, "api.inner"), cm(API_NS, "api.inner", "url")), ("ok", "https://orders-team-y.apps.lab/inner"), timeout=180),
+                 ("ok", "https://orders-team-y.apps.lab/inner"))
+        why = until(lambda: cm(API_NS, "api.grab", "reason"), "path /billing/admin on the shared host front.lab is not under one of tenant team-y's prefixes there (/orders)", timeout=180)
+        c.expect("AC-ISO-10", "team-y's api on team-z's prefix of the shared host: refused", why,
+                 "path /billing/admin on the shared host front.lab is not under one of tenant team-y's prefixes there (/orders)")
+        # The calls: the outsider pod -> the router -> the tenant's gateway.
+        c.expect("AC-ISO-10", "front.lab/orders/v2 with team-y's token: 200 from team-y's backend, through the router",
+                 until(lambda: via_router("front.lab", "/orders/v2/get", yt)["status"], 200, timeout=240), 200)
+        r = via_router("front.lab", "/orders/v2/get", yt)
+        c.expect("AC-ISO-10", "... the backend got the call on its rewritten path, from the router", (r.get("url") or "").split("?")[0].endswith("/anything/orders/v1/get"), True, r.get("url") or str(r))
+        c.expect("AC-ISO-10", "front.lab/billing with team-z's token: 200 from team-z's backend",
+                 until(lambda: via_router("front.lab", "/billing/x", zt)["status"], 200, timeout=240), 200)
+        c.expect("AC-ISO-10", "front.lab/billing with team-y's token: 403 (the token is not for billing)", via_router("front.lab", "/billing/x", yt)["status"], 403)
+        c.expect("AC-ISO-10", "front.lab/orders/v2 with no token: refused at team-y's gateway (the token floor)", via_router("front.lab", "/orders/v2/get")["status"], 403)
+        # A move back (migration.md 3.g): a platform admin, who may update admission policy bindings, puts an old
+        # release's Route back on the shared host with a longer path; the router sends that path to it, past the
+        # gateway, and back to the gateway when it is deleted (R1: the longest path wins).
+        old = {"apiVersion": "route.openshift.io/v1", "kind": "Route", "metadata": {"name": "billing-old", "namespace": ZNS},
+               "spec": {"host": "front.lab", "path": "/billing/old", "to": {"kind": "Service", "name": "billing"},
+                        "port": {"targetPort": 8080}, "tls": {"termination": "edge", "insecureEdgeTerminationPolicy": "None"}}}
+        try:
+            c.apply(json.dumps(old))
+            c.expect("AC-MIG-1 R1", "an admin puts an old Route back on front.lab/billing/old: admitted beside team-z's /billing",
+                     until(lambda: c.kc("get", "routes.route.openshift.io", "billing-old", "-n", ZNS, "-o",
+                                        "jsonpath={.status.ingress[0].conditions[?(@.type=='Admitted')].status}", check=False).strip(), "True", timeout=120), "True")
+            c.expect("AC-MIG-1 R1", "... front.lab/billing/old/anything with no token: the old backend answers (the longer path wins)",
+                     until(lambda: via_router("front.lab", "/billing/old/anything")["status"], 404, timeout=120), 404)
+            c.expect("AC-MIG-1 R1", "... front.lab/billing/x with no token: still team-z's gateway (403)", via_router("front.lab", "/billing/x")["status"], 403)
+        finally:
+            delete("routes.route.openshift.io", ZNS, "billing-old")
+        c.expect("AC-MIG-1 R1", "... the old Route deleted: front.lab/billing/old is team-z's gateway again (403 with no token)",
+                 until(lambda: via_router("front.lab", "/billing/old/anything")["status"], 403, timeout=120), 403)
+        c.expect("AC-ISO-10 R1", "front.lab/ordersx: the router's own 503; no gateway is reached", via_router("front.lab", "/ordersx/get", yt)["status"], 503)
+        c.expect("AC-ISO-10", "front.lab/ with team-y's token: the router's 503 (no grant)", via_router("front.lab", "/", yt)["status"], 503)
+        c.expect("AC-ISO-13", "orders-team-y.apps.lab/orders/v2 with team-y's token: 200 (the internal host)",
+                 until(lambda: via_router("orders-team-y.apps.lab", "/orders/v2/get", yt)["status"], 200, timeout=240), 200)
+        inner_t = tok({"azp": f"inner-{c.RUN}", "allowed_apis": ["api.team-y.inner"]})
+        c.expect("AC-ISO-13", "orders-team-y.apps.lab/inner: 200 (the API with host \"-\")", via_router("orders-team-y.apps.lab", "/inner/get", inner_t)["status"], 200)
+        c.expect("AC-ISO-13", "front.lab/inner: the router's 503 (no Route there; the render checks test that inner's route has only its internal host)", via_router("front.lab", "/inner/get", inner_t)["status"], 503)
+        c.expect("AC-ISO-2", "orders-team-y.apps.lab/billing with team-z's token: 403 at team-y's gateway", via_router("orders-team-y.apps.lab", "/billing/x", zt)["status"], 403)
+        # R4: the router's connection to the gateway carries no SNI, and checks the Service name in the certificate.
+        conf = c.kc("exec", "-n", "openshift-ingress", "deploy/router-default", "--", "cat", "/var/lib/haproxy/conf/haproxy.config", check=False)
+        lines = [l.strip() for l in conf.splitlines() if l.strip().startswith("server ") and "verifyhost mto-api-gateway-istio.team-y-gw.svc" in l]
+        c.expect("R4", "the router's server lines for team-y's gateway: verifyhost mto-api-gateway-istio.team-y-gw.svc, no sni",
+                 (len(lines) > 0, any(" sni " in l for l in lines)), (True, False), lines[0][-160:] if lines else "no such line")
+        # A team's own Route or Ingress for a granted host (the Route CRD is served by the Kubernetes API server here).
+        route = lambda name, spec: {"apiVersion": "route.openshift.io/v1", "kind": "Route", "metadata": {"name": name, "namespace": API_NS},
+                                    "spec": dict(spec, to={"kind": "Service", "name": "orders"})}
+        for what, m in (("a Route for front.lab/orders/admin", route("grab", {"host": "front.lab", "path": "/orders/admin"})),
+                        ("a Route with no host and the subdomain orders-team-y (it would get orders-team-y.apps.lab)",
+                         route("grab2", {"subdomain": "orders-team-y"})),
+                        ("a Route with no host and the subdomain orders.team-y (more than one label: on a router whose domain "
+                         "is the base domain, a gateway host)", route("grab3", {"subdomain": "orders.team-y"})),
+                        ("an Ingress for orders-team-y.apps.lab",
+                         {"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"name": "grab", "namespace": API_NS},
+                          "spec": {"rules": [{"host": "orders-team-y.apps.lab", "http": {"paths": [{"path": "/", "pathType": "Prefix",
+                                   "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}})):
+            refused, err = admission_as(ALICE, m)
+            c.expect("G.18 ADR-0009", f"alice makes {what}: refused at admission", (refused, denied(err)), (True, True), err[-200:] or "accepted")
+        entry_name = c.kc("get", "routes.route.openshift.io", "-n", GW_NS, "-l", "api-gateway.stakater.com/managed", "-o",
+                          "jsonpath={range .items[?(@.spec.host=='front.lab')]}{.metadata.name}{end}").strip()
+        outcome, err = as_alice("patch", "routes.route.openshift.io", entry_name, "-n", GW_NS, "--type=merge", "--dry-run=server",
+                                "-p", json.dumps({"spec": {"to": {"kind": "Service", "name": "orders", "weight": 100}}}))
+        c.expect("G.18 ADR-0009", f"alice points the extension's entry Route {entry_name or '(none)'} at her own Service: refused at admission",
+                 (bool(entry_name), outcome), (True, "refused"), err[-200:] or outcome)
+        refused, err = admission_as(ALICE, route("shop", {"host": "shop.lab"}))
+        c.expect("G.18 ADR-0009", "alice makes a Route for her own host shop.lab: allowed", refused, False, err[-200:])
+        # Back below 1.2.0: the Routes go, the grant is listed as unused, the APIs that need 1.2.0 are refused.
+        set_version("1.1.0")
+        c.expect("G.18", "team-y moves to 1.1.0: its entry Routes are removed", until(lambda: entry_routes(GW_NS), {}, timeout=300), {})
+        line = lambda: cm("mto-api-gateways", "mto-extension-api-gateway-skipped-tenants", "team-y\\.entry")
+        c.expect("G.18", "... the skipped-tenants line team-y.entry says why",
+                 until(lambda: "need version 1.2.0 or later of its gateway; it uses 1.1.0" in line(), True, timeout=180), True, line())
+        c.expect("G.18", "... api front is refused (internalHost needs 1.2.0)", until(lambda: cm(API_NS, "api.front"), "refused", timeout=180), "refused")
+        c.expect("G.18", "... api inner is refused too (host \"-\" needs 1.2.0)", until(lambda: cm(API_NS, "api.inner"), "refused", timeout=180), "refused")
+        c.expect("G.18", "... its gateway has no entry listener",
+                 until(lambda: c.kc("get", "gateway", "mto-api-gateway", "-n", GW_NS, "-o", "jsonpath={.spec.listeners[*].name}").split(), ["tenant"], timeout=180),
+                 ["tenant"])
+        c.expect("G.18", "... front.lab/orders gets the router's 503", until(lambda: via_router("front.lab", "/orders/v2/get", yt)["status"], 503, timeout=120), 503)
+        c.expect("G.18", "... team-z still serves front.lab/billing", via_router("front.lab", "/billing/x", zt)["status"], 200)
+        c.expect("G.18", "... team-y's orders still serves on its own host", status("/orders/v2/get", orders_token()), 200)
+    finally:
+        for ns, name in ((API_NS, "front"), (API_NS, "inner"), (API_NS, "grab"), (ZNS, "billing"), (ZNS, "api-gateway")):
+            delete(TI, ns, name)
+        set_version("1.0.0")
+        helm_chart()
+        c.kc("delete", "-f", "-", "--ignore-not-found", stdin=json.dumps(BILLING), check=False)
+        for ns in (GW_NS, ZNS):
+            delete("secret", ns, "mto-api-gateway-entry-tls")
+
+
+# G.27: stable issuer keys, with the lab Keycloak (hack/lab/keycloak/keycloak.yaml, lib/keycloak.py). The gateway
+# reads the realm's keys from its jwksUri; istiod refreshes them every PILOT_JWT_PUB_KEY_REFRESH_INTERVAL (3 min here).
+KC_CERTS = "http://keycloak.default.svc.cluster.local:8080/realms/apis/protocol/openid-connect/certs"
+KEYS_VALUES = f"""auth:
+  issuers:
+    k: {{ url: "https://idp-k.lab/realms/apis", audiences: [apis], jwksUri: "{KC_CERTS}" }}
+  tenantIssuers:
+    team-y: [a, k]
+"""
+REFRESH = 200  # s: more than istiod's 3 min key refresh
+TOKEN_LIFE = 120  # s: the realm's access token life (keycloak.py)
+
+
+class Callers:
+    """One caller, as an app with a cached token: a call every second to orders, a new token every 20 s (the old one
+    is kept when the realm can't mint). Counts the answers per phase."""
+
+    def __init__(self, kc):
+        self.kc, self.phase, self.stop = kc, "start", threading.Event()
+        self.counts, self.kids = {}, {}
+        self.token, self.minted = None, 0
+        self.mint_times = []  # when each token was minted
+        self.odd = {}  # per phase: the time and body of each answer that is not 200, for the report
+
+    def run(self):
+        while not self.stop.is_set():
+            t0 = time.time()
+            if t0 - self.minted > 20:
+                try:
+                    self.token, self.minted = self.kc.mint(), t0
+                    self.mint_times.append(t0)
+                except Exception:  # the realm is being imported: keep the cached token
+                    pass
+            r = req("/orders/v2/get", self.token) if self.token else {"status": "no token", "body": ""}
+            st = r["status"]
+            if str(st) != "200":
+                self.odd.setdefault(self.phase, []).append(f"{time.strftime('%H:%M:%S')} {st} {str(r.get('body', ''))[:100]}")
+            ph = self.counts.setdefault(self.phase, {})
+            ph[str(st)] = ph.get(str(st), 0) + 1
+            if self.token:
+                self.kids.setdefault(self.phase, set()).add(self.kc.token_kid(self.token)[:8])
+            time.sleep(max(0, 1 - (time.time() - t0)))
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join(timeout=60)
+
+    def only_200(self, phase):
+        got = self.counts.get(phase, {})
+        odd = self.odd.get(phase, [])[:3]
+        return set(got) == {"200"}, f"{got}, token kids {sorted(self.kids.get(phase, []))}" + (f", first others {odd}" if odd else "")
+
+
+def check_keys():
+    """G.27: a pinned key makes a realm import refuse no token; rotation by overlap refuses no token; without pinning,
+    an import refuses tokens until the mesh reloads the keys (INFO)."""
+    import keycloak as kc
+    if c.kc("get", "deploy", "keycloak", "-n", "default", "-o", "jsonpath={.status.readyReplicas}", check=False).strip() != "1":
+        raise RuntimeError("the lab Keycloak is not ready: kubectl apply -f hack/lab/keycloak/keycloak.yaml")
+    try:
+        kc.delete_realm()
+        kc.import_realm(pinned_keys=[1])
+        helm_chart(extra=KEYS_VALUES)
+        t = kc.mint()
+        c.expect("G.27", "a Keycloak token (issuer k, pinned key 1) calls orders: 200",
+                 until(lambda: status("/orders/v2/get", kc.mint()), 200, timeout=REFRESH + 60), 200, f"kid {kc.token_kid(t)[:8]}")
+        with Callers(kc) as callers:
+            callers.phase = "warm"
+            time.sleep(30)
+            # AC: a realm import with the pinned key.
+            callers.phase = "pinned import"
+            kc.delete_realm()
+            kc.import_realm(pinned_keys=[1])
+            imported = time.time()
+            time.sleep(60)
+            ok, detail = callers.only_200("pinned import")
+            c.expect("G.27", "the realm is deleted and imported again with the pinned key: every call 200, no 401", ok, True, detail)
+            # A token minted after the import, not only the one cached before it (the token lives 120 s).
+            fresh = sum(1 for t in callers.mint_times if t >= imported)
+            c.expect("G.27", "... the caller got new tokens from the imported realm in that phase", fresh > 0, True, f"{fresh} tokens minted after the import")
+            # Rotation by overlap: publish key 2, wait for the mesh, sign with it, wait out key 1's tokens, remove key 1.
+            callers.phase = "key 2 published"
+            kc.add_key(2)
+            time.sleep(REFRESH)
+            callers.phase = "key 2 signs"
+            kc.activate(2)
+            time.sleep(TOKEN_LIFE + 30)
+            callers.phase = "key 1 removed"
+            kc.remove_key(1)
+            time.sleep(60)
+            for ph, what in (("key 2 published", "key 2 published, passive, for more than the key refresh"),
+                             ("key 2 signs", "key 2 signs, key 1 still published, for more than the token life"),
+                             ("key 1 removed", "key 1 removed")):
+                ok, detail = callers.only_200(ph)
+                c.expect("G.27", f"rotation by overlap, {what}: every call 200", ok, True, detail)
+            c.expect("G.27", "... the callers moved from key 1 to key 2", (sorted(callers.kids.get("key 2 published", [])), sorted(callers.kids.get("key 1 removed", []))),
+                     ([kc.expected_kid(1)[:8]], [kc.expected_kid(2)[:8]]))
+            # The problem without pinning: Keycloak makes new keys on import; the mesh knows them only after its refresh.
+            callers.phase = "import without pinning"
+            kc.delete_realm()
+            kc.import_realm()
+            time.sleep(REFRESH + 20)
+            got = callers.counts.get("import without pinning", {})
+            c.record("INFO", "G.27", "control: the realm imported without a pinned key: calls refused until the mesh reloads the keys",
+                     f"{got}, token kids {sorted(callers.kids.get('import without pinning', []))}")
+            c.expect("G.27", "... the control did refuse calls (401), so the checks above could fail", got.get("401", 0) > 0, True, str(got))
+    finally:
+        try:
+            kc.delete_realm()
+            kc.import_realm(pinned_keys=[1])
+        finally:
+            helm_chart()
+
+
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
-EXTRA = [check_scale]  # run only when named in --only
+EXTRA = [check_scale, check_entry, check_keys]  # run only when named in --only (entry: hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml)
 
 
 def main():

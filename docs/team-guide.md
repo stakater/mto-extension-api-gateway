@@ -65,6 +65,7 @@ also names other kinds, and your login can be refused for those.
 1. [Work with the rate limit](#13-work-with-the-rate-limit)
 1. [Remove an API](#14-remove-an-api)
 1. [A second gateway for the same tenant](#15-a-second-gateway-for-the-same-tenant)
+1. [Use a shared host or an internal host](#16-use-a-shared-host-or-an-internal-host)
 1. [When something does not work](#when-something-does-not-work)
 
 ## 1. Ask for your tenant's gateway
@@ -116,7 +117,8 @@ path `/catalog/v1` to `/anything/catalog`, the path the backend expects.
 | `port` | yes | the port of the Service |
 | `rewrite` | no | the path the backend gets in place of `path` |
 | `operations` | no | only these methods and paths, for example `GET /catalog/v1/items, POST /catalog/v1/orders` ([7](#7-allow-only-some-methods-and-paths)) |
-| `host` | no | another host name of your tenant. Default: `<api>.<tenant>.<base domain>`. |
+| `host` | no | another host name of your tenant. Default: `<api>.<tenant>.<base domain>`. From version `1.2.0`, also a shared host, or `"-"` for no public host ([16](#16-use-a-shared-host-or-an-internal-host)). |
+| `internalHost` | no | from version `1.2.0`: an internal host that the platform gave your tenant. The API also answers there ([16](#16-use-a-shared-host-or-an-internal-host)). |
 | `issuers` | no | the token issuers for this API, from the ones the platform gives your tenant |
 | `rateLimit` | no | `off`: no rate limit for this API, when the platform lets you ([13](#13-work-with-the-rate-limit)) |
 | `backendLock` | no | `off`: other callers in the cluster can reach the Service ([9](#9-know-that-only-the-gateway-reaches-your-backend)) |
@@ -332,7 +334,16 @@ can't:
   a pod or a Service: then your backend skips its lock. The same goes for
   the label `istio.io/ingress-use-waypoint` with any value but `true`;
 - when your tenant has STRICT mTLS, make a `PeerAuthentication` for your
-  pods that is not `STRICT` on every port.
+  pods that is not `STRICT` on every port;
+- make an OpenShift `Route` or an `Ingress` for a host that the platform
+  gave to an API gateway: a host under the base domain, an extra host name,
+  a shared host (on any path) or an internal host. This also applies to a
+  wildcard `Route` that covers such a host, to a `Route` with no host
+  whose generated name may be one, to a `Route` with no host whose
+  subdomain or name has a dot (use a host, or a subdomain of one label),
+  and to a wildcard `Route` with no host. A `Route` that you made before the
+  platform gave the host keeps working until you delete it, if you keep its
+  host and path.
 
 ## 12. Publish a backend outside the cluster
 
@@ -411,6 +422,69 @@ gateway:
 Delete the second request. All the tenant's APIs use the first gateway, in
 whatever namespace their backend is.
 
+## 16. Use a shared host or an internal host
+
+On OpenShift, the platform can give your tenant two more kinds of host
+(ADR-0009):
+
+- **path prefixes on a shared host**, for example `/billing` on
+  `front.example.com`. Other tenants have other prefixes on the same host.
+  The router sends each path to the gateway of the tenant that has it;
+- **internal hosts** on the cluster router's own domain, for example
+  `billing-team-b.apps.cluster.example.com`, as today's internal host of an
+  API.
+
+Ask your platform team for them. Then set `version: "1.2.0"` (or later) in
+your gateway request. Before `1.2.0`, the gateway does not get them. Read
+`mto-api-gateway-status.<request name>`: `sharedHosts` lists your prefixes
+(`<host><prefix>`), and `internalHosts` lists your internal hosts.
+
+An API on the shared host sets `host` to the shared host, and a `path` under
+one of your prefixes there (the prefix itself, or the prefix and `/` and
+more):
+
+```yaml
+  parameters:
+    - { name: host,    value: front.example.com }
+    - { name: path,    value: /billing/v1 }      # under your prefix /billing
+    - { name: service, value: billing }
+    - { name: port,    value: "8080" }
+```
+
+An API also answers on an internal host when it names it in `internalHost`.
+`api.<api>` then gives `url` and `internalUrl`. With `host: "-"`, the API
+answers only on the internal host:
+
+```yaml
+  parameters:
+    - { name: host,         value: "-" }
+    - { name: internalHost, value: billing-team-b.apps.cluster.example.com }
+    - { name: path,         value: /reports/v1 }
+    - { name: service,      value: reports }
+    - { name: port,         value: "8080" }
+```
+
+The API is refused, with the reason in `api.<api>`, when:
+
+- its path on the shared host is not under one of your prefixes there;
+- its `internalHost` is not one of your internal hosts;
+- it names an internal host in `host`: name it in `internalHost`;
+- it sets `host: "-"` without `internalHost`.
+
+A call to a path that no tenant has on the shared host, for example
+`/billingx`, gets `503` "Application is not available" from the router. It
+never reaches a gateway. A path under your prefix that no API serves gets
+`403` from your gateway.
+
+If you move your gateway back to a version before `1.2.0`, the router no
+longer reaches it on these hosts. Every API that uses them is refused: one
+with `internalHost` or `host: "-"` because that version does not support
+it, and one on the shared host because it is not one of your host names.
+
+This section has no picture yet. The kind lab checks it through the
+OpenShift router (`hack/lab/lab.sh chart-test --only entry`), and
+[the drop 4 report](validation/drop-4.md) shows the results.
+
 ## When something does not work
 
 | What you see | Where to look | What to do |
@@ -424,6 +498,7 @@ whatever namespace their backend is.
 | `403` from inside the cluster | the backend lock ([9](#9-know-that-only-the-gateway-reaches-your-backend)) | call through the gateway |
 | `429` | the caller's tier ([13](#13-work-with-the-rate-limit)) | wait for the next period, or ask for a higher tier |
 | `404` or `503` | `invalid` and `unattached` in `mto-api-gateway-apis` | check the Service name and port |
+| `503` "Application is not available" on a shared host | the path | the router answers it: the path is not under a prefix that a tenant has there ([16](#16-use-a-shared-host-or-an-internal-host)) |
 | A setting has no effect | `refusedSettings` in `mto-api-gateway-apis` | use a value the platform allows |
 
 ## More

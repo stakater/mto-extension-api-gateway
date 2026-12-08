@@ -39,6 +39,7 @@ lab, and [`test-cluster.md`](test-cluster.md) works on the test cluster.
 | 1 | G.21, G.29, G.2, G.13, G.26, G.24, G.18 (simple form: one passthrough `Route` per API host) | ask for its gateway, publish an API, call it with a token |
 | 2 | G.5, G.25, G.4, G.16, G.3, G.6 | limit the rate, tune its gateway, lock its backends, use backends outside the cluster, read the full status |
 | 3 | G.8, G.28, G.7 | all of admission, versions and lifecycle |
+| 4 | G.18 (the full entry point, version `1.2.0`: shared hosts and internal hosts through the router's reencrypt `Route`s), G.27 (stable issuer keys: a runbook and a live check, no chart change) | share a front-door host with other tenants, split by path, keep an API's internal host on the cluster router, and import a realm or change its key with no refused call |
 
 Drop 1 already has the parts of G.8 and G.28 it needs: the required `version`
 (only `1.0.0`) and the admission policy for requests. Migration (G.9), the
@@ -363,15 +364,54 @@ values listed with the reason, and a misspelt name failing only the request; liv
 caller's copy removed, the correlation header added when absent and kept when
 sent. Satisfies **AC-KNOB-1**, **AC-KNOB-2**, **AC-KNOB-3**, **AC-R-3**.
 
-**Story G.18 — The entry point** 📝 *Draft* — the entry point that G.0
-measures, rendered per tenant gateway: for shared hosts, one reencrypt `Route`
-per granted prefix and the `entry` listener (ADR-0009); for the tenant's own
-and extra hostnames, a passthrough `Route` per host or one wildcard
-passthrough `Route` on a dedicated IngressController, as G.0 shows;
-certificates from the platform's certificate issuer; internal hosts on the
-cluster router, granted per tenant, one reencrypt `Route` each, and the `api`
-instance's `internalHost` (ADR-0009). Satisfies **AC-ISO-2** (live),
-**AC-ISO-10**, **AC-ISO-13**.
+**Story G.18 — The entry point** 📝 *Draft*
+
+As a platform team, I want tenants to share a front-door host split by path,
+and to keep each API's internal host on the cluster router, so that an API
+moves to its tenant's gateway without a change for its callers (ADR-0009).
+
+Done: version `1.2.0` of the templates (ADR-0015; `1.0.0` and `1.1.0` render
+the same objects as before, also with grants; a tenant below `1.2.0` with
+grants is listed under `<tenant>.entry`); the platform values
+`gateway.sharedHosts`,
+`gateway.internalDomain` and `gateway.internalHosts`, each grant checked by
+the parent and each refusal listed with its reason under `<tenant>.paths` or
+`<tenant>.internalHosts` (a shared host that is not a host name, inside the
+base domain, listed twice, also an internal host or overlapping an extra
+hostname; a prefix that is not a path prefix; two tenants' prefixes where
+one equals, or is a segment prefix of, the other, refused for both; an
+internal host with no `internalDomain`, not one DNS label under it, inside
+the base domain, granted to two tenants, also a shared host or overlapping
+an extra hostname), and an extra hostname that overlaps a shared or internal
+host refused; on `1.2.0`, the gateway's listener `entry` with no hostname
+and its certificate `mto-api-gateway-entry-tls` from OpenShift's service CA
+(the infrastructure annotation; no cert-manager `Certificate`), and one
+reencrypt `Route` `mto-api-entry-<hash>` per granted prefix and per internal
+host, to `mto-api-gateway-istio`, with no plain HTTP and no wildcard; the
+request's status lists `sharedHosts` and `internalHosts`; the `api`
+instance's shared host (its path under a tenant prefix), `internalHost`,
+`host: "-"`, an internal host in `host` refused with a hint, `internalUrl`
+in its status, the API rule and the rate limit entry for every host of the
+API, and passthrough `Route`s only for listener hosts; the chart fails
+without the `Route` API when these values or `entryPoint.passthroughRoutes`
+are set; the admission policy `mto-api-gateway-tenant-routes` (a tenant's
+`Route` or `Ingress` for a host the extension serves, a wildcard `Route`
+that covers one, a `Route` whose generated host may be one; an update that
+keeps the host, path, subdomain and wildcard policy passes, but not for the
+extension's own `Route`s); render check 31 (`entry`) with its
+mutations and `entry-admission-cases.yaml`; live on the kind lab with the
+OpenShift 4.18 router: a shared host split per tenant, `/ordersx` answered
+`503` by the router, an internal host, no SNI at the gateway, a tenant's own
+`Route` and `Ingress` refused, and an old-version tenant's `<tenant>.entry`
+line; the docs (ADR-0009, design, parameters, team guide, test cluster,
+migration). Drop 1 built the simple form for the tenant's own and extra
+hostnames: one passthrough `Route` per API host. Not in this story: a
+wildcard passthrough `Route` on a dedicated IngressController for those
+hosts (a new story, if G.0 shows the need), and every check on a real
+OpenShift cluster (G.0), among them whether OpenShift applies the admission
+policy to `Route`s (test-cluster.md, known limits). Satisfies
+**AC-ISO-2** (live), **AC-ISO-10**, **AC-ISO-13**. Planning:
+[`planning/G18-entry-point.md`](planning/G18-entry-point.md).
 
 ---
 
@@ -396,7 +436,8 @@ else touched. Satisfies **AC-LIFE-2**, **AC-LIFE-3**, **AC-LIFE-4**,
 **Story G.23 — Admission, agreed with the Service Mesh extension** 📝 *Draft* —
 one shared list of refused kinds with the Service Mesh extension; a `parentRef`
 to another tenant's gateway; a tenant's OpenShift `Route` under the base
-domain, for a shared host or for a granted internal host (ADR-0009).
+domain, for a shared host or for a granted internal host (ADR-0009; drop 4
+builds this part as `mto-api-gateway-tenant-routes`, story G.18).
 Satisfies **AC-ISO-6** (shared list).
 
 **Story G.9 — Migration from per-API gateways** 📝 *Draft* — the per-API
@@ -432,6 +473,20 @@ back, an install that drops a version in use is refused; no dropped requests
 every tenant uses; on 1.1.0 the render checks compare every object, and the
 live check calls one API), **AC-OPS-5**, **AC-OPS-6** (the rolling restarts;
 the move to another Istio revision is not run yet).
+
+**Story G.31 — No `503` when a backend closes an idle connection** 📝 *Draft*
+— the tenant gateway closes an idle connection to a backend before the
+backend does: a platform value for the gateway's idle timeout to its
+backends, shorter than the usual keep-alive timeouts of app servers (5 s in
+Node.js and in the lab's go-httpbin), from the tenant's child policy (a
+`DestinationRule` or an `EnvoyFilter`, chosen in the story's planning), and a
+lower value per tenant for a backend whose own timeout is shorter; the team
+guide says that a backend's keep-alive timeout must be longer than this
+value; live: the keep-alive probe (`client.py keep` with a pause range, as in
+[drop 4's validation](validation/drop-4.md#the-keep-alive-race)) gets no
+`503`, and `chart-test --only keys` passes in every run. Today's charts have
+the same race (Istio's default idle timeout: 1 hour). Kept in the backlog on
+2026-12-06: the first chart ships without it.
 
 ---
 
@@ -471,7 +526,10 @@ realm changes: a signing key that stays the same across realm imports (the
 customer's realm chart already has a pinned-key option, switched off), key
 rotation by overlap (the new key first, the old key published until its
 tokens expire), and a live check that a realm import refuses no token. Until
-then, the mesh reloads keys every 3 minutes (M19, design §12).
+then, the mesh reloads keys every 3 minutes (M19, design §12). Built in drop 4
+with no chart change: the runbook [`issuer-keys.md`](issuer-keys.md), a lab
+Keycloak, and the live check `chart-test --only keys`. Planning:
+[`planning/G27-stable-issuer-keys.md`](planning/G27-stable-issuer-keys.md).
 
 **Story G.30 — Self-service issuers** 📝 *Draft* — a team trusts its own
 Keycloak without a platform change: the platform lists, per tenant, the issuer

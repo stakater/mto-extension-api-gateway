@@ -70,7 +70,11 @@ backend path `/orders/v1`, Service `orders` port 80, and caller roles named
       `/health/ready`, `/healthz`).
     - `gateway.internalDomain` and `gateway.internalHosts`: the router's
       domain, and for each tenant the internal hosts of its APIs that callers
-      use today (`<gateway>-<namespace>.<router domain>`) (ADR-0009).
+      use today (`<gateway>-<namespace>.<router domain>`) (ADR-0009). The
+      shared hosts and the internal hosts need the tenant's gateway on
+      version `1.2.0` or later (section 2). After the install, read the
+      skipped-tenants ConfigMap: a refused grant is listed under
+      `<tenant>.paths` or `<tenant>.internalHosts`, with the reason.
     - `rateLimit.service.*`, `monitoring.podMonitor.*`,
       `gateway.autoscaling.*` and `telemetry.tracing.samplingPercentage`: the
       defaults are today's values; change them only where today's differ (a
@@ -91,6 +95,10 @@ backend path `/orders/v1`, Service `orders` port 80, and caller roles named
     - Istio's key reload interval is 3 minutes (design §10).
     - The router that serves the shared host has
       `routeAdmission.namespaceOwnership: InterNamespaceAllowed` (R2).
+    - OpenShift applies the admission policy `mto-api-gateway-tenant-routes`
+      to `Route`s: as a tenant user, create a `Route` for a granted host; it
+      must be refused (docs/test-cluster.md, known limits). Until it is,
+      grant shared hosts only to tenants that trust each other.
 
 ## 2. Once per tenant (the team, with the platform)
 
@@ -115,7 +123,7 @@ metadata:
 spec:
   templateRef: { name: api-gateway, namespace: mto-api-gateways }
   parameters:
-    - { name: version,       value: "1.0.0" }                # required: the version the tenant uses
+    - { name: version,       value: "1.2.0" }                # required; 1.2.0 or later for shared and internal hosts
     - { name: claimHeaders,  value: "client_id=x-client" }   # today's extra claim headers
     - { name: correlationId, value: "on" }                   # if today's gateway adds it
     - { name: accessLog,     value: json-default }           # today's log provider, from the platform list
@@ -233,11 +241,20 @@ An API with an internal host also removes the old gateway's internal `Route`
 waits behind it, because the router gives a host to the oldest `Route`; the
 router admits it when the old one is gone (R5). To move back, the platform
 removes the grant, and the old release renders its internal `Route` again.
-**G.0 measures how long the host has no backend in that switch.**
+On the kind lab with the OpenShift 4.18 router (one replica), the router
+admitted the waiting `Route` at once, the calls reached the new backend
+within about 1 s, and a call every 0.2 s saw no `503`. **G.0 measures it on
+the target OpenShift, with its router replicas.**
 
 Why this is one change: while the old `Route` exists, the router prefers its
-longer path (R1), so the old gateway keeps the traffic. **G.0 confirms that
-the router prefers the longest path before any production move.**
+longer path (R1), so the old gateway keeps the traffic. The router matches a
+path by segments, so the tenant's prefix `/orders-v2` takes `/orders-v2` and
+`/orders-v2/...`, never `/orders-v2x` (measured on the kind lab with the
+OpenShift 4.18 router; a path of no `Route` gets the router's own `503`, as
+today). On the kind lab, an old `Route`'s longer path (`/billing/old`) won
+over a tenant's prefix (`/billing`), and the path went to the tenant's
+gateway when that `Route` was deleted (3.g). **G.0 confirms this on the
+target OpenShift before any production move.**
 
 ### 3.g Measure, and move back if needed
 
@@ -245,6 +262,16 @@ For the agreed period, compare the error rate, the p95 latency, and the
 count of `401`, `403` and `429` on the path with the period before the
 switch (AC-MIG-4). To move back, put the old `Route` back: its longer path
 takes the traffic again at once (AC-MIG-1).
+
+In every namespace, the admission policy `mto-api-gateway-tenant-routes`
+refuses a new `Route` for a granted host to everyone except Template
+Operator and a user who may update admission policy bindings. So the
+platform puts the old `Route` back as such a user (a cluster admin, or the
+platform's Argo CD when it has that right); a team, or a team's Argo CD,
+can't. On the kind lab with the OpenShift 4.18 router, an admin put an old
+`Route` with a longer path back on a shared host: the router sent that path
+to the old backend and every other path to the tenant's gateway, and after
+the old `Route` was deleted the path went back to the gateway.
 
 ### 3.h Clean up
 
@@ -269,8 +296,9 @@ After the agreed period:
 
 - The old role names can stay; the mapping keeps them working.
 - Renaming the roles to `api.<tenant>.<api>.<tier>` is a later, separate
-  change: it changes every caller's token, and a realm import gives new
-  signing keys (design §12, G.27). When it is done, remove the API's entry
+  change: it changes every caller's token, and a realm import without a
+  pinned key gives new signing keys (design §12,
+  [issuer-keys.md](issuer-keys.md)). When it is done, remove the API's entry
   from `migration.legacyRoles`.
 - After the last API on the cluster moved: remove today's rate limit service,
   and its entry in Redis' access policy.
@@ -280,7 +308,8 @@ After the agreed period:
 | Item | Where |
 |---|---|
 | Service Mesh 3's proxy includes the expression rate limit descriptor (M20) | G.0 |
-| The router prefers the longest path on a shared host (R1) | G.0 |
-| A reencrypted connection reaches the `entry` listener (R4, Q17) | G.0 |
-| The router admits the tenant's internal `Route` when the old one is deleted, and how long the host has no backend (R5) | G.0 |
+| The router prefers the longest path on a shared host (R1). The segment match and two nested paths are measured on the kind lab with the OpenShift 4.18 router; confirm both on the target OpenShift | G.0 |
+| A reencrypted connection reaches the `entry` listener (R4, Q17). On the kind lab: no SNI, and the call reaches a tenant gateway's `entry` listener; confirm on the target OpenShift | G.0 |
+| The router admits the tenant's internal `Route` when the old one is deleted, and how long the host has no backend (R5). On the kind lab: at once, the traffic moved within about 1 s, no `503` seen, one router replica; confirm on the target OpenShift with its replicas | G.0 |
+| OpenShift applies the admission policy `mto-api-gateway-tenant-routes` to `Route`s (OCPBUGS-61056, OCPBUGS-65848, OCPBUGS-66920; not tested on a real OpenShift cluster) | test cluster, G.0 |
 | The tier expression never fails, with odd tokens | G.19 |

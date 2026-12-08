@@ -44,6 +44,33 @@ for a moment. The checks that change the Tenant try again for 3 minutes. A
 check that still fails on the Tenant webhook is the lab, not the chart: run it
 again with `hack/lab/lab.sh chart-test --only <check>`.
 
+## The OpenShift router and a Keycloak (drop 4)
+
+Two checks of `lab.sh chart-test` need more than the lab gives by default, so
+they run only when named:
+
+```sh
+hack/lab/router/setup.sh                         # the OpenShift router (amd64 image, emulated on arm64)
+hack/lab/lab.sh chart-test --only entry          # story G.18: shared and internal hosts through the router
+
+kubectl apply -f hack/lab/keycloak/keycloak.yaml  # a Keycloak in the namespace default
+hack/lab/lab.sh chart-test --only keys           # story G.27: stable issuer keys, about 15 minutes
+```
+
+`router/setup.sh` installs the Route CRD, a lab CA that stands in for
+OpenShift's service CA, and the router in `openshift-ingress`, with the
+namespace ownership check off (`InterNamespaceAllowed`). The router's domain
+is `apps.lab`. `router/setup.sh cert <name> <dns>...` makes a serving
+certificate signed by the lab CA: the entry check makes each gateway's entry
+certificate with it, as the service CA would on OpenShift.
+
+`keycloak/keycloak.yaml` runs Keycloak in the namespace `default`: the
+Multi-Tenant Operator's webhook refuses a new namespace without a tenant
+label, and the lab does not change its IntegrationConfig. `lib/keycloak.py`
+imports the realm `apis` (with a pinned key or with Keycloak's own), mints
+tokens and rotates the keys; `keycloak.py proof` runs the Keycloak side of
+story G.27 alone.
+
 ## The fixture
 
 The names of [`acceptance.md`](../../docs/acceptance.md):
@@ -78,3 +105,5 @@ record a behaviour without judging it.
 | `lib/ratelimit_filter.py` | the rate limit `EnvoyFilter` of design §3.3 |
 | `manifests/` | the fixture, in the order it is applied |
 | `to/` | the Templates and RBAC of the Template Operator checks |
+| `router/` | the OpenShift router and its setup (story G.18) |
+| `keycloak/`, `lib/keycloak.py` | the lab Keycloak and its realm (story G.27) |

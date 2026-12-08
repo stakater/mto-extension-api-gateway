@@ -23,15 +23,21 @@
        carries the label api-gateway.stakater.com/version. Version 1.0.0
        renders exactly as before. */ -}}
 {{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
+{{- /* Version 1.2.0 and later: internalHost, and the shared hosts (ADR-0009). */ -}}
+{{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
 {{- $gwNs := "" }}
 {{- $hosts := list }}
 {{- $allowed := list }}
 {{- $default := list }}
+{{- $shared := dict }}
+{{- $internal := list }}
 {{- if $tenant }}
 {{- $gwNs = toString (index $p.gatewayOf $tenant | default "") }}
 {{- $hosts = index $p.hostsOf $tenant | default list }}
 {{- $allowed = index $p.allowedIssuersOf $tenant | default list }}
 {{- $default = index $p.defaultIssuersOf $tenant | default list }}
+{{- $shared = index (default dict $p.sharedPathsOf) $tenant | default dict }}
+{{- $internal = index (default dict $p.internalHostsOf) $tenant | default list }}
 {{- end }}
 {{- $in := dict "host" $p.host "path" $p.path "rewrite" $p.rewrite "service" $p.service "port" $p.port
       "operations" $p.operations "issuers" $p.issuers "rateLimit" $p.rateLimit "backendLock" $p.backendLock
@@ -40,7 +46,7 @@
        the checks below would quote the value it read. */ -}}
 {{- $why := toString (index $p.refusedApis (printf "%s/%s" $ns $name) | default "") }}
 {{- $r := dict }}
-{{- template "apiCheck" (dict "p" $in "name" $name "tenant" $tenant "gatewayNs" $gwNs "hosts" $hosts "base" $p.baseDomain "allowed" $allowed "default" $default "clusterDomain" $p.clusterDomain "rateLimitPolicy" $p.rateLimitPolicy "backendLockPolicy" $p.backendLockPolicy "out" $r) }}
+{{- template "apiCheck" (dict "p" $in "name" $name "tenant" $tenant "gatewayNs" $gwNs "hosts" $hosts "base" $p.baseDomain "allowed" $allowed "default" $default "clusterDomain" $p.clusterDomain "rateLimitPolicy" $p.rateLimitPolicy "backendLockPolicy" $p.backendLockPolicy "version" $version "shared" $shared "internal" $internal "out" $r) }}
 {{- if not $why }}{{ $why = $r.why }}{{ end }}
 {{- $rule := printf "%s.%s.%s" $p.rulePrefix $tenant $name }}
 {{- $backend := $r.service }}
@@ -61,6 +67,9 @@ data:
   {{- else }}
   status: ok
   url: {{ printf "https://%s%s" $r.host $r.path | quote }}
+  {{- if and $v12 (gt (len $r.hosts) 1) }}
+  internalUrl: {{ printf "https://%s%s" (last $r.hosts) $r.path | quote }}
+  {{- end }}
   {{- if $r.ops }}
   operations: {{ join ", " $r.ops | quote }}
   {{- end }}
@@ -124,7 +133,9 @@ spec:
       name: mto-api-gateway
       namespace: {{ $gwNs | quote }}
   hostnames:
-    - {{ $r.host | quote }}
+    {{- range $h := $r.hosts }}
+    - {{ $h | quote }}
+    {{- end }}
   rules:
     {{- if $r.ops }}
     - matches:

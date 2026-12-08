@@ -1,0 +1,98 @@
+# The entry point (story G.18, ADR-0009), on top of values.yaml: shared
+# hosts and internal hosts, each refusal rule once. check 31 (entry) reads it.
+gateway:
+  sharedHosts:
+    # front.example.com: team-a and team-b split it by path (several Routes
+    # per tenant on one host, each with its own name). /orders-v2 of team-b
+    # is next to /orders of team-a, not under it: both granted. /bad/ (a
+    # trailing /) and /x/../y (a .. segment) are no path prefixes: refused
+    # for team-b, its other prefixes stay. ghost is no tenant: its /g is
+    # granted to nobody.
+    - host: front.example.com
+      paths:
+        team-a: [/orders, /payments]
+        team-b: [/billing, /shop, /orders-v2, /bad/, /x/../y]
+        ghost: [/g]
+    # Every path of a host for one tenant: granted.
+    - host: whole.example.com
+      paths:
+        team-b: [/]
+    # A prefix over 256 characters: refused.
+    - host: long.example.com
+      paths:
+        team-b: [/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]
+    # The base domain itself: refused.
+    - host: apis.example.com
+      paths:
+        team-b: [/q]
+    # Over 253 characters, of labels of 63: not a host name, refused.
+    - host: ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.example.com
+      paths:
+        team-b: [/m]
+    # A label over 63 characters: not a host name, refused.
+    - host: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.example.net
+      paths:
+        team-b: [/l]
+    # The same prefix for two tenants: refused for both.
+    - host: same.example.com
+      paths:
+        team-a: [/s]
+        team-b: [/s]
+    # Covered by team's extra host name *.tw.example.net: refused, and the
+    # extra host name too.
+    - host: p.tw.example.net
+      paths:
+        team-b: [/p]
+    # /c of team-a and /c/admin of team-b overlap: refused for both.
+    - host: conflict.example.com
+      paths:
+        team-a: [/c]
+        team-b: [/c/admin]
+    # Inside the base domain: refused.
+    - host: x.team-a.apis.example.com
+      paths:
+        team-b: [/x]
+    # Listed twice: refused in both entries.
+    - host: dup.example.com
+      paths:
+        team-b: [/d]
+    - host: dup.example.com
+      paths:
+        team: [/e]
+    # Overlaps team-b's extra host name *.wild.example.org: refused.
+    - host: y.wild.example.org
+      paths:
+        team-b: [/y]
+    # Not a host name: refused.
+    - host: Bad_Host.example.net
+      paths:
+        team-b: [/z]
+    # Also an internal host of team-b: refused, and the internal host too.
+    - host: both-team-b.apps.cluster.example.com
+      paths:
+        team-b: [/both]
+    # Equal to team's extra host name xs.example.net: refused, and the extra
+    # host name too.
+    - host: xs.example.net
+      paths:
+        team-a: [/xs]
+    # "/" of team-a takes every path, so it overlaps /r of team-b: both refused.
+    - host: root.example.com
+      paths:
+        team-a: [/]
+        team-b: [/r]
+  # values.yaml's extra host names of tenant team, and three that overlap a
+  # shared host (xs.example.net, *.tw.example.net) or an internal host
+  # (xi.apps...): refused.
+  extraHostnames:
+    team: [shared.example.org, x.wild.example.org, orders.apis.example.com, xs.example.net, xi.apps.cluster.example.com, "*.tw.example.net"]
+  internalDomain: apps.cluster.example.com
+  internalHosts:
+    team-a: [orders-team-a.apps.cluster.example.com]
+    # billing-team-b is granted. shared-x is granted to two tenants, a.b has
+    # two labels, outside.example.com is outside the domain, both-team-b is
+    # also a shared host, xi is also team's extra host name: refused.
+    team-b: [billing-team-b.apps.cluster.example.com, shared-x.apps.cluster.example.com, a.b.apps.cluster.example.com, outside.example.com, both-team-b.apps.cluster.example.com, xi.apps.cluster.example.com]
+    team: [shared-x.apps.cluster.example.com]
+    # ghost is no tenant: its internal host is granted to nobody.
+    ghost: [ghost.apps.cluster.example.com]

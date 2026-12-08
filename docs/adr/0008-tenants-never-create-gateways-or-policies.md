@@ -44,9 +44,12 @@ overrides: an extra `ALLOW` policy adds access, and an extra
        user, also a service account: a team's Argo CD applies what the team
        puts in Git, so the policy treats it like the team. During a move,
        today's per-API releases keep their `Route`s, so the move can be undone
-       (docs/migration.md): the `Route` rule lets through one more service
-       account, which a platform value names, only to update or delete an
-       existing `Route` of such a release (story G.23).
+       (docs/migration.md): the `Route` rule lets through an update that
+       keeps a `Route`'s host, path, subdomain and wildcard policy, and it
+       does not check a delete. It also lets through a user who may update
+       admission policy bindings (a cluster admin, who could remove the
+       binding anyway): that user puts an old release's `Route` back during a
+       move back (story G.18).
        When the Service Mesh extension is
        installed, its policies cover the shared kinds and this extension adds
        only its own.

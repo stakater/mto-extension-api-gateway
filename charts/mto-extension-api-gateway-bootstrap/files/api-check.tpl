@@ -15,7 +15,14 @@
             .rateLimitPolicy  enabled, lockedTenants, unlimitedTenants,
                       unlimitedApis (rateLimit values, story G.5)
             .backendLockPolicy  lockedTenants (backendLock values, G.4)
-       Out: .out      why (empty when valid), host, path, rewrite, service,
+            .version  the tenant's version (ADR-0015); 1.2.0 and later take
+                      internalHost and the shared hosts (ADR-0009, G.18)
+            .shared   the tenant's granted prefixes per shared host
+            .internal the tenant's internal hosts
+       Out: .out      why (empty when valid), host (the first host the API
+                      answers on), hosts (every one: its host, then its
+                      internal host), listenerHosts (the ones a listener with
+                      a host name serves), path, rewrite, service,
                       port, ops (list of "METHOD /path"), issuers (names),
                       for a backend outside the cluster (ADR-0014):
                       external (the host), tls, tlsSni, tlsSecret; and
@@ -30,6 +37,11 @@
 {{- $label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
 {{- $pathRe := "^(/|(/[A-Za-z0-9._~-]+)+)$" -}}
 {{- $why := "" -}}
+{{- $v12 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" (toString .version)) (semverCompare ">=1.2.0" (toString .version)) -}}
+{{- $internal := default list .internal -}}
+{{- $ih := toString (index $p "internalHost" | default "") -}}
+{{- $covered := false -}}
+{{- $prefixes := list -}}
 {{- $host := toString (index $p "host" | default "") -}}
 {{- if not $host }}{{ $host = printf "%s.%s.%s" $name .tenant .base }}{{ end -}}
 {{- $path := toString (index $p "path" | default "") -}}
@@ -58,10 +70,13 @@
 {{- else if or (not (regexMatch $label $name)) (gt (len $name) 46) -}}
 {{- $why = "the TemplateInstance name is the API name: a DNS label (lowercase letters, digits, hyphens) of at most 46 characters" -}}
 {{- end -}}
-{{- /* Settings of later stories: refused with the reason, never ignored. */ -}}
+{{- /* Settings of later stories: refused with the reason, never ignored.
+       internalHost comes with 1.2.0. */ -}}
+{{- if not $v12 -}}
 {{- range $k := list "internalHost" -}}
 {{- if and (not $why) (toString (index $p $k | default "")) -}}
 {{- $why = printf "the parameter %s is not supported by this release of the API gateway" $k -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- range $k := list "rateLimit" "backendLock" -}}
@@ -70,20 +85,36 @@
 {{- end -}}
 {{- end -}}
 {{- /* The host: lowercase, no wildcard, and served by one of the tenant's
-       listeners. A wildcard listener *.x serves exactly one more label. */ -}}
+       listeners. A wildcard listener *.x serves exactly one more label.
+       From 1.2.0 (ADR-0009): or a shared host granted to the tenant, with
+       the path under one of its prefixes there (checked with the path); an
+       internal host only through internalHost, and host "-" for an API that
+       answers only there. */ -}}
 {{- if not $why -}}
-{{- $covered := false -}}
 {{- range $h := .hosts -}}
 {{- if hasPrefix "*." $h -}}
 {{- $suffix := trimPrefix "*" $h -}}
 {{- if and (hasSuffix $suffix $host) (regexMatch $label (trimSuffix $suffix $host)) }}{{ $covered = true }}{{ end -}}
 {{- else if eq $h $host }}{{ $covered = true }}{{ end -}}
 {{- end -}}
-{{- if eq $host "-" -}}
+{{- if $v12 }}{{ $prefixes = index (default dict .shared) $host | default list }}{{ end -}}
+{{- if and $v12 $ih (not (has $ih $internal)) -}}
+{{- $why = printf "internalHost %q is not one of tenant %s's internal hosts (%s)" (trunc 80 $ih) .tenant (join ", " $internal | default "none") -}}
+{{- else if eq $host "-" -}}
+{{- if not $v12 -}}
 {{- $why = "host \"-\" needs internalHost, which this release does not support" -}}
+{{- else if not $ih -}}
+{{- $why = "host \"-\" means the API answers only on its internal host: set internalHost" -}}
+{{- end -}}
 {{- else if or (gt (len $host) 253) (not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $host)) -}}
 {{- $why = printf "host %s is not a lowercase host name without a wildcard, of at most 253 characters" $qHost -}}
-{{- else if not $covered -}}
+{{- else if $covered -}}
+{{- else if $prefixes -}}
+{{- else if and $v12 (has $host $internal) -}}
+{{- $why = printf "host %s is an internal host of tenant %s: name it in internalHost, with host \"-\" when the API answers only there" $qHost .tenant -}}
+{{- else if $v12 -}}
+{{- $why = printf "host %s is not one of tenant %s's host names (%s)" $qHost .tenant (join ", " (concat .hosts (keys (default dict .shared) | sortAlpha))) -}}
+{{- else -}}
 {{- $why = printf "host %s is not one of tenant %s's host names (%s)" $qHost .tenant (join ", " .hosts) -}}
 {{- end -}}
 {{- end -}}
@@ -99,6 +130,17 @@
 {{- $why = printf "%s %q is not a path: at most 256 characters, it starts with /, has segments of letters, digits, -, ., _ and ~, no . or .. segment and no trailing /" $k (trunc 80 $v) -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* On a shared host, the path is under one of the tenant's prefixes there:
+       the router sends only those to this tenant's gateway (ADR-0009). */ -}}
+{{- if and (not $why) $prefixes (not $covered) -}}
+{{- $under := false -}}
+{{- range $q := $prefixes -}}
+{{- if or (eq $q "/") (eq $path $q) (hasPrefix (printf "%s/" $q) $path) }}{{ $under = true }}{{ end -}}
+{{- end -}}
+{{- if not $under -}}
+{{- $why = printf "path %s on the shared host %s is not under one of tenant %s's prefixes there (%s)" $path $host .tenant (join ", " $prefixes) -}}
 {{- end -}}
 {{- end -}}
 {{- /* The backend: a Service in the request's namespace, or a host outside
@@ -247,7 +289,15 @@
 {{- $_ := set $o "backendLock" $bl -}}
 {{- $_ := set $o "backendLockNote" $blNote -}}
 {{- $_ := set $o "why" $why -}}
+{{- $hosts := list -}}
+{{- $listenerHosts := list -}}
+{{- if ne $host "-" }}{{ $hosts = append $hosts $host }}{{ end -}}
+{{- if $covered }}{{ $listenerHosts = append $listenerHosts $host }}{{ end -}}
+{{- if and $v12 $ih }}{{ $hosts = append $hosts $ih }}{{ end -}}
+{{- if and $v12 (eq $host "-") }}{{ $host = $ih }}{{ end -}}
 {{- $_ := set $o "host" $host -}}
+{{- $_ := set $o "hosts" $hosts -}}
+{{- $_ := set $o "listenerHosts" $listenerHosts -}}
 {{- $_ := set $o "path" $path -}}
 {{- $_ := set $o "rewrite" $rewrite -}}
 {{- $_ := set $o "service" $service -}}
