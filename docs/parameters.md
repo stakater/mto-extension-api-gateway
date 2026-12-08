@@ -36,7 +36,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | Today | In this extension | Place | Story |
 |---|---|---|---|
 | `auth.enabled` | the token floor, the default deny and the allowed-API rules are always rendered (ADR-0004) | fixed | G.2 |
-| `rateLimit.enabled` | the platform-owned rate limit filter is always rendered (ADR-0003); an API's limit is the `api` instance's `rateLimit` parameter (ADR-0004) | team, within platform bounds | G.5 |
+| `rateLimit.enabled` | the platform's `rateLimit.enabled` turns the rate limit on for the cluster, and its filter then goes on every tenant gateway (ADR-0003); off by default, until the platform gives a Redis; an API's limit is the `api` instance's `rateLimit` parameter (ADR-0004) | team, within platform bounds | G.5 |
 | `security.allowGatewayAccessOnly`, `security.allowDirectBackendAccess` | the `api` instance's `backendLock: "on"` (default) or `"off"`; the platform can lock a tenant (ADR-0007) | team, within platform bounds | G.4 |
 | `security.waypoint.create`, `security.waypoint.name`, `.autoscaling` | the child renders one waypoint `mto-api-gateway-waypoint` per namespace with a locked API, autoscaled with platform values; `create: false` with a name becomes the platform value `backendLock.existingWaypoints` (also a waypoint in another namespace) (ADR-0007) | platform value | G.4 |
 | `security.publicPaths` | `backendLock.publicPaths`, a platform list of exact paths | platform value | G.4 |
@@ -109,8 +109,8 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `auth.defaultIssuers` | none, required unless every tenant has a list | the issuers of every tenant without its own list: one or many | G.2, G.13 |
 | `auth.tenantIssuers` | `{}` | **per tenant**: its default issuers, instead of `auth.defaultIssuers`; an API may also name issuers registered with `tenant: <its tenant>` (ADR-0004) | G.13 |
 | `rateLimit.failureModeAllow` | `true` | calls pass when the rate limit service is down (fail open), as today; `false` refuses them; documented as a limit (ADR-0003) | G.5 |
-| `rateLimit.redis.address`, `rateLimit.redis.passwordSecret`, `.passwordKey` | none, required with the rate limit; key `redis-password` | the platform's Redis (one server's address, or with `sentinel` the Sentinel addresses as a list) and the Secret, in `mto-api-gateways`, holding its password | G.5 |
-| `rateLimit.redis.passwordRevision` | `"1"` | change it when the Redis password changes: it is hashed into the pods' annotation, so they restart with the new password, as today | G.5 |
+| `rateLimit.redis.address`, `rateLimit.redis.sentinel.addresses`, `rateLimit.redis.passwordSecret`, `.passwordKey` | none, required with the rate limit; key `redis-password` | the platform's Redis (one server's address, or with `sentinel` the Sentinel addresses as a list) and the Secret, in `mto-api-gateways`, holding its password | G.5 |
+| `rateLimit.redis.passwordRevision` | `"1"` | change it when the Redis password changes: it is the pods' annotation, so they restart with the new password, as today | G.5 |
 | `rateLimit.unlimitedTenants` | `[]` | tenants the platform exempts from the rate limit; their filter stays (ADR-0004) | G.5 |
 | `rateLimit.unlimitedApis` | `[]` | single APIs the platform exempts, as `<tenant>.<api>`; the tenant's other APIs keep their limits (ADR-0004) | G.5 |
 | `rateLimit.lockedTenants` | `[]` | tenants whose teams may not turn an API's limit off; their `rateLimit: "off"` is refused (ADR-0004) | G.5 |
@@ -136,6 +136,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `versions.allowed` | every version the release ships | the versions teams may set in their gateway request's `version`; the platform can allow fewer, for example to stop a version with a security issue; the live preflight refuses removing one that a request names (ADR-0015) | G.28 |
 | `gateway.meshRevision.default`, `gateway.meshRevision.tenants` | empty (the mesh's default revision) | the Istio revision each tenant's gateway uses, rendered as the label `istio.io/rev`, for a mesh upgrade one tenant at a time (ADR-0015, M22) | G.28 |
 | `istio.rootNamespace` | `istio-system` | where the token floor and default deny live | G.2 |
+| `istio.discoverySelectors` | `[]` (every namespace is in the mesh) | the mesh's discovery selectors, as `matchLabels` maps; an API in a namespace that matches none is listed in `outsideMesh` | G.3 |
 | `istio.trustDomain` | `cluster.local` | the trust domain in the gateway's principal for the backend lock | G.4 |
 | `headers.refusedTargets` | `authorization`, `host`, `cookie`, `x-sub`, `x-roles`, `x-request-id`, `x-forwarded-*`, `x-envoy-*`, tracing headers, `content-*` | header names a team can't map a claim to (ADR-0012) | G.2, G.25 |
 | `headers.removed` | `[]` | more header names the header filter removes from callers, beside the claim headers, for example one a team stopped mapping; never `authorization`, `host` or another name the gateway needs (a render check) | G.2, G.25 |
@@ -148,7 +149,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `migration.legacyRoles` | `{}` | **per API**, `<tenant>.<api>: <old role name>`: the API also accepts `<old>-<tier>` roles, so callers' tokens don't change when it moves; also for a new API while the realm chart makes only old-form roles (ADR-0006) | G.9 |
 | `migration.oldGateways` | `{}` | **per backend Service**, `<namespace>/<service>: [<old gateways' service account principals>]`: the Service's lock also lets every old gateway that calls it pass while they run side by side; one Service can have several (ADR-0007, docs/migration.md) | G.9 |
 | `rateLimit.tiers` | `gold` 100/s, `silver` 50/s, `bronze` 10/s | the tiers and their rates | G.5 |
-| `rateLimit.defaultTier` | `bronze` | the catch-all for a missing or unknown tier; never "no limit" | G.5 |
+| the last of `rateLimit.tiers` | `bronze` | the catch-all for a missing or unknown tier; never "no limit" | G.5 |
 
 No platform value is a switch for the token check or the header replacement.
 The backend lock can be turned off by the team for its API (`backendLock:

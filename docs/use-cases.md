@@ -914,7 +914,8 @@ host that covers the retired issuer's old paths. The API team sets it.
 
 **New design.** Not supported. Such an API stays on its old gateway until
 its callers use the identity provider's tokens. The old release keeps its
-`Route`, because admission lets Argo CD through
+`Route`: admission lets the platform's named service account keep the old
+releases' `Route`s
 ([ADR-0008](adr/0008-tenants-never-create-gateways-or-policies.md)). While it
 runs, its principal stays in `migration.oldGateways` for its backend
 Service. Sources: [design §12](design.md), [migration §3](migration.md).
@@ -1831,8 +1832,9 @@ chart uses `lookup`. The mesh chart orders objects with sync waves.
 **New design.** The bootstrap chart syncs like today's platform charts. It
 uses no `lookup`, and its preflight runs as a `PreSync` hook. A team keeps
 its `api-gateway` and `api` instances in its own repository and syncs them
-with its Argo CD app. Admission lets Argo CD and platform service accounts
-through, so today's releases keep their objects during a move. Sources:
+with its Argo CD app. Admission checks the team's Argo CD like the team
+itself. During a move, only the platform's named service account may keep
+today's releases' `Route`s. Sources:
 [design §9](design.md),
 [ADR-0008](adr/0008-tenants-never-create-gateways-or-policies.md),
 [gateway-baseline H1 to H3](gateway-baseline.md).

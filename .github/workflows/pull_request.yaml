@@ -26,7 +26,31 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: make verify (lint, links, method, tests)
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.0
+
+      - name: Install yq
+        env:
+          YQ_VERSION: v4.44.3
+        run: |
+          sudo curl -sSfL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+
+      - name: Install promtool (runs the waypoint alert's unit test)
+        env:
+          PROM_VERSION: 3.16.0
+        run: |
+          curl -sSfL "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin --strip-components=1 "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+          promtool --version
+
+      - name: make verify (lint, links, method, tests, charts)
         run: make verify
 
       - name: Accepted ADRs are immutable

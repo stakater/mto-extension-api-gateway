@@ -51,8 +51,10 @@ parameter of `api-gateway` is a `disableOverride` default that the parent sets a
   request renders only a status ConfigMap that says why;
 - `extraHostnames`, and the platform's gateway settings.
 
-The four settings are read by the tenant's child from the request's
-`spec.parameters`, not by the team render, and validated there (ADR-0012). The `api` Template gets the same platform
+The parent reads the four settings from the owner request's
+`spec.parameters` and checks them; the tenant's child gets the valid ones and
+the refused ones with the reason (ADR-0012, ADR-0013). The team render does
+not read them. The `api` Template gets the same platform
 parameters, plus each tenant's gateway and hostnames, all `disableOverride`.
 A team sets only an API's parameters, which the template checks;
 admission refuses `valueFrom` on both Templates' instances (ADR-0005, T9).
@@ -80,12 +82,14 @@ platform may also trust several issuers, or give a tenant its own
 |---|---|---|
 | `AuthorizationPolicy` (Istio root namespace) | `mto-api-gateway-token-floor` | `DENY` for every request without a valid token from one of the platform's issuers (`auth.issuers`), on every pod with the gateway label (M6, M12) |
 | `AuthorizationPolicy` (Istio root namespace) | `mto-api-gateway-default-deny` | `ALLOW` with no rules on the same pods: whatever no API rule allows is refused (M12) |
-| `Deployment`, `Service`, `HorizontalPodAutoscaler`, `PodDisruptionBudget` | `ratelimit` in `mto-api-gateways` | the rate limit service (Envoy's rate limit API), with today's values as defaults: 3 to 8 pods at 70 % CPU, at least 2 available during a drain, spread over nodes and zones, one extra pod and none unavailable during a rollout, the image pinned by digest, and health probes that fail without Redis. A small cluster may run 1 pod; the disruption budget then isn't rendered. It runs as the ServiceAccount `ratelimit` (principal `cluster.local/ns/mto-api-gateways/sa/ratelimit`, which a Redis that allows only known callers must allow). The Service's gRPC port has `appProtocol: grpc`, so gateways reach it over the mesh; the debug port is not on the Service. The Redis address (one server, or Sentinel addresses and master set), its password Secret and key, the log level, the Redis pool size and the local cache are values (ADR-0003) |
-| `AuthorizationPolicy` | `ratelimit` in `mto-api-gateways` | `ALLOW` only the tenant gateways (principals ending in `/sa/mto-api-gateway-istio`, a name no tenant pod may use, ADR-0008): no other pod can use up a tenant's counters |
+| `Deployment`, `Service`, `HorizontalPodAutoscaler`, `PodDisruptionBudget` | `ratelimit` in `mto-api-gateways` | only with `rateLimit.enabled` (default off, because the chart has no Redis to point at; each API's status then says it has no limit): the rate limit service (Envoy's rate limit API), with today's values as defaults: 3 to 8 pods at 70 % CPU, at least 2 available during a drain, spread over nodes and zones, one extra pod and none unavailable during a rollout, the image pinned by digest, and health probes that fail without Redis. A small cluster may run 1 pod; the disruption budget then isn't rendered. It runs as the ServiceAccount `ratelimit` (principal `cluster.local/ns/mto-api-gateways/sa/ratelimit`, which a Redis that allows only known callers must allow). The Service's gRPC port has `appProtocol: grpc`, so gateways reach it over the mesh; the debug port is not on the Service. The Redis address (one server, or Sentinel addresses and master set), its password Secret and key, the log level, the Redis pool size and the local cache are values (ADR-0003) |
+| `AuthorizationPolicy` | `ratelimit` in `mto-api-gateways` | `ALLOW` with no rules: it matches no call, so the service is closed until a tenant's child adds its gateway (`mto-api-gateway-ratelimit-<tenant>`, §3.3). No other pod can use up a tenant's counters |
 | `ConfigMap` | `ratelimit-config-<hash>` | the tier configuration, from bootstrap values, immutable. The name carries a hash of the content, so a change of the limits creates a new `ConfigMap` and rolls the pods at once, as today's chart does. The service could reload the file itself, but only after the kubelet syncs it, up to about 90 s later (S1) |
+| `PrometheusRule` | `mto-api-gateway-waypoints` in `mto-api-gateways` | only with `monitoring.waypointAlert.enabled` (default off): the alert `MtoApiGatewayWaypointDown` when the Deployment of a namespace's waypoint has no available pod for `for` (5m), from kube-state-metrics. Then other pods' calls to that namespace's Services fail (ADR-0007). The Prometheus that evaluates it must read kube-state-metrics for every tenant namespace; not tested on OpenShift yet |
 | `Job` (Helm hook) | `mto-api-gateway-preflight` | the live preflight, before every install, upgrade and Argo CD sync (§9, H3) |
 | `ClusterRole` | `mto-api-gateway-templateinstance-edit` | create, change and delete `TemplateInstance`s, labelled `aggregate-to-edit` and `aggregate-to-admin`: the Multi-Tenant Operator binds tenant editors and owners to `edit` and `admin`, which have no such right otherwise (T11) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenants` | what tenant users may not do to a gateway (ADR-0008) |
+| `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-reserved-names` | in a tenant namespace, only Template Operator creates an object named `mto-api-*`, or one of the extension's kinds named `api.<api>` or `api.<api>.external`: an object made in advance is never taken over, so it would stay in the extension's place |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-no-adoption` | refuses any update that adds the label `api-gateway.stakater.com/managed` to an object without it, so Template Operator never takes over a live object (ADR-0001, T10); applied before the parent `TemplateInstance` |
 
 ```yaml
@@ -158,12 +162,11 @@ exempted API gets the full tier tree under its own entry (M18).
 
 | Kind | Name | What it does |
 |---|---|---|
-| `Gateway` (class `istio`, ADR-0010) | `mto-api-gateway` (always; ADR-0002) | listener `tenant` for `*.team-a.apis.example.com` (and `extra-<n>` per granted host, and `entry` with no hostname when the tenant has shared-host prefixes or internal hosts, ADR-0009), routes only from `stakater.com/tenant=team-a` namespaces (A1, A3); `ClusterIP` Service and the gateway label (M13, ADR-0002); Service Mesh deploys `mto-api-gateway-istio` (M3) |
+| `Gateway` (class `istio`, ADR-0010) | `mto-api-gateway` (always; ADR-0002) | listener `tenant` for `*.team-a.apis.example.com` (and `extra-<n>` per granted host, `<n>` its place in the platform's list for the tenant, from 1, and `entry` with no hostname when the tenant has shared-host prefixes or internal hosts, ADR-0009), routes only from `stakater.com/tenant=team-a` namespaces (A1, A3); `ClusterIP` Service and the gateway label (M13, ADR-0002); Service Mesh deploys `mto-api-gateway-istio` (M3) |
 | `ConfigMap` | `mto-api-gateway-infra` | `spec.infrastructure.parametersRef` target: autoscaler and disruption budget (M3) |
 | `Certificate` (or a platform-provided Secret) | `mto-api-gateway-tls`, `mto-api-gateway-tls-extra-<n>` | one per listener (Q10); the `entry` listener's Secret `mto-api-gateway-entry-tls` comes from OpenShift's service CA (R3) |
 | OpenShift `Route` | `mto-api-gateway-shared-<n>` | only with shared-host prefixes: one reencrypt `Route` per granted prefix, to the Service `mto-api-gateway-istio` (ADR-0009, R1) |
 | OpenShift `Route` | `mto-api-gateway-internal-<n>` | only with internal hosts: one reencrypt `Route` per granted internal host, with no path, to the Service `mto-api-gateway-istio`, as today's internal host (ADR-0009) |
-| `PodMonitor` | `mto-api-gateway` | the gateway pods' metrics: the port `metrics`, `/stats/prometheus`, every `monitoring.podMonitor.interval` (M23); only when `monitoring.podMonitor.enabled`, as today |
 | `ConfigMap` | `mto-api-gateway-status.api-gateway` | `ok` with the tenant and host names, or `refused` with the reason |
 
 ```yaml
@@ -202,9 +205,11 @@ spec:
 |---|---|---|
 | `RequestAuthentication` | `mto-api-gateway-jwt` | targets the `Gateway`: one rule per issuer that the tenant or one of its APIs uses, with its audiences (ADR-0004), token only from `Authorization` (M15); claim headers `x-sub` (`azp`), `x-roles` (`allowed_apis`) and the team's extras (ADR-0012) |
 | `EnvoyFilter` | `mto-api-gateway-strip-headers` | removes the caller's copies of every claim header (the platform's and the team's), their underscore variants, and the names in `headers.removed`, before `jwt_authn`; never `authorization`, `host` or another header the gateway needs (ADR-0003) |
+| `AuthorizationPolicy` | `mto-api-gateway-ratelimit-<tenant>`, in the rate limit service's namespace | with the rate limit on: `ALLOW` on port 8081 for the exact identity of this tenant's gateway, `<trust domain>/ns/<gateway namespace>/sa/mto-api-gateway-istio`. Never a wildcard namespace: a tenant can make a service account of that name in any of its namespaces |
 | `EnvoyFilter` | `mto-api-gateway-ratelimit` | Envoy's rate limit filter before `router`, and virtual-host actions with no name (M14): one entry per API, matched on the API's host and path, with the descriptors `tenant`, `api`, `tier` (the caller's highest tier role for the API, by exact text; the lowest when none, ADR-0003, M20), `azp` (M18) |
 | `EnvoyFilter` | `mto-api-gateway-correlation-id` | only with the knob: the platform's correlation header from `x-request-id` when the caller sent none |
 | `Telemetry` | `mto-api-gateway-telemetry` | only with the knobs: an access log provider from the platform's list; trace tags for the correlation header and every claim header, as today, plus the team's extra trace headers; and, when the platform configures tracing, the platform's sampling rate (default 100 %, as today, ADR-0012) |
+| `PodMonitor` | `mto-api-gateway` | the gateway pods' metrics: the port `metrics`, `/stats/prometheus`, every `monitoring.podMonitor.interval` (M23); only when `monitoring.podMonitor.enabled`, as today |
 | `ConfigMap` | `mto-api-gateway-apis` | the tenant's APIs, routes that are not APIs, conflicts, refused knobs (§7) |
 
 ```yaml
@@ -414,10 +419,10 @@ For the API `orders` (the route `api.orders` in `team-a-dev`, host
 | Kind | Namespace | Name | What it does |
 |---|---|---|---|
 | `AuthorizationPolicy` `ALLOW` | the gateway's (`team-a-dev`) | `api.orders` | targets the `Gateway`; the route's host and path (or exact operations); the closed rule `api.team-a.orders` (ADR-0006); `azp` required, other mapped claims optional (ADR-0012); the API's issuers only (ADR-0004) |
-| `AuthorizationPolicy` `DENY` | the route's | `api.orders.<service>` | one per backend Service, enforced by the namespace's waypoint: `DENY` every path but the platform's open paths, from every identity but `mto-api-gateway-istio` (ADR-0007); not rendered when the team set `backendLock: "off"` |
-| `Gateway` (class `istio-waypoint`) + `ConfigMap` | the route's | `mto-api-gateway-waypoint`, `mto-api-gateway-waypoint-infra` | one per namespace with a locked API, kept while the namespace's label names it: the waypoint that enforces the lock, autoscaled (3 to 5 pods at 80 % CPU, disruption budget 1, as today); the namespace selects it with the label `istio.io/use-waypoint`, set through the `Tenant`. Not rendered for a namespace in `backendLock.existingWaypoints`, which uses that waypoint, also one in another namespace (ADR-0007) |
-| `PodMonitor` | the route's | `mto-api-gateway-waypoint` | the waypoint's metrics, as for the gateway (M23); only when `monitoring.podMonitor.enabled` |
-| `PeerAuthentication` | the route's | `api.orders.<service>` | only for a tenant in `backendLock.strictMtlsTenants`, and only with the lock on: mode `STRICT` on the pods the Service selects, so a caller outside the mesh is refused on every path (ADR-0007, M24) |
+| `AuthorizationPolicy` `DENY` | the Service's | `mto-api-gateway-lock-<service>` | one per locked backend Service, enforced by the namespace's waypoint: `DENY` every path but the platform's open paths, from every identity but `mto-api-gateway-istio` (ADR-0007). The APIs on the Service share it; its annotation `api-gateway.stakater.com/apis` names them. A request the platform refused keeps its lock. Not rendered for a Service whose every API has `backendLock: "off"` |
+| `Gateway` (class `istio-waypoint`) + `ConfigMap` | the Service's | `mto-api-gateway-waypoint`, `mto-api-gateway-waypoint-infra` | one per namespace with a locked Service, kept while the namespace's label names it: the waypoint that enforces the lock, autoscaled (3 to 5 pods at 80 % CPU, disruption budget 1, as today); the namespace selects it with the label `istio.io/use-waypoint`, set through the `Tenant`. Not rendered for a namespace in `backendLock.existingWaypoints`, which uses that waypoint, also one in another namespace (ADR-0007) |
+| `PodMonitor` | the Service's | `mto-api-gateway-waypoint` | the waypoint's metrics, as for the gateway (M23); only when `monitoring.podMonitor.enabled` |
+| `PeerAuthentication` | the Service's | `mto-api-gateway-lock-<service>` | only for a tenant in `backendLock.strictMtlsTenants`, one per locked Service: mode `STRICT` on the pods the Service selects, so a caller outside the mesh is refused on every path (ADR-0007, M24) |
 
 The allowed-API rule is rendered **only when every backend can be locked, or
 its team turned the lock off** and
@@ -447,7 +452,10 @@ spec:
 ---
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
-metadata: { name: api.orders.orders, namespace: team-a-dev }
+metadata:
+  name: mto-api-gateway-lock-orders
+  namespace: team-a-dev
+  annotations: { api-gateway.stakater.com/apis: orders }   # the APIs on this Service
 spec:
   targetRefs: [{ group: "", kind: Service, name: orders }]   # enforced by the waypoint
   action: DENY                         # another ALLOW can't widen it
@@ -461,9 +469,18 @@ spec:
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
-metadata: { name: mto-api-gateway-waypoint, namespace: team-a-dev }
+metadata:
+  name: mto-api-gateway-waypoint
+  namespace: team-a-dev
+  labels: { istio.io/waypoint-for: service }
 spec:
   gatewayClassName: istio-waypoint
+  infrastructure:
+    # Istio copies these labels, not the Gateway's, onto the Deployment and
+    # the other objects it makes; Template Operator's own labels there would
+    # make its webhook refuse their every change (no scaling, no deletion)
+    labels: { stakater.com/tenant: team-a, api-gateway.stakater.com/managed: "true" }
+    parametersRef: { group: "", kind: ConfigMap, name: mto-api-gateway-waypoint-infra }   # HPA, disruption budget
   listeners: [{ name: mesh, port: 15008, protocol: HBONE }]
 ```
 
@@ -552,13 +569,14 @@ G.19 tests a missing claim and a claim that is a single string (Q4).
 |---|---|---|
 | `Gateway` | `mto-api-gateway`, always: a reserved name, never the request's (ADR-0002) | fixed |
 | Gateway Deployment, Service, ServiceAccount | `mto-api-gateway-istio` (M3) | fixed |
-| Per-gateway objects | `mto-api-gateway-infra`, `-tls`, `-tls-extra-<n>`, `-shared-<n>`, `-internal-<n>`; the `PodMonitor` `mto-api-gateway` | ≤ 63 |
+| Per-gateway objects | `mto-api-gateway-infra`, `-tls`, `-tls-extra-<n>` (`<n>`: the host's place in the tenant's `extraHostnames`, from 1, so a refused host never moves another's Secret), `-shared-<n>`, `-internal-<n>` | ≤ 63 |
 | The request's status | `mto-api-gateway-status.<request>`, in the request's namespace | the request's name is a DNS label |
-| Per-tenant objects (child) | `mto-api-gateway-jwt`, `-strip-headers`, `-ratelimit`, `-correlation-id`, `-telemetry`, `-apis` | fixed |
+| Per-tenant objects (child) | `mto-api-gateway-jwt`, `-strip-headers`, `-ratelimit`, `-correlation-id`, `-telemetry`, `-apis`, and the `PodMonitor` `mto-api-gateway`, in the gateway's namespace | fixed |
 | The child `TemplateInstance` | `api-gateway-policy-<tenant>`, in `mto-api-gateways` | tenant ≤ 63; the parent shortens with a hash when needed |
 | The child Template | `api-gateway-policy-v<version>` (`api-gateway-policy-v1-0-0`), one per version the release ships; the team-facing `api-gateway` and `api` keep their names (ADR-0015) | fixed |
-| Per-API objects | `HTTPRoute` and ConfigMap `api.<api>` (the API's namespace, from the `api` instance); `api.<api>` (gateway's namespace), `api.<api>.<service>` (route's namespace: the lock's `AuthorizationPolicy`, and the `PeerAuthentication` when STRICT): dot-joined, so they never meet a hyphen-joined name; the `ExternalName` Service `mto-api-<api>-external` (a Service name can't have a dot) | API name ≤ 46, so `mto-api-<api>-external` fits 63; API name + Service name ≤ 240 |
-| Per backend namespace | the waypoint `Gateway` and its `PodMonitor`, both `mto-api-gateway-waypoint` | fixed |
+| Per-API objects | `HTTPRoute` and ConfigMap `api.<api>` (the API's namespace, from the `api` instance); `api.<api>` (gateway's namespace, the API's `ALLOW`), and the `ServiceEntry` and `DestinationRule` `api.<api>.external`: dot-joined, so they never meet a hyphen-joined name; the `ExternalName` Service `mto-api-<api>-external` (a Service name can't have a dot) | API name ≤ 46, so `mto-api-<api>-external` fits 63; API name + Service name ≤ 240 |
+| Per backend Service | the lock's `AuthorizationPolicy`, and its `PeerAuthentication` when STRICT, both `mto-api-gateway-lock-<service>` | ≤ 84 (a Service name is ≤ 63), of the 253 these kinds allow |
+| Per backend namespace | the waypoint `Gateway` and its `PodMonitor`, both `mto-api-gateway-waypoint`, and its ConfigMap `mto-api-gateway-waypoint-infra` | fixed |
 | Rate limit configuration | `ratelimit-config-<hash>`, the first 10 characters of the content's SHA-256 | fixed length |
 | Root-namespace objects | `mto-api-gateway-token-floor`, `mto-api-gateway-default-deny` | fixed |
 | Hostname | `*.<tenant>.<base domain>`; an API's host under it or a granted host; APIs share a host by path (ADR-0005) | DNS limits: label ≤ 63, name ≤ 253 |
@@ -566,10 +584,12 @@ G.19 tests a missing claim and a claim that is a single string (Q4).
 **Reserved names (ADR-0001).** Every object the extension renders outside its
 own namespace `mto-api-gateways` has a name that starts with `mto-api-` or
 `api.`, and carries the label `api-gateway.stakater.com/managed: "true"`.
-Today's charts use neither form, and tenants can't create objects of these
-kinds (ADR-0008). So a rendered name never matches a live object, and if one
+Today's charts use neither form. The admission policy
+`mto-api-gateway-reserved-names` refuses a tenant's object of these kinds
+with such a name, so a rendered name never matches a live object. If one
 does, the admission policy `mto-api-gateway-no-adoption` refuses the takeover
-and the preflight names the object (§9).
+and the preflight names the object (§9). The render check `reserved` keeps
+every rendered name, label and kind in this form.
 
 The parent skips a tenant whose name is not a DNS label or is longer than 63
 characters (a label value), and refuses a request whose name is not a DNS
@@ -587,24 +607,31 @@ team-a-dev/api-gateway").
 
 Every `api` instance renders `api.<api>` in its namespace: `status: ok` with
 the URL and the rule, or `status: refused` with the reason (an invalid
-parameter, or no gateway in the tenant yet).
+parameter, or no gateway in the tenant yet). `ok` says only that the request
+is valid: the tenant's child can still hold the API back (the `refused`,
+`outsideMesh` and `lockBypass` keys below). The tenant's status is the final
+answer; an API serves only when it is in `apis` there.
 
 The tenant's child renders `mto-api-gateway-apis` in the gateway's namespace:
 
 | Key | Lists |
 |---|---|
-| `apis` | each API: route, hosts, backend, the rule `api.<tenant>.<api>` |
-| `not-apis` | routes attached to the tenant gateway without the annotation, written by an admin or before admission (they serve nothing) |
-| `duplicates` | `api` instances that reuse an API name in the tenant: the oldest keeps the API, later ones are skipped |
-| `path-conflicts` | APIs on one host whose paths overlap (one equals, or is a segment prefix of, the other), and a route that is not an API on an API's host and path: none of them serves (ADR-0005) |
-| `invalid` | a backend that is not a `Service` in the route's namespace, an `ExternalName` that the extension didn't render (ADR-0014), or, for a tenant with STRICT mTLS, a Service with no selector (ADR-0007) |
-| `outside-mesh` | a route whose namespace lacks the mesh's discovery label: Istio ignores it, so it serves nothing, lock or no lock (M5). With the lock on, also a namespace without the ambient label or whose `istio.io/use-waypoint` doesn't name `mto-api-gateway-waypoint` or its `existingWaypoints` entry: the route serves nothing (ADR-0007) |
-| `lock-bypass` | a backend Service, or a pod it selects, that carries `istio.io/use-waypoint` or `istio.io/use-waypoint-namespace` (set before admission, or by an admin): its API serves nothing (ADR-0007, ADR-0008) |
-| `idle-waypoints` | a waypoint kept because the namespace's label still names it, though no locked API is left there (ADR-0007) |
-| `unlocked` | APIs whose team turned the backend lock off, and refused `"off"` settings with the reason (ADR-0007) |
-| `external` | APIs whose backend is outside the cluster, with the host and the TLS mode (ADR-0014) |
-| `unattached` | API routes the gateway didn't accept, with the reason from the route's status (G.6) |
-| `settings` | the settings in effect, and each refused value with the reason (ADR-0012) |
+| `apis` | each API that serves: its URL and operations, the rule `api.<tenant>.<api>`, a backend outside the cluster with its TLS mode (ADR-0014), and its rate limit (ADR-0004) |
+| `refused` | each API that does not serve, with the reason: an invalid parameter; an API name the tenant already uses (the oldest instance keeps it); a path that overlaps another API's on one host (ADR-0005); a route that is not an API on its host and path (it could get the API's calls); a backend that is an `ExternalName` Service the extension didn't make (ADR-0014) |
+| `notApis` | routes attached to the tenant gateway that no `api` instance made, written by an admin or before admission: no API rule allows them, so they serve nothing. A route with no host names is on every host of the gateway. A route an `api` instance made (it has the extension's label, which only Template Operator sets) is never one, also before the parent has checked its new instance |
+| `invalid` | APIs whose backend Service is missing in their namespace or lacks the port (their calls fail until it is fixed); for a tenant with STRICT mTLS, a Service with no selector (ADR-0007, G.4) |
+| `outsideMesh` | APIs whose namespace matches none of the mesh's discovery selectors (`istio.discoverySelectors`): Istio ignores their route and Service, so they serve nothing (M5); the gateway's own namespace too. With the lock on, also a namespace without the ambient label or whose `istio.io/use-waypoint` doesn't name `mto-api-gateway-waypoint` or its `existingWaypoints` entry (ADR-0007, G.4) |
+| `lockBypass` | a backend Service that carries `istio.io/use-waypoint` or `istio.io/use-waypoint-namespace` (set before admission, or by an admin): its API serves nothing (ADR-0007, ADR-0008, G.4). The pods' labels are not checked; admission refuses them (G.8) |
+| `lockNotReady` | a locked Service that Istio has not bound to its waypoint yet (its condition `istio.io/WaypointBound` is not `True`): calls to it skip the lock until Istio does. Listed, not held back: holding the API would not stop those calls (ADR-0007). Template Operator reads the Service's status again, so the line goes when Istio binds it |
+| `idleWaypoints` | a waypoint kept because the namespace's label still names it, though no locked API is left there (ADR-0007, G.4) |
+| `unlocked` | APIs whose team turned the backend lock off, and refused `"off"` settings with the reason (ADR-0007, G.4) |
+| `unattached` | API routes the gateway didn't accept, or whose references don't resolve, with the reason and message from the route's status (G.6) |
+| `settings`, `refusedSettings` | the settings in effect, and each refused value with the reason (ADR-0012) |
+
+The child reads the tenant's `HTTPRoute`s and `Service`s with a
+`namespaceSelector` on the tenant label (T7), and keeps only objects in the
+tenant's own namespaces. It takes the routes in the order of their
+`<namespace>/<name>`, so the status never changes with the order of the list.
 
 The parent refuses an extra hostname that is not a valid host name, that
 overlaps the base domain (reserved for `<tenant>.<base domain>` names, also
@@ -624,8 +651,8 @@ tenant gets the conflicting prefix. Refusals are listed under
 ## 8. Team settings (ADR-0012)
 
 A team sets these as optional parameters of its gateway request, in the same
-style as an `api` request; the child validates each value and lists each
-refused one, and the gateway keeps the default. A misspelt parameter name
+style as an `api` request; the parent checks each value, the tenant's
+status lists each refused one, and the gateway keeps the default. A misspelt parameter name
 fails the request in Template Operator (`ParameterResolutionFailed`): nothing
 new is applied and nothing is deleted, so the running gateway keeps working
 until the team fixes the name (T8). Per API, the team also sets
@@ -825,9 +852,27 @@ request.
   off by default: it also refuses a scraper outside the mesh on the
   backend's `/metrics`. A mesh pod on a pod's IP still passes. Other in-mesh
   callers of the API's paths are refused; allowing named internal callers is
-  G.17.
+  G.17. Istio sends a call past the waypoint, so past the lock, in two more
+  cases (measured on Istio 1.30.8): a headless Service, whose callers get the
+  pods' addresses (an API on one is not served, `lockBypass`), and a
+  waypoint that is missing or still starts (the Service is listed in
+  `lockNotReady` until Istio binds it). A bound waypoint with no ready pod
+  fails closed instead: other pods' calls to the namespace's Services fail,
+  the gateway's calls pass, and only the optional alert
+  (`monitoring.waypointAlert`) shows it.
+- **Template Operator renders at most 500 objects per `TemplateInstance`**
+  (its `renderedResources` limit). Two renders can reach it: the parent, with
+  one child per tenant that has a gateway, so a cluster has a little under
+  500 such tenants; and a tenant's child, with about one object per API, one
+  or two per locked Service and three per backend namespace, so a tenant has
+  a few hundred APIs. Over the limit, the render fails, and the new tenant or
+  API is not served. Splitting the parent or the child is a later story.
 - **A change of the rate limits restarts the rate limit service,** one pod at
-  a time, as today, so the change applies at once (S1). The service exports
+  a time, as today, so the change applies at once (S1). With
+  `failureModeAllow: false`, a few calls can still get `500` during the
+  restart (kind lab: 1 to 3 of 900 calls, in three runs, on a busy node; the
+  cause is not found yet). With the default, `true`, such a call passes
+  without a limit. The service exports
   no metrics, as today; observability is G.14.
 - **An internal host is a platform grant per tenant** (ADR-0009). A moved API
   keeps its internal host only after the old gateway's `Route` for it is

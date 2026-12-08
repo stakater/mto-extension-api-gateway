@@ -22,10 +22,12 @@ RESULTS = []
 
 # ---------------------------------------------------------------- helpers
 
-def kc(*args, stdin=None, check=True):
-    p = subprocess.run(["kubectl", *args], input=stdin, capture_output=True, text=True)
+def kc(*args, stdin=None, check=True, timeout=300):
+    # A timeout raises: a hung kubectl fails its check instead of stopping the run.
+    p = subprocess.run(["kubectl", *args], input=stdin, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode != 0:
-        raise RuntimeError(f"kubectl {' '.join(args)}: {p.stderr.strip()}")
+        # kubectl's own message first: a long command must never push it out of a cut report line.
+        raise RuntimeError(f"{p.stderr.strip()[-400:]} [kubectl {' '.join(args)[:160]}]")
     return p.stdout
 
 
@@ -194,7 +196,8 @@ def check_lock():
     for path in ["/healthz", "/metrics"]:
         r = req(path, pod=INTRUDER, host="-", base=svc)
         expect("Q5 AC-ISO-5", f"intruder on the open path {path}: reaches the backend",
-               r["status"] != 403 and "RBAC" not in r.get("body", ""), True, f"got {r['status']}")
+               isinstance(r["status"], int) and r["status"] != 403 and "RBAC" not in r.get("body", ""), True,
+               f"got {r['status']}")
     expect("Q5 AC-ISO-5", "the gateway reaches the backend: 200", req("/orders/v2/get", shop())["status"], 200)
     apply("""apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
@@ -215,6 +218,101 @@ spec:
         time.sleep(4)
 
 
+OLD_GW = "http://orders-old-istio.team-a-dev.svc.cluster.local"  # next to the backend, as in today's charts
+OLD_LOCK = """apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata: { name: lab.old-allow-gateway-only, namespace: team-a-dev }
+spec:
+  targetRefs: [{ group: "", kind: Service, name: orders }]
+  action: ALLOW
+  rules:
+    - to: [{ operation: { paths: ["/metrics", "/health", "/health/live", "/health/ready", "/healthz"] } }]
+    - from: [{ source: { principals: ["cluster.local/ns/team-a-dev/sa/orders-old-istio"] } }]
+"""
+
+
+def check_migration():
+    """MIG-LOCK, migration step 3.d: today's per-API lock and the new lock, side by side."""
+    svc = "http://orders.team-a-dev.svc.cluster.local"
+    apply("""apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: orders-old, namespace: team-a-dev, annotations: { networking.istio.io/service-type: ClusterIP } }
+spec:
+  gatewayClassName: istio
+  listeners: [{ name: http, port: 80, protocol: HTTP }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: lab.old-orders, namespace: team-a-dev }
+spec:
+  parentRefs: [{ name: orders-old }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /orders/v2 } }]
+      filters:
+        - { type: URLRewrite, urlRewrite: { path: { type: ReplacePrefixMatch, replacePrefixMatch: /anything/orders/v1 } } }
+      backendRefs: [{ name: orders, port: 80 }]
+""")
+    kc("wait", "--for=condition=Programmed", "gateway/orders-old", "-n", "team-a-dev", "--timeout=180s")
+    kc("rollout", "status", "deploy/orders-old-istio", "-n", "team-a-dev", "--timeout=180s")
+    new_lock = os.path.join(LAB, "manifests", "60-lock.yaml")
+
+    def old():
+        return req("/orders/v2/get", host="-", base=OLD_GW)["status"]
+
+    def new():
+        return req("/orders/v2/get", shop())["status"]
+
+    def intruder(path="/anything/orders/v1"):
+        return req(path, pod=INTRUDER, host="-", base=svc)["status"]
+
+    def until(fn, want, timeout=60):
+        """Policies reach the waypoint a few seconds late on a busy node: wait for the first result."""
+        end = time.time() + timeout
+        while True:
+            got = fn()
+            if got == want or time.time() > end:
+                return got
+            time.sleep(3)
+
+    try:
+        time.sleep(6)
+        expect("MIG-LOCK", "new lock only: the old gateway reaches the backend (not in the new lock's list)", until(old, 200), 200)
+        apply(OLD_LOCK)
+        time.sleep(6)
+        until(intruder, 403)
+        expect("MIG-LOCK", "both locks: the new gateway gets 200 (today's ALLOW doesn't refuse it)", new(), 200)
+        expect("MIG-LOCK", "both locks: the old gateway gets 200", old(), 200)
+        expect("MIG-LOCK", "both locks: intruder on the API's path: 403", intruder(), 403)
+        st = intruder("/healthz")
+        expect("MIG-LOCK", "both locks: intruder on /healthz reaches the backend", isinstance(st, int) and st != 403, True,
+               f"got {st}")
+        kc("delete", "authorizationpolicy", "api.orders.orders", "-n", "team-a-dev")
+        time.sleep(6)
+        expect("MIG-LOCK", "today's lock only: the new gateway gets 200", new(), 200)
+        expect("MIG-LOCK", "today's lock only: intruder on the API's path: 403", intruder(), 403)
+        kc("apply", "-f", new_lock)
+        kc("delete", "authorizationpolicy", "lab.old-allow-gateway-only", "-n", "team-a-dev")
+        time.sleep(6)
+        expect("MIG-LOCK", "today's lock removed: the old gateway still gets 200", until(old, 200), 200)
+        expect("MIG-LOCK", "today's lock removed: intruder on the API's path: 403", intruder(), 403)
+        # Red control: with ingress-use-waypoint, gateway traffic passes the waypoint and step 3.d is needed.
+        kc("label", "service", "orders", "-n", "team-a-dev", "istio.io/ingress-use-waypoint=true", "--overwrite")
+        time.sleep(8)
+        expect("MIG-LOCK control", "ingress-use-waypoint, new lock only: the old gateway gets 403", until(old, 403), 403)
+        expect("MIG-LOCK control", "ingress-use-waypoint, new lock only: the new gateway gets 200", new(), 200)
+        apply(OLD_LOCK)
+        time.sleep(6)
+        expect("MIG-LOCK control", "ingress-use-waypoint, both locks: the new gateway gets 403", until(new, 403), 403)
+        expect("MIG-LOCK control", "ingress-use-waypoint, both locks: the old gateway gets 403", old(), 403)
+    finally:
+        kc("label", "service", "orders", "-n", "team-a-dev", "istio.io/ingress-use-waypoint-", check=False)
+        kc("delete", "authorizationpolicy", "lab.old-allow-gateway-only", "-n", "team-a-dev", "--ignore-not-found", check=False)
+        kc("apply", "-f", new_lock, check=False)
+        kc("delete", "httproute", "lab.old-orders", "-n", "team-a-dev", "--ignore-not-found", check=False)
+        kc("delete", "gateway", "orders-old", "-n", "team-a-dev", "--ignore-not-found", check=False)
+        time.sleep(6)
+
+
 def check_bypass():
     """M21, Q21: calls that don't pass the waypoint, the documented limit."""
     ip = pod_ip("team-a-dev", "app=orders")
@@ -231,6 +329,12 @@ def check_strict():
     ip = pod_ip("team-a-dev", "app=orders")
     pod = kc("get", "pod", "-n", "team-a-dev", "-l", "app=orders", "-o", "jsonpath={.items[0].metadata.name}")
     restarts = kc("get", "pod", pod, "-n", "team-a-dev", "-o", "jsonpath={.status.containerStatuses[0].restartCount}")
+    targets = [("Service /metrics", "http://orders.team-a-dev.svc.cluster.local/metrics"),
+               ("Service API path", "http://orders.team-a-dev.svc.cluster.local/anything/x"),
+               ("pod IP", f"http://{ip}:8080/anything/x")]
+    for who, url in targets:
+        st = plain(url, OUTSIDER)
+        expect("M24", f"before STRICT: outsider on the {who} gets an answer (the URL works)", st.startswith("ERR"), False, f"got {st}")
     apply("""apiVersion: security.istio.io/v1
 kind: PeerAuthentication
 metadata: { name: api.orders.orders, namespace: team-a-dev, labels: { api-gateway.stakater.com/managed: "true" } }
@@ -240,9 +344,7 @@ spec:
 """)
     time.sleep(8)
     try:
-        for who, url in [("Service /metrics", "http://orders.team-a-dev.svc.cluster.local/metrics"),
-                         ("Service API path", "http://orders.team-a-dev.svc.cluster.local/anything/x"),
-                         ("pod IP", f"http://{ip}:8080/anything/x")]:
+        for who, url in targets:
             st = plain(url, OUTSIDER)
             expect("M24 AC-ISO-12", f"STRICT: outsider on the {who}: refused", st.startswith("ERR"), True, f"got {st}")
         expect("M24 AC-ISO-12", "STRICT: the gateway still gets 200", req("/orders/v2/get", shop())["status"], 200)
@@ -342,7 +444,7 @@ def check_any_order():
     attackers = {"no token": "", "no API role": tok("a", {"azp": "bare"}),
                  "orders2": tok("a", {"azp": "near", "allowed_apis": ["api.team-a.orders2.silver"]}),
                  "issuer b": tok("b", {"azp": "bank", "allowed_apis": ["api.team-a.orders.silver"]})}
-    leaked = {}
+    leaked, silent = {}, {}
     for round_ in range(3):
         for kind, name in names:
             kc("delete", kind, name, "-n", "team-a-dev", check=False)
@@ -359,12 +461,15 @@ def check_any_order():
             counts = json.loads(out.strip().splitlines()[-1])["counts"]
             if "200" in counts:
                 leaked[f"{who}, round {round_ + 1}"] = counts
+            if not {"401", "403"} & set(counts):
+                silent[f"{who}, round {round_ + 1}"] = counts
     expect("AC-AUTH-7 #10", "3 shuffled apply orders, 4 attackers, 50 calls each: never a 200", leaked, {})
+    expect("AC-AUTH-7 #10", "... and each attacker reached the policy (a 401 or 403) in every round", silent, {})
     time.sleep(5)
     expect("AC-AUTH-7", "after the applies, the allowed caller gets 200", req("/orders/v2/get", shop())["status"], 200)
 
 
-def rl_loaded(limit_line="tier.azp"):
+def rl_loaded():
     ip = pod_ip("mto-api-gateways", "app=ratelimit")
     return kc("exec", "-n", OUTSIDER[0], OUTSIDER[1], "--", "python3", "-c",
               f"import urllib.request,re;t=urllib.request.urlopen('http://{ip}:6070/rlconfig',timeout=5).read().decode();"
@@ -395,27 +500,23 @@ def check_ratelimit_reload():
 
 
 CHECKS = [check_baseline, check_issuers, check_query_token, check_headers, check_paths, check_closed_rule,
-          check_rate_limits, check_fail_open, check_lock, check_bypass, check_strict, check_metrics,
+          check_rate_limits, check_fail_open, check_lock, check_migration, check_bypass, check_strict, check_metrics,
           check_mesh_caller_to_gateway, check_floor_change, check_unreachable_issuer, check_external,
           check_any_order, check_ratelimit_reload]
 
 
-def main():
+def args():
+    """--istio, --only and --skip, as both suites take them."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--istio", default=os.environ.get("ISTIO_VERSION", "unknown"))
     ap.add_argument("--only", default="")
     ap.add_argument("--skip", default="")
     a = ap.parse_args()
-    only = set(filter(None, a.only.split(",")))
-    skip = set(filter(None, a.skip.split(",")))
-    checks = list(CHECKS)
-    if kc("get", "crd", "templates.templates.v2.stakater.com", check=False):
-        sys.path.insert(0, HERE)
-        import to_checks
-        to_checks.use(sys.modules[__name__])
-        checks += to_checks.CHECKS
-    else:
-        record("NOTE", "T4 T6 T7 T10", "Template Operator checks skipped: Template Operator is not installed (TO_SRC)")
+    return a.istio, set(filter(None, a.only.split(","))), set(filter(None, a.skip.split(",")))
+
+
+def run(checks, only, skip, title, base):
+    """Run the checks, write STATE/<base>.md (a partial run writes its own file, never the full results), exit."""
     for c in checks:
         name = c.__name__.replace("check_", "")
         if (only and name not in only) or name in skip:
@@ -426,9 +527,10 @@ def main():
         except Exception as e:  # a broken check is a failure, never a silent pass
             record("FAIL", name, "the check itself failed", str(e)[:200])
     os.makedirs(STATE, exist_ok=True)
-    path = os.path.join(STATE, f"results-{a.istio}.md")
+    part = ("-only-" + "-".join(sorted(only))) if only else ""
+    path = os.path.join(STATE, f"{base}{part}.md")
     with open(path, "w") as f:
-        f.write(f"# G.19 lab results, Istio {a.istio}, {time.strftime('%Y-%m-%d %H:%M')}\n\n")
+        f.write(f"# {title}, {time.strftime('%Y-%m-%d %H:%M')}\n\n")
         f.write("| Result | Row | Check | Detail |\n|---|---|---|---|\n")
         for s, row, check, detail in RESULTS:
             cell = detail.replace("|", "/").replace("<", "&lt;").replace(">", "&gt;")
@@ -436,6 +538,29 @@ def main():
     fails = sum(1 for r in RESULTS if r[0] == "FAIL")
     print(f"\n{len(RESULTS)} results, {fails} failed; written to {path}")
     sys.exit(1 if fails else 0)
+
+
+def main():
+    istio, only, skip = args()
+    # These checks write the shapes of design §3 by hand. On a lab with the chart (lab.sh chart), its admission
+    # policies refuse such objects, and the Multi-Tenant Operator refuses the checks' namespaces: every check would
+    # fail on its setup. Say so once, and run nothing.
+    blockers = [what for what, found in (
+        ("the chart's admission policies", kc("get", "validatingadmissionpolicy", "mto-api-gateway-rendered-only", "--ignore-not-found")),
+        ("the Multi-Tenant Operator", kc("get", "crd", "tenants.tenantoperator.stakater.com", "--ignore-not-found"))) if found.strip()]
+    if blockers:
+        sys.exit(f"lab.sh test runs on a lab without {' and '.join(blockers)}: run it on a new lab (lab.sh up), "
+                 "before lab.sh chart. On this lab, run lab.sh chart-test.")
+    checks = list(CHECKS)
+    # Only a missing CRD skips the suite; any other kubectl error fails the run.
+    if kc("get", "crd", "templates.templates.v2.stakater.com", "--ignore-not-found"):
+        sys.path.insert(0, HERE)
+        import to_checks
+        to_checks.use(sys.modules[__name__])
+        checks += to_checks.CHECKS
+    else:
+        record("NOTE", "T4 T6 T7 T10", "Template Operator checks skipped: Template Operator is not installed (TO_SRC)")
+    run(checks, only, skip, f"G.19 lab results, Istio {istio}", f"results-{istio}")
 
 
 if __name__ == "__main__":

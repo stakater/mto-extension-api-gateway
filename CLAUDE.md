@@ -19,16 +19,19 @@ It reuses the shape of `stakater/mto-extension-vault-enterprise`: a bootstrap
 chart, Template Operator v2 objects, the parent fan-out of one child per
 `Tenant` (ADR-0001, ADR-0013).
 
-## Status: walking skeleton, render-tested only
+## Status: drop 1 for a pilot, render-tested and lab-tested
 
-G.1 is built on the code branch (`feat/g1-bootstrap-chart`, PR #14, stacked on
-the design branch): the bootstrap chart
-(`charts/mto-extension-api-gateway-bootstrap`) publishes the `api-gateway`
-Template, and a team's request renders its tenant's `Gateway` in the team's
-namespace. The next stories, in order, are in
-`docs/roadmap.md`: the kind spike (G.19) first, then the harness (G.20) and
-the baseline. **G.0, the OpenShift spike, is not done.** Nothing is proven on
-a cluster yet, and no chart is released before G.19 and G.0.
+Drop 1 is built on the code branch `feat/drop1-test-release` (from the design
+branch `design/review-gaps-and-versions` and the G.1 chart): the bootstrap
+chart (`charts/mto-extension-api-gateway-bootstrap`) publishes the
+`api-gateway` and `api` Templates, makes one policy child per tenant (token
+check, header strip filter, one ALLOW per API, optional passthrough Routes),
+and renders the root-namespace token floor and default deny and the request
+admission policies. The drops are in `docs/roadmap.md`. It passes
+`make verify` and the kind lab (`hack/lab/lab.sh chart-test`).
+**G.0, the OpenShift spike, is not done**: `docs/test-cluster.md` and
+`hack/test-cluster/smoke-test.sh` try drop 1 on an OpenShift test cluster.
+Nothing is released.
 
 `make verify` gates every PR: markdownlint, relative links, the method checks
 in `hack/check_method.py` and their tests. On the code branch, from G.1, it
