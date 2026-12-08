@@ -781,7 +781,7 @@ must_fail() { # must_fail <label> <expected error text> <helm args...>
   if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" "$@" > /dev/null 2> "$WORK/schema.err"; then
     schema_ok=1; schema_msg="$schema_msg $label rendered;"
   elif ! grep -qF -- "$want" "$WORK/schema.err"; then
-    schema_ok=1; schema_msg="$schema_msg $label failed for another reason: $(grep -v '^$' "$WORK/schema.err" | grep -v 'Use --debug' | tail -1);"
+    schema_ok=1; schema_msg="$schema_msg $label failed for another reason: $(grep -v '^$' "$WORK/schema.err" | grep -v 'Use --debug' | tail -1 || true);"
   fi
 }
 V=(-f "$VALUES")
@@ -861,10 +861,10 @@ must_fail "a trust domain with a slash" "istio.trustDomain" "${V[@]}" --set isti
 if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" > /dev/null 2> "$WORK/schema.err"; then
   schema_ok=1; schema_msg="$schema_msg no PodMonitor API rendered;"
 elif ! grep -qF "no PodMonitor API (monitoring.coreos.com/v1" "$WORK/schema.err"; then
-  schema_ok=1; schema_msg="$schema_msg no PodMonitor API failed for another reason: $(grep -v '^$' "$WORK/schema.err" | tail -1);"
+  schema_ok=1; schema_msg="$schema_msg no PodMonitor API failed for another reason: $(grep -v '^$' "$WORK/schema.err" | tail -1 || true);"
 fi
 if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" --set monitoring.podMonitor.enabled=false > /dev/null 2> "$WORK/schema.err"; then
-  schema_ok=1; schema_msg="$schema_msg the PodMonitor off, with no PodMonitor API, does not render: $(grep -v '^$' "$WORK/schema.err" | tail -1);"
+  schema_ok=1; schema_msg="$schema_msg the PodMonitor off, with no PodMonitor API, does not render: $(grep -v '^$' "$WORK/schema.err" | tail -1 || true);"
 fi
 check schema "$schema_ok" "$schema_msg"
 
@@ -978,7 +978,7 @@ ClusterRoleBinding mto-api-gateway-preflight: ClusterRole/mto-api-gateway-prefli
 EOF
 rbac_dump "$WORK/bootstrap-team.yaml" | LC_ALL=C sort > "$WORK/rbac.got"
 if ! diff "$WORK/rbac.want" "$WORK/rbac.got" > "$WORK/rbac.diff"; then
-  rbac_ok=1; rbac_msg="$rbac_msg RBAC differs from the expected list: $(grep '^[<>]' "$WORK/rbac.diff" | head -4 | tr '\n' ' ')"
+  rbac_ok=1; rbac_msg="$rbac_msg RBAC differs from the expected list: $(grep '^[<>]' "$WORK/rbac.diff" | head -4 | tr '\n' ' ' || true)"
 fi
 check rbaccover "$rbac_ok" "$rbac_msg"
 
@@ -1175,12 +1175,12 @@ adm_msg=""
 if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" > /dev/null 2> "$WORK/novap.err"; then
   adm_msg="$adm_msg renders without the admission API;"
 elif ! grep -q "has no ValidatingAdmissionPolicy API" "$WORK/novap.err"; then
-  adm_msg="$adm_msg without the admission API it fails for another reason: $(grep -v '^$' "$WORK/novap.err" | tail -1);"
+  adm_msg="$adm_msg without the admission API it fails for another reason: $(grep -v '^$' "$WORK/novap.err" | tail -1 || true);"
 fi
 # What the policies do: every case of admission-cases.yaml, run with the API
 # server's CEL code (hack/vap-eval). Then a broken policy must fail a case.
 if ! "$WORK/vap-eval" -policies "$WORK/bootstrap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > "$WORK/vap-eval.out" 2>&1; then
-  adm_msg="$adm_msg cases: $(grep -v '^PASS' "$WORK/vap-eval.out" | head -3 | tr '\n' ' ')"
+  adm_msg="$adm_msg cases: $(grep -v '^PASS' "$WORK/vap-eval.out" | head -3 | tr '\n' ' ' || true)"
 fi
 n_cases=$(grep -c '^PASS' "$WORK/vap-eval.out" || true)
 want_cases=$("$YQ" e '.cases | length' "$FIXTURES/admission-cases.yaml")
@@ -1283,7 +1283,7 @@ settings_cases "$SETTINGS_TPL" "$WORK/settings-cases.yaml"
 n_want=$("$YQ" e '.cases | length' "$FIXTURES/settings-cases.yaml")
 n_pass=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-cases.yaml" | wc -l | tr -d ' ')
 if [ "$n_pass" != "$n_want" ]; then
-  set_msg="$set_msg cases: $n_pass of $n_want pass: $( { grep '^RENDER' "$WORK/settings-cases.yaml" || true; per_doc 'select(.kind == "ConfigMap" and .data.result != "PASS") | .data.name + ": " + .data.result' "$WORK/settings-cases.yaml"; } | head -3 | tr '\n' ' ')"
+  set_msg="$set_msg cases: $n_pass of $n_want pass: $( { grep '^RENDER' "$WORK/settings-cases.yaml" || true; per_doc 'select(.kind == "ConfigMap" and .data.result != "PASS") | .data.name + ": " + .data.result' "$WORK/settings-cases.yaml"; } | head -3 | tr '\n' ' ' || true)"
 fi
 sed 's/(gt (len $items) 5)/(gt (len $items) 6)/' "$SETTINGS_TPL" > "$WORK/settings-mut.tpl"
 settings_cases "$WORK/settings-mut.tpl" "$WORK/settings-mut.yaml"
@@ -1800,7 +1800,7 @@ apis_cm "$WORK/bl-nosel.yaml" refused | grep -x "team-a-dev/orders: the Service 
 cat "$WORK/bl-strict.yaml" "$WORK/bl-strict-b.yaml" > "$WORK/bl-crs.yaml"
 want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io)/")))' "$WORK/bl-crs.yaml")
 { (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_crd" "$CRDS" "$WORK/bl-crs.yaml") > "$WORK/bl-crd.out" 2>&1 && grep -q "^OK $want_crd " "$WORK/bl-crd.out"; } \
-  || bl_msg="$bl_msg the STRICT renders fail the CRDs: $(tr '\n' ' ' < "$WORK/bl-crd.out" | cut -c1-300);"
+  || bl_msg="$bl_msg the STRICT renders fail the CRDs: $(tr '\n' ' ' < "$WORK/bl-crd.out" | cut -c1-300 || true);"
 # The team's "off": no lock for a Service only its API names; a Service
 # another request locks stays locked.
 apis_off=$(param_of "$ti_a" apis | "$YQ" -p=json -o=json -I=0 '(.[] | select(.name == "rloff" or .name == "xv2") | .backendLock) = "off"')
@@ -1918,7 +1918,7 @@ fi
 if command -v promtool > /dev/null; then
   "$YQ" e 'select(.kind == "PrometheusRule") | .spec' "$WORK/bootstrap-alert.yaml" > "$WORK/rules.yaml"
   cp "$FIXTURES/waypoint-alert-test.yaml" "$WORK/"
-  (cd "$WORK" && promtool test rules waypoint-alert-test.yaml) > "$WORK/promtool.out" 2>&1 || al_msg="$al_msg promtool: $(grep -m1 -A3 FAILED "$WORK/promtool.out" | tr '\n' ' ');"
+  (cd "$WORK" && promtool test rules waypoint-alert-test.yaml) > "$WORK/promtool.out" 2>&1 || al_msg="$al_msg promtool: $(grep -m1 -A3 FAILED "$WORK/promtool.out" | tr '\n' ' ' || true);"
 else
   echo "note alerts: promtool is not installed, so the alert's logic did not run"
 fi
@@ -2141,16 +2141,16 @@ pf_run() { # pf_run <render> [fail]
 out=$(pf_run "$WORK/bootstrap-narrow.yaml") && rc=0 || rc=$?
 got=$(printf '%s\n' "$out" | grep '^tenant ' | csv || true)
 [ "$rc" = 1 ] && [ "$got" = "tenant team-a: the gateway request team-a-dev/api-gateway names version 1.0.0,tenant (none): the gateway request team-g-dev/second names version (none)" ] \
-  || pf_msg="$pf_msg the script with only 1.1.0 allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)];"
+  || pf_msg="$pf_msg the script with only 1.1.0 allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240 || true)];"
 printf '%s\n' 'team-a-dev|api-gateway|1.0.0' 'team-c-dev|api-gateway|1.1.0' > "$WORK/pf-rows-ok.txt"
 out=$(env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$WORK/bootstrap.yaml" ALLOWED)" QUERY="$QUERY_JOB" TENANT_LABEL="$(job_env "$WORK/bootstrap.yaml" TENANT_LABEL)" \
   STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows-ok.txt" sh "$WORK/preflight.sh" 2>&1) && rc=0 || rc=$?
-[ "$rc" = 0 ] || pf_msg="$pf_msg the script with every version allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)];"
+[ "$rc" = 0 ] || pf_msg="$pf_msg the script with every version allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200 || true)];"
 # No gateway request at all (a first install): it passes.
 : > "$WORK/pf-rows-none.txt"
 out=$(env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$WORK/bootstrap.yaml" ALLOWED)" QUERY="$QUERY_JOB" TENANT_LABEL="$(job_env "$WORK/bootstrap.yaml" TENANT_LABEL)" \
   STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows-none.txt" sh "$WORK/preflight.sh" 2>&1) && rc=0 || rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^preflight passed' || pf_msg="$pf_msg the script with no request gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)];"
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^preflight passed' || pf_msg="$pf_msg the script with no request gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200 || true)];"
 out=$(pf_run "$WORK/bootstrap.yaml" fail) && rc=0 || rc=$?
 [ "$rc" != 0 ] || pf_msg="$pf_msg the script passes when kubectl fails;"
 sc=$("$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec | (.securityContext.runAsNonRoot | tostring) + " " + (.containers[0].securityContext.readOnlyRootFilesystem | tostring) + " " + (.containers[0].securityContext.allowPrivilegeEscalation | tostring)' "$WORK/bootstrap.yaml")
@@ -2171,7 +2171,7 @@ ROUTEAPI=route.openshift.io/v1/Route
 if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" -f "$VALUES" -f "$FIXTURES/entry-values.yaml" > /dev/null 2> "$WORK/entry-noroute.err"; then
   en_msg="$en_msg the grants render on a cluster with no Route API;"
 elif ! grep -qF "but the cluster has no Route API" "$WORK/entry-noroute.err"; then
-  en_msg="$en_msg no Route API: another error [$(grep -v '^$' "$WORK/entry-noroute.err" | tail -1)];"
+  en_msg="$en_msg no Route API: another error [$(grep -v '^$' "$WORK/entry-noroute.err" | tail -1 || true)];"
 fi
 bootstrap "$WORK/bootstrap-entry.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml"
 bootstrap "$WORK/bootstrap-entry-certs.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set gateway.tls.certManager.issuerRef.name=platform-ca
@@ -2231,7 +2231,7 @@ got=$(K=team-a.internalHosts "$YQ" e "select(.metadata.name == \"$RELEASE-skippe
 grep -qF "$BASE: inside the base domain $BASE" <<< "$got" || en_msg="$en_msg internal host equal to the base domain: [$got];"
 for k in team-b.entry team.entry team-b.hostnames; do
   case "$k" in team-b.hostnames) got=$(grep -c 'shared host\|internal host' <<< "$(en_skip "$k")" || true) ;; *) got=$(grep -c . <<< "$(en_skip "$k")" || true) ;; esac
-  [ "$got" = 0 ] || en_msg="$en_msg unexpected $k [$(en_skip "$k" | head -1)];"
+  [ "$got" = 0 ] || en_msg="$en_msg unexpected $k [$(en_skip "$k" | head -1 || true)];"
 done
 got=$("$YQ" e -o=json -I=0 'select(.kind == "Template" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "sharedPathsOf" or .name == "internalHostsOf") | {(.name): .value}' "$WORK/parent-entry.yaml" | csv)
 [ "$got" = '{"sharedPathsOf":{"team-a":{"front.example.com":["/orders","/payments"]},"team-b":{"front.example.com":["/billing","/shop","/orders-v2"],"whole.example.com":["/"]}}},{"internalHostsOf":{"team-a":["orders-team-a.apps.cluster.example.com"],"team-b":["billing-team-b.apps.cluster.example.com"]}}' ] \
@@ -2318,7 +2318,7 @@ for want in "team-b-dev|billadmin|path /orders/x on the shared host front.exampl
             "team-a-dev|a-inner|the parameter internalHost is not supported by this release of the API gateway" \
             "team-a-dev|a-front|host \"front.example.com\" is not one of tenant team-a's host names (*.team-a.$BASE, api.team-a.example.org)"; do
   IFS='|' read -r ns name text <<< "$want"
-  grep -qF -- "$text" <<< "$(en_reason "$ns" "$name")" || en_msg="$en_msg $ns/$name reason [$(en_reason "$ns" "$name" | cut -c1-160)];"
+  grep -qF -- "$text" <<< "$(en_reason "$ns" "$name")" || en_msg="$en_msg $ns/$name reason [$(en_reason "$ns" "$name" | cut -c1-160 || true)];"
 done
 got=$(for n in billing inner both; do "$YQ" e "select(.kind == \"HTTPRoute\") | (\"$n=\" + (.spec.hostnames | join(\" \")))" "$E/api/team-b-dev.$n.yaml"; done | csv)
 [ "$got" = "billing=front.example.com,inner=billing-team-b.apps.cluster.example.com,both=both.team-b.$BASE billing-team-b.apps.cluster.example.com" ] || en_msg="$en_msg route host names [$got];"
@@ -2362,7 +2362,7 @@ grep -qF "team-b-dev/both: the route team-b-dev/sneak, which no api instance mad
 cat "$TB" "$E/api.yaml" "$CB" "$E/child-routes/api-gateway-policy-team-b.yaml" > "$WORK/entry-crs.yaml"
 want_n=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|route\.openshift\.io)/")))' "$WORK/entry-crs.yaml")
 (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_n" "$CRDS" "$WORK/entry-crs.yaml") > "$WORK/entry-crd.out" 2>&1 && grep -q "^OK $want_n " "$WORK/entry-crd.out" \
-  || en_msg="$en_msg CRD validation: $(grep -v '^OK' "$WORK/entry-crd.out" | head -2 | tr '\n' ' ')"
+  || en_msg="$en_msg CRD validation: $(grep -v '^OK' "$WORK/entry-crd.out" | head -2 | tr '\n' ' ' || true)"
 # 1.2.0 with no grant: every tenant's objects are 1.1.0's, but the version.
 "$YQ" e '(.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway") | .spec.parameters[] | select(.name == "version" and .value == "1.0.0") | .value) = "1.2.0"' "$PARAMS" > "$WORK/params-all12.yaml"
 render "$WORK/parent.yaml.tpl" "$WORK/parent.yaml.ti" "$WORK/parent-all12.yaml" -resolved "$WORK/params-all12.yaml"
@@ -2397,7 +2397,7 @@ done
 # The Route policy with the shared and internal hosts (entry-admission-cases.yaml).
 to_sa_e=$(per_doc 'select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and .metadata.name != "mto-api-gateway-preflight") | .subjects[] | "system:serviceaccount:" + .namespace + ":" + .name' "$WORK/bootstrap-entry.yaml" | LC_ALL=C sort -u)
 if ! "$WORK/vap-eval" -policies "$WORK/bootstrap-entry.yaml" -cases "$FIXTURES/entry-admission-cases.yaml" -to "$to_sa_e" > "$WORK/vap-eval-entry.out" 2>&1; then
-  en_msg="$en_msg admission: $(grep -v '^PASS' "$WORK/vap-eval-entry.out" | head -3 | tr '\n' ' ')"
+  en_msg="$en_msg admission: $(grep -v '^PASS' "$WORK/vap-eval-entry.out" | head -3 | tr '\n' ' ' || true)"
 fi
 [ "$(grep -c '^PASS' "$WORK/vap-eval-entry.out" || true)" = "$("$YQ" e '.cases | length' "$FIXTURES/entry-admission-cases.yaml")" ] || en_msg="$en_msg not every entry admission case passed;"
 sed "s/? \[variables.genLabel + '.' + \"apps.cluster.example.com\"\] :/? [] :/" "$WORK/bootstrap-entry.yaml" > "$WORK/bootstrap-entry-mut.yaml"
@@ -2440,7 +2440,7 @@ fp=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" and .spec.failurePolic
 # sc_run <chart> <cases> <out>: every case must pass.
 sc_run() {
   if ! "$WORK/vap-eval" -policies "$1" -cases "$2" -to "$to_sa" > "$3" 2>&1; then
-    sc_msg="$sc_msg $(basename "$2"): $(grep -v '^PASS' "$3" | head -3 | tr '\n' ' ')"
+    sc_msg="$sc_msg $(basename "$2"): $(grep -v '^PASS' "$3" | head -3 | tr '\n' ' ' || true)"
   fi
   [ "$(grep -c '^PASS' "$3" || true)" = "$("$YQ" e '.cases | length' "$2")" ] || sc_msg="$sc_msg not every case of $(basename "$2") passed;"
 }
@@ -2505,9 +2505,9 @@ pc_run() { # pc_run <db> <forbid> <out> [tenant]: prints the exit code
 rc=$(pc_run db.json "" "$WORK/precheck.out")
 [ "$rc" = 1 ] || sc_msg="$sc_msg tenant-precheck.sh on db.json: exit $rc, want 1 ($(tail -1 "$WORK/precheck.out"));"
 cut -d: -f1 "$WORK/precheck.out" | LC_ALL=C sort -u > "$WORK/precheck.got"
-same "$WORK/precheck.got" "$FIXTURES/precheck/want.txt" || sc_msg="$sc_msg tenant-precheck.sh on db.json: $(diff "$WORK/precheck.got" "$FIXTURES/precheck/want.txt" | grep '^[<>]' | head -3 | tr '\n' ' ');"
+same "$WORK/precheck.got" "$FIXTURES/precheck/want.txt" || sc_msg="$sc_msg tenant-precheck.sh on db.json: $(diff "$WORK/precheck.got" "$FIXTURES/precheck/want.txt" | grep '^[<>]' | head -3 | tr '\n' ' ' || true);"
 rc=$(pc_run db-clean.json "" "$WORK/precheck-clean.out")
-[ "$rc" = 0 ] || sc_msg="$sc_msg tenant-precheck.sh on db-clean.json: exit $rc, want 0 ($(head -2 "$WORK/precheck-clean.out" | tr '\n' ' '));"
+[ "$rc" = 0 ] || sc_msg="$sc_msg tenant-precheck.sh on db-clean.json: exit $rc, want 0 ($(head -2 "$WORK/precheck-clean.out" | tr '\n' ' ' || true));"
 rc=$(pc_run db-clean.json secrets "$WORK/precheck-forbid.out")
 [ "$rc" = 2 ] || sc_msg="$sc_msg tenant-precheck.sh when it may not read secrets: exit $rc, want 2;"
 rc=$(pc_run db-clean.json "" "$WORK/precheck-nobody.out" team-nobody)
@@ -2548,7 +2548,7 @@ rc=0
 PRECHECK_DB="$WORK/db-domain.json" PRECHECK_FORBID="" PRECHECK_DISCOVERY_FAIL="" OC="$FIXTURES/precheck/oc" TENANT=team-x BASE_DOMAIN=apis.example.com CLUSTER_DOMAIN=corp.example.internal \
   VS_GATEWAYS="$PC_VSG" INGRESS_CLASSES="$PC_CLASSES" EXTRA_KEYS="$PC_KEYS" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh" > "$WORK/precheck-domain.out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && [ "$(cut -d: -f1 "$WORK/precheck-domain.out" | tr '\n' ' ')" = "ServiceEntry corp/domain-label-ns ServiceEntry team-b-dev/domain-cd ServiceEntry team-b-dev/domain-pod ServiceEntry team-b-dev/domain-short " ] ||
-  sc_msg="$sc_msg tenant-precheck.sh with CLUSTER_DOMAIN corp.example.internal: exit $rc, $(head -3 "$WORK/precheck-domain.out" | tr '\n' ' '), want only the ServiceEntries corp/domain-label-ns and team-b-dev/domain-cd, domain-pod and domain-short;"
+  sc_msg="$sc_msg tenant-precheck.sh with CLUSTER_DOMAIN corp.example.internal: exit $rc, $(head -3 "$WORK/precheck-domain.out" | tr '\n' ' ' || true), want only the ServiceEntries corp/domain-label-ns and team-b-dev/domain-cd, domain-pod and domain-short;"
 # Mutations of tenant-precheck.sh: each must change what it lists on db.json,
 # list something of db-clean.json, or not exit with 2 when discovery fails
 # on db.json.
@@ -2662,7 +2662,7 @@ pc_mut own-pod 's/(((\["svc", "pod"\] + /(((["svc"] + /'
 pc_mut own-domain 's/(((\["svc", "pod"\] + (\$svc\[5:\] | split(".")))/(((["svc", "pod"])/'
 pc_mut own-last 's/(\$svc\[5:\] | split("."))) | index(\[\$ns\])/($svc[5:] | split(".") | .[-1:])) | index([$ns])/'
 pc_mut se-svc-short-vs 's/(\$se and (\["svc", "pod"\] | map(/(true and (["svc", "pod"] | map(/'
-pc_mut se-short-vs 's/(\$se and (\$h | split(".")) as \$p/(true and ($h | split(".")) as $p/'
+pc_mut se-short-vs 's/(\$se and ((\$h | split(".")) as \$p/(true and (($h | split(".")) as $p/'
 pc_mut se-cd-nodot 's/(\$h | endswith(\$svc\[4:\]))/($h | endswith($svc[5:]))/'
 pc_mut se-last-one 's/(\$p | length) >= 2 and \$p\[-1\]/($p | length) >= 1 and $p[-1]/'
 pc_mut hd-len 's/(\$p | length) == 2 and (\$hs/($p | length) >= 2 and ($hs/'
@@ -2679,8 +2679,8 @@ pc_mut gwsel-contains 's/| all(. == null or startswith("mto-api-")))/| all(. == 
 pc_mut pol-svc-contains 's/or (.kind == "Service" and ((.name \/\/ "") | startswith("mto-api-"))))/or (.kind == "Service" and ((.name \/\/ "") | contains("mto-api-"))))/'
 pc_mut names-token-sa 's/\["kubernetes.io\/service-account.name"\] \/\/ "") | startswith("mto-api-"))))/["kubernetes.io\/service-account.name"] \/\/ "") | true)))/'
 pc_mut hd-svcpath-two 's/as \$q | (\$q | length) == 2 and/as $q | ($q | length) >= 2 and/'
-pc_mut hd-svc 's/(endswith(\$svc) and (rtrimstr/(false and (rtrimstr/'
-pc_mut se-short-off 's/(\$se and (\$h | split(".")) as \$p/(false and ($h | split(".")) as $p/'
+pc_mut hd-svc 's/(endswith(\$svc) and ((rtrimstr/(false and ((rtrimstr/'
+pc_mut se-short-off 's/(\$se and ((\$h | split(".")) as \$p/(false and (($h | split(".")) as $p/'
 pc_mut se-short-own 's/ and \$p\[-1\] != \$ns and/ and/'
 pc_mut se-short-two 's/(\$p | length) >= 2/($p | length) >= 3/'
 pc_mut se-last-two 's/(\$p | length) >= 2 and \$p\[-1\]/($p | length) == 2 and $p[-1]/'
@@ -2842,7 +2842,7 @@ sc_sed identity-old-sa-field "/name: oldPodIds/,/name: identityBad/{/has(oldObje
 # one left out of the keys of other-tenants, and the cluster out of
 # tenant-policies'.
 gw_keys=$(sed -n '/name: mayReachGateway/,/name: gateways/p' "$WORK/bootstrap-scope.yaml" | grep -o 'k in \[[^]]*\]' | head -1 | grep -o '"[^"]*"' | tr -d '"' || true)
-[ "$(printf '%s\n' "$gw_keys" | grep -c .)" = 20 ] || sc_msg="$sc_msg other-tenants: $(printf '%s\n' "$gw_keys" | grep -c .) gateway pod label keys, want 20;"
+[ "$(printf '%s\n' "$gw_keys" | grep -c .)" = 20 ] || sc_msg="$sc_msg other-tenants: $(printf '%s\n' "$gw_keys" | grep -c . || true) gateway pod label keys, want 20;"
 for k in $gw_keys; do
   sc_sed "gw-key-${k//[\/.]/-}" "/name: mayReachGateway/,/name: gateways/{s|\[\"$k\",|[|;s|,\"$k\"\([],]\)|\1|;}"
 done

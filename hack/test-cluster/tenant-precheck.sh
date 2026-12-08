@@ -110,8 +110,8 @@ VS_HOST_BAD='def vshostbad($ns; $se): ascii_downcase as $h | (((["svc", "pod"] +
    (($h | .[1:]) as $r | ($r | endswith($svc)) or ($svc | endswith($r)))) or
   ($se and ($h | endswith($svc[4:])) and (($h | endswith("." + $ns + $svc)) and $own | not)) or
   ($se and (["svc", "pod"] | map(. as $k | ($svc[5:] | split(".")) as $c | range(0; $c | length) | "." + ([$k] + $c[0:.] | join("."))) | any(. as $t | $h | endswith($t)))) or
-  ($se and ($h | split(".")) as $p | ($p | length) >= 2 and $p[-1] != $ns and
-   (($tns | index([$p[-1]])) != null or $p[-1] == $tenant or ($p[-1] | startswith($tenant + "-"))));
+  ($se and (($h | split(".")) as $p | ($p | length) >= 2 and $p[-1] != $ns and
+   (($tns | index([$p[-1]])) != null or $p[-1] == $tenant or ($p[-1] | startswith($tenant + "-")))));
   def private: .metadata.namespace as $n | (.spec.exportTo // []) | length > 0 and index(["*"]) == null and (index(["~"]) != null or all(. == "." or . == $n));'
 for n in $nss; do
   # Every Gateway API object, EnvoyFilter, Istio Gateway, WasmPlugin and
@@ -289,7 +289,7 @@ if [ -n "$se" ]; then
     [$sv[0].items[] | select(mine and .spec.type == "ExternalName") | .metadata.name | ascii_downcase] as $xn |
     .items[] | select(mine | not) | select((.spec.hosts // []) | any(ascii_downcase | split(".") as $p |
       (($p | length) == 2 and ($hs | index([$p[1]])) != null) or (($p | length) == 1 and ($xn | index([$p[0]])) != null) or
-      (endswith($svc) and (rtrimstr($svc) | split(".")) as $q | ($q | length) == 2 and ($hs | index([$q[1]])) != null))) |
+      (endswith($svc) and ((rtrimstr($svc) | split(".")) as $q | ($q | length) == 2 and ($hs | index([$q[1]])) != null)))) |
     "ServiceEntry \(.metadata.namespace)/\(.metadata.name): a host that the tenant'"'"'s pods may call for one of its headless or ExternalName Services; ztunnel tries it before it asks the cluster DNS"'
 fi
 
