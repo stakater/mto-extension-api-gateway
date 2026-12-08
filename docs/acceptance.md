@@ -191,6 +191,40 @@ names no listed waypoint is reported as `outside-mesh`. When `team-a-dev`'s
 last locked API is deleted, its waypoint stays while the label names it, and
 is listed under `idle-waypoints`.
 
+**AC-ISO-15 — A chart for some tenants leaves the other tenants alone.**
+*(R+L)* The chart has `tenants.mode: list`, and only `team-a` is listed. In a
+namespace of `team-b` (not listed), the cluster admin and a GitOps service
+account may create these objects, and one of them may change each:
+
+- a `Gateway`, an `HTTPRoute` and an `EnvoyFilter`;
+- an Istio `Gateway` for `team-b`'s own pods;
+- an `AuthorizationPolicy` for the whole namespace;
+- a `Deployment` whose pods get a sidecar.
+
+The same in a namespace of `team-a` is refused, with the reason. In `team-b`'s
+namespace, a GitOps service account may make a `Route` for
+`orders.team-b.apis.example.com`, but not for
+`orders.team-a.apis.example.com`. A gateway that `team-b` makes itself serves
+calls. In `team-b`'s namespaces, these stay refused:
+
+- an object of the extension's kinds named `mto-api-*`;
+- a workload that runs as a service account `mto-api-*` or has a
+  gateway-name label `mto-api-*`, and a token for such a service account;
+- an Istio `Gateway` whose selector may match `team-a`'s gateway pods;
+- a `VirtualService` for the mesh that matches the Services of other
+  namespaces, unless it is exported only to its own namespace, or to none;
+- a `ServiceEntry` that matches them, has a host under another namespace's
+  `.svc` domain, or has a short name of such a host, whatever its
+  `exportTo`;
+- a `ServiceEntry` exported by name to `team-a`'s namespaces;
+- a route whose parent is `team-a`'s gateway Service;
+- what istiod would make with the gateway's names or identity;
+- a `Gateway` for which istiod would make such names, for example a
+  `Gateway` `mto-api` of class `istio`.
+
+With `tenants.mode: all`, `team-b` is checked as before, with two fixes: the
+label keys istiod adds to every proxy, and hosts in lower case.
+
 **AC-EXT-1 — An API with a backend outside the cluster.** *(R+L)* The `api`
 instance `partner` sets `externalHost` to a lab host outside the mesh, with
 `tls: SIMPLE` and the lab CA in `tlsSecret`. `shop`, with a token for

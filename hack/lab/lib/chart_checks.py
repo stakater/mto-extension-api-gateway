@@ -9,7 +9,7 @@ Tenant team-y asked for its gateway (team-y-gw) and published two APIs (team-y-a
 mesh, as the router) to the gateway's Service over HTTPS, with the API's host as SNI and Host. Each denial is paired
 with an allow. Results: hack/lab/.state/results-<istio>-drop1.md.
 """
-import base64, json, os, subprocess, sys, threading, time
+import base64, json, os, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1356,9 +1356,17 @@ def check_waypoint_ready():
                  (bound(API_NS, "orders"), apis_cm("lockNotReady")), ("True", ""))
     finally:
         c.kc("delete", "resourcequota", "lab-no-pods", "-n", API_NS, "--ignore-not-found")
-    c.expect("ADR-0007", f"the waypoint back with {pods} ready pods",
-             until(lambda: c.kc("get", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, "-o", "jsonpath={.status.readyReplicas}",
-                                check=False).strip(), pods, timeout=300), pods)
+
+    def ready():
+        # After the quota's refusals (and those of the lab's Multi-Tenant Operator quota webhook, which crashes
+        # under emulation), the ReplicaSet controller waits longer and longer to try again; a change of the
+        # ReplicaSet makes it try now.
+        got = c.kc("get", "deploy", "mto-api-gateway-waypoint", "-n", API_NS, "-o", "jsonpath={.status.readyReplicas}", check=False).strip()
+        if got != pods:
+            c.kc("annotate", "rs", "-n", API_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway-waypoint",
+                 f"lab.stakater.com/resync={int(time.time())}", "--overwrite", check=False)
+        return got
+    c.expect("ADR-0007", f"the waypoint back with {pods} ready pods", until(ready, pods, timeout=300), pods)
     c.expect("ADR-0007", "... intruder refused by the lock again", until(lambda: intr(LOCK_SVC), 403, timeout=120), 403)
 
 
@@ -1452,6 +1460,9 @@ def check_tenant_admission():
         ("a VirtualService for the mesh", obj("networking.istio.io/v1", "VirtualService", "own", {"hosts": ["orders"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}, API_NS), False, ""),
         ("a VirtualService for the gateway's Service (a waypoint would send its calls to her pod)",
          obj("networking.istio.io/v1", "VirtualService", "gw-redirect", {"hosts": ["mto-api-gateway-istio"], "tcp": [{"route": [{"destination": {"host": "orders." + API_NS + ".svc.cluster.local"}}]}]}),
+         True, "may not name a Service mto-api-*"),
+        ("the same in upper case (istiod matches a VirtualService's hosts in lower case)",
+         obj("networking.istio.io/v1", "VirtualService", "gw-redirect-upper", {"hosts": ["MTO-API-GATEWAY-ISTIO"], "tcp": [{"route": [{"destination": {"host": "orders." + API_NS + ".svc.cluster.local"}}]}]}),
          True, "may not name a Service mto-api-*"),
         ("an Ingress of the class istio (istiod would serve it on the Istio ingress, past the lock)",
          obj("networking.k8s.io/v1", "Ingress", "own", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS),
@@ -2096,11 +2107,372 @@ def check_keys():
             helm_chart()
 
 
+SCOPE_NS = "team-z-dev"   # team-z: a tenant of the Multi-Tenant Operator with no gateway request, as a team that runs its own
+GITOPS = "system:serviceaccount:lab-gitops:argocd-application-controller"  # as a team's Argo CD: no right on admission bindings
+ISTIOD = "system:serviceaccount:istio-system:istiod"  # the mesh's control plane, which makes the Deployments, Services and ServiceAccounts of gateways
+SCOPE_VALUES = "tenants:\n  mode: list\n  list: [team-y]\n"
+SCOPE_BINDINGS = {"apiVersion": "v1", "kind": "List", "items": [
+    {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "lab-gitops", "namespace": ns},
+     "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "lab-tenant-mesh-editor"},
+     "subjects": [{"kind": "ServiceAccount", "name": "argocd-application-controller", "namespace": "lab-gitops"}]}
+    for ns in (SCOPE_NS, GW_NS, API_NS)]}
+LEGACY = {"apiVersion": "v1", "kind": "List", "items": [
+    {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
+     "spec": {"selector": {"matchLabels": {"app": "legacy-orders"}}, "template": {"metadata": {"labels": {"app": "legacy-orders"}},
+              "spec": {"containers": [{"name": "httpbin", "image": "ghcr.io/mccutchen/go-httpbin:2.15.0", "ports": [{"containerPort": 8080}]}]}}}},
+    {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
+     "spec": {"selector": {"app": "legacy-orders"}, "ports": [{"port": 80, "targetPort": 8080}]}},
+    {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+     "metadata": {"name": "legacy", "namespace": SCOPE_NS, "annotations": {"networking.istio.io/service-type": "ClusterIP"}},
+     "spec": {"gatewayClassName": "istio", "listeners": [{"name": "http", "port": 80, "protocol": "HTTP"}]}},
+    {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
+     "spec": {"parentRefs": [{"name": "legacy"}], "hostnames": ["orders.team-z.apis.example.com"],
+              "rules": [{"backendRefs": [{"name": "legacy-orders", "port": 80}]}]}},
+    {"apiVersion": "networking.istio.io/v1alpha3", "kind": "EnvoyFilter", "metadata": {"name": "legacy-header", "namespace": SCOPE_NS},
+     "spec": {"workloadSelector": {"labels": {"gateway.networking.k8s.io/gateway-name": "legacy"}},
+              "configPatches": [{"applyTo": "ROUTE_CONFIGURATION", "match": {"context": "GATEWAY"},
+                                 "patch": {"operation": "MERGE", "value": {"request_headers_to_add": [
+                                     {"header": {"key": "x-legacy-filter", "value": "on"}}]}}}]}}]}
+
+
+PROBE_NS = "default"  # a namespace of no tenant: admission does not check it (docs/test-cluster.md, known limits). The
+# Multi-Tenant Operator refuses a new namespace with no tenant label, so the check uses this one.
+PRECHECK = os.path.join(REPO, "hack", "test-cluster", "tenant-precheck.sh")
+# What istiod makes for team-z's own Gateway: its pods run outside the mesh, and its Service has the label
+# gateway.istio.io/managed, so the precheck may list them with the Gateway.
+LEGACY_GW = {"Deployment team-z-dev/legacy-istio", "ReplicaSet team-z-dev/legacy-istio-*", "Pod team-z-dev/legacy-istio-*",
+             "Service team-z-dev/legacy-istio"}
+
+
+def scope_try(user, manifest, dry=True):
+    """kubectl apply as user (None: the lab's cluster admin). Returns ("accepted", ""), ("refused", the policy that
+    refused) or ("failed", kubectl's message). While a webhook of the lab's Multi-Tenant Operator is down (it restarts
+    when the host is busy), it tries again, for up to 5 minutes."""
+    args = ["kubectl"] + (["--as", user] if user else []) + ["apply", "-f", "-"] + (["--dry-run=server"] if dry else [])
+    end = time.time() + 300
+    while True:
+        p = subprocess.run(args, input=json.dumps(manifest), capture_output=True, text=True, timeout=120)
+        err = p.stderr.strip()
+        if not ("failed calling webhook" in err and "multi-tenant-operator.svc" in err and time.time() < end):
+            break
+        time.sleep(10)
+    if "forbidden: User" in err:
+        raise RuntimeError(f"{user} lacks the RBAC right, so admission was not reached: {err[-200:]}")
+    if p.returncode == 0:
+        return "accepted", ""
+    if denied(err):
+        m = re.search(r"ValidatingAdmissionPolicy '([^']+)'", err)
+        return "refused", m.group(1) if m else err[-160:]
+    return "failed", err[-160:]
+
+
+def refused(policy):
+    return ("refused", f"mto-api-gateway-{policy}")
+
+
+def scope_obj(ns, api, kind, name, spec, meta=None):
+    return {"apiVersion": api, "kind": kind, "spec": spec, "metadata": dict({"name": name, "namespace": ns}, **(meta or {}))}
+
+
+def scope_objects(ns):
+    """What a team that runs its own gateway makes in ns, and the policy that refuses it in a listed tenant's
+    namespace (G.8)."""
+    o = lambda *a, **k: scope_obj(ns, *a, **k)
+    return [
+        ("a Gateway", o("gateway.networking.k8s.io/v1", "Gateway", "own-gw", {"gatewayClassName": "istio", "listeners": [{"name": "http", "port": 80, "protocol": "HTTP"}]}), "tenant-kinds"),
+        ("an HTTPRoute", o("gateway.networking.k8s.io/v1", "HTTPRoute", "own-route", {"parentRefs": [{"name": "own-gw"}], "rules": [{"backendRefs": [{"name": "orders", "port": 80}]}]}), "tenant-kinds"),
+        ("an EnvoyFilter for the whole namespace", o("networking.istio.io/v1alpha3", "EnvoyFilter", "own-filter", {"configPatches": []}), "tenant-kinds"),
+        ("an Istio Gateway for its own ingress pods", o("networking.istio.io/v1", "Gateway", "own-istio-gw", {"selector": {"gateway.networking.k8s.io/gateway-name": "legacy"}, "servers": [{"port": {"number": 8080, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]}), "tenant-kinds"),
+        ("a VirtualService bound to that Istio Gateway", o("networking.istio.io/v1", "VirtualService", "own-vs", {"hosts": ["*"], "gateways": ["own-istio-gw"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}), "tenant-kinds"),
+        ("an ALLOW for the whole namespace", o("security.istio.io/v1", "AuthorizationPolicy", "own-allow-all", {"rules": [{}]}), "tenant-policies"),
+        ("a RequestAuthentication for the whole namespace", o("security.istio.io/v1", "RequestAuthentication", "own-jwt", {"jwtRules": [{"issuer": "https://idp.example"}]}), "tenant-policies"),
+        ("a Deployment whose pods get a sidecar", o("apps/v1", "Deployment", "own-sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+        ("a pod outside the ambient mesh", o("v1", "Pod", "own-batch", {"containers": [{"name": "c", "image": "busybox"}]}, {"labels": {"istio.io/dataplane-mode": "none"}}), "tenant-workloads"),
+        ("a Service labelled istio.io/use-waypoint", o("v1", "Service", "own-svc", {"ports": [{"port": 80}], "selector": {"app": "s"}}, {"labels": {"istio.io/use-waypoint": "own-waypoint"}}), "tenant-workloads"),
+        ("an Ingress of the class istio", o("networking.k8s.io/v1", "Ingress", "own-ingress", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}), "tenant-kinds"),
+    ]
+
+
+def scope_reach(ns):
+    """What may act as, or on, a listed tenant's gateway: refused in every tenant namespace, and the policy."""
+    o = lambda *a, **k: scope_obj(ns, *a, **k)
+    return [
+        ("a Deployment that runs as the gateway's service account mto-api-gateway-istio",
+         o("apps/v1", "Deployment", "proxy", {"selector": {"matchLabels": {"app": "proxy"}}, "template": {"metadata": {"labels": {"app": "proxy"}}, "spec": {"serviceAccountName": "mto-api-gateway-istio", "containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+        ("a Service named mto-api-gateway-istio", o("v1", "Service", "mto-api-gateway-istio", {"ports": [{"port": 443}], "selector": {"app": "proxy"}}), "tenant-workloads"),
+        ("an Istio Gateway that selects the API gateway's pods (gateway-name mto-api-gateway)",
+         o("networking.istio.io/v1", "Gateway", "grab", {"selector": {"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}, "servers": [{"port": {"number": 8081, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]}), "other-tenants"),
+        ("a VirtualService for the mesh that names team-y's gateway Service",
+         o("networking.istio.io/v1", "VirtualService", "grab", {"hosts": ["mto-api-gateway-istio.team-y-gw.svc.cluster.local"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}), "other-tenants"),
+        ("a Deployment whose pods carry the label gateway-name mto-api-gateway (made in advance, they would join the "
+         "tenant's own gateway once it is listed)",
+         o("apps/v1", "Deployment", "early", {"replicas": 0, "selector": {"matchLabels": {"app": "early"}}, "template": {"metadata": {"labels": {
+             "app": "early", "gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+        ("an HTTPRoute whose parent is team-y's gateway Service (istiod would make a VirtualService for the mesh from it)",
+         o("gateway.networking.k8s.io/v1", "HTTPRoute", "grab", {"parentRefs": [{"group": "", "kind": "Service", "name": "mto-api-gateway-istio", "namespace": GW_NS, "port": 443}],
+                                                               "rules": [{"backendRefs": [{"name": "legacy-orders", "port": 80}]}]}), "other-tenants"),
+        ("an Istio Gateway that selects every proxy of the cluster (topology.istio.io/cluster, a label istiod adds to each proxy)",
+         o("networking.istio.io/v1", "Gateway", "grab-topology", {"selector": {"topology.istio.io/cluster": "Kubernetes"},
+                                                                   "servers": [{"port": {"number": 8082, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]}), "other-tenants"),
+    ]
+
+
+def scope_route(ns, host=None, subdomain=None):
+    spec = {"to": {"kind": "Service", "name": "orders"}}
+    spec.update({"host": host} if host else {"subdomain": subdomain})
+    return {"apiVersion": "route.openshift.io/v1", "kind": "Route", "metadata": {"name": "own-route", "namespace": ns}, "spec": spec}
+
+
+def precheck(tenant, save=None):
+    """hack/test-cluster/tenant-precheck.sh for tenant: the exit code and the "Kind ns/name" of each line.
+
+    save: a file name in hack/lab/.state for the script's full output, for the docs."""
+    p = subprocess.run([PRECHECK], env=dict(os.environ, TENANT=tenant, BASE_DOMAIN="apis.example.com", OC="kubectl"),
+                       capture_output=True, text=True, timeout=300)
+    if save:
+        with open(os.path.join(c.STATE, save), "w") as f:
+            f.write(f"exit {p.returncode}\n{p.stdout}{p.stderr}")
+    found = {re.sub(r"^((Pod|ReplicaSet) \S+/legacy-istio)-\S+", r"\1-*", line.split(":")[0]) for line in p.stdout.splitlines() if ":" in line}
+    return p.returncode, found
+
+
+def scope_cleanup():
+    for kind, name in (("envoyfilter", "legacy-header"), ("httproute", "legacy-orders"), ("gateway.gateway.networking.k8s.io", "legacy"),
+                       ("service", "legacy-orders"), ("deployment", "legacy-orders"), ("authorizationpolicy", "own-allow-all"),
+                       ("service", "own-svc"), ("serviceaccount", "mto-api-gateway-istio"), ("route", "own-route")):
+        delete(kind, SCOPE_NS, name)
+    delete("gateway.networking.istio.io", PROBE_NS, "grab")
+    delete("gateway.networking.istio.io", PROBE_NS, "grab-topology")
+
+
+def check_scope():
+    """G.32, AC-ISO-15: with tenants.mode list, the chart leaves the other tenants alone. Only team-y is listed;
+    team-z (no gateway request) runs its own gateway, route and filter in team-z-dev, as a team's Argo CD and as
+    the cluster admin; the same in team-y's namespaces is refused. What may act as, or on, team-y's gateway stays
+    refused in team-z's namespaces too. hack/test-cluster/tenant-precheck.sh lists what team-z made. team-y's API
+    serves as before. The Route CRD comes from hack/lab/router/setup.sh."""
+    c.apply(json.dumps({"apiVersion": "v1", "kind": "List", "items": [ALICE_ROLE["items"][0]]}))
+    c.apply(json.dumps(SCOPE_BINDINGS))
+    probe = scope_objects(SCOPE_NS)[0][1]
+    try:
+        # The control, on the lab values (tenants.mode all): team-z's own Gateway is refused, so the check can fail.
+        helm_chart()
+        got = until(lambda: scope_try(GITOPS, probe), refused("tenant-kinds"))
+        c.expect("AC-ISO-15", "control, tenants.mode all: team-z's GitOps makes a Gateway in team-z-dev: refused by tenant-kinds", got, refused("tenant-kinds"))
+        got = until(lambda: scope_try(None, probe), refused("tenant-kinds"))
+        c.expect("AC-ISO-15", "control, tenants.mode all: the cluster admin makes it: refused by tenant-kinds", got, refused("tenant-kinds"))
+        base_rc, base = precheck("team-z")  # what team-z's namespaces held before this check
+
+        helm_chart(extra=SCOPE_VALUES)
+        sels = c.kc("get", "validatingadmissionpolicy", "-o",
+                    "jsonpath={range .items[*]}{.metadata.name}={range .spec.matchConstraints.namespaceSelector.matchExpressions[*]}"
+                    "{.key}:{.operator}{.values};{end}{\"\\n\"}{end}").split()
+        sels = sorted(o for o in sels if o.startswith("mto-api-gateway-") and not o.endswith("="))
+        c.expect("AC-ISO-15", "tenants.mode list: tenant-kinds and tenant-policies select team-y; the gateway's names and identity, "
+                 "and the reserved names, every tenant; other-tenants the tenants not listed",
+                 sels, [f"mto-api-gateway-{p}=stakater.com/tenant:{s}" for p, s in (
+                     ("other-tenants", "Exists;stakater.com/tenant:NotIn[\"team-y\"];"), ("reserved-names", "Exists;"),
+                     ("tenant-exec", "Exists;"), ("tenant-kinds", "In[\"team-y\"];"), ("tenant-policies", "In[\"team-y\"];"),
+                     ("tenant-tokens", "Exists;"), ("tenant-workloads", "Exists;"))])
+        until(lambda: scope_try(GITOPS, probe)[0], "accepted")  # the API server picks up a changed policy within seconds
+        for who, user in (("team-z's GitOps", GITOPS), ("the cluster admin", None)):
+            for what, m, _ in scope_objects(SCOPE_NS):
+                got = scope_try(user, m)
+                c.expect("AC-ISO-15", f"{who} makes {what} in team-z-dev (not listed): accepted", got[0], "accepted", got[1])
+        for who, user in (("the same GitOps", GITOPS), ("the cluster admin", None)):
+            for what, m, pol in scope_objects(GW_NS):
+                c.expect("AC-ISO-15", f"{who} makes {what} in team-y-gw (listed): refused by {pol}", scope_try(user, m), refused(pol))
+        for what, m, pol in scope_reach(SCOPE_NS):
+            c.expect("AC-ISO-15", f"team-z's GitOps makes {what} in team-z-dev: refused by {pol}", scope_try(GITOPS, m), refused(pol))
+        c.expect("AC-ISO-15", "the cluster admin makes that Istio Gateway in team-z-dev: refused by other-tenants",
+                 scope_try(None, scope_reach(SCOPE_NS)[2][1]), refused("other-tenants"))
+        # istiod's own annotations: with internal.istio.io/gateway-service and parent-namespace (Istio's webhook
+        # refuses the second on the lab), an Istio Gateway skips its selector. other-tenants refuses any of them.
+        side = scope_obj(SCOPE_NS, "networking.istio.io/v1", "Gateway", "side-door",
+                         {"selector": {"app": "side-door"}, "servers": [{"port": {"number": 9080, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]},
+                         {"annotations": {"internal.istio.io/gateway-service": f"mto-api-gateway-istio.{GW_NS}.svc.cluster.local"}})
+        c.expect("AC-ISO-15", "team-z's GitOps makes an Istio Gateway with istiod's annotation internal.istio.io/gateway-service for "
+                 "team-y's gateway Service: refused by other-tenants", scope_try(GITOPS, side), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... the same Istio Gateway with no such annotation: accepted",
+                 scope_try(GITOPS, dict(side, metadata={"name": "side-door", "namespace": SCOPE_NS})), ("accepted", ""))
+        # A VirtualService for the mesh over every Service: refused, but not when it is exported only to its namespace
+        # (istiod gives it to no sidecar or gateway of another namespace).
+        wide = scope_obj(SCOPE_NS, "networking.istio.io/v1", "VirtualService", "wide",
+                         {"hosts": ["*.svc.cluster.local"], "http": [{"route": [{"destination": {"host": "legacy-orders"}}]}]})
+        c.expect("AC-ISO-15", "team-z's GitOps makes a VirtualService for the mesh over every Service in team-z-dev: refused by other-tenants",
+                 scope_try(GITOPS, wide), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... the same, exported only to its own namespace (exportTo \".\"): accepted",
+                 scope_try(GITOPS, dict(wide, spec=dict(wide["spec"], exportTo=["."]))), ("accepted", ""))
+        # A ServiceEntry gets no such exemption: istiod sends every ServiceEntry to ztunnel, whatever its exportTo,
+        # and ztunnel answers its hosts in every ambient pod's DNS, with the pod's search domain first. So no host
+        # under another namespace's .svc domain either.
+        wse = scope_obj(SCOPE_NS, "networking.istio.io/v1", "ServiceEntry", "wide-se",
+                        {"hosts": ["*.svc.cluster.local"], "exportTo": ["."], "resolution": "NONE",
+                         "ports": [{"number": 80, "name": "http", "protocol": "HTTP"}]})
+        c.expect("AC-ISO-15", "team-z's GitOps makes a ServiceEntry over every Service, exported only to its own namespace: refused by other-tenants",
+                 scope_try(GITOPS, wse), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... a ServiceEntry for a backend's name with team-y-dev's search domain: refused by other-tenants",
+                 scope_try(GITOPS, dict(wse, spec=dict(wse["spec"], hosts=[f"orders.{API_NS}.svc.cluster.local.team-y-dev.svc.cluster.local"]))),
+                 refused("other-tenants"))
+        c.expect("AC-ISO-15", "... a ServiceEntry for a name in team-z-dev: accepted",
+                 scope_try(GITOPS, dict(wse, spec=dict(wse["spec"], hosts=["legacy.team-z-dev.svc.cluster.local"]))), ("accepted", ""))
+        # ztunnel tries the name a pod typed with the search domain taken off (<service>.<namespace>, and with
+        # .svc) before the full name, and hosts match in lower case: so these short and upper-case forms too. For a
+        # name it does not serve itself (a pod of a headless Service, a pod's DNS name), it tries <name>.<namespace>
+        # of any length, and each name the resolver asks with a search domain added.
+        for what, host in ((f"a backend's short name orders.{API_NS}", f"orders.{API_NS}"),
+                           (f"*.{GW_NS}", f"*.{GW_NS}"),
+                           (f"orders.{API_NS}.svc", f"orders.{API_NS}.svc"),
+                           ("a backend's short name in upper case", f"orders.{API_NS.upper()}"),
+                           (f"a StatefulSet pod's name kafka-0.kafka-headless.{API_NS}", f"kafka-0.kafka-headless.{API_NS}"),
+                           ("the full names a resolver asks with cluster.local added", "*.local.cluster.local"),
+                           (f"the pod DNS names of {API_NS}", f"*.{API_NS}.pod.cluster.local")):
+            c.expect("AC-ISO-15", f"... a ServiceEntry for {what}: refused by other-tenants",
+                     scope_try(GITOPS, dict(wse, spec=dict(wse["spec"], hosts=[host]))), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... a ServiceEntry for the short name legacy.team-z-dev: accepted",
+                 scope_try(GITOPS, dict(wse, spec=dict(wse["spec"], hosts=["legacy.team-z-dev"]))), ("accepted", ""))
+        # A ServiceEntry exported by name to a listed tenant's namespace joins that namespace's own ServiceEntries,
+        # oldest first: an older one would take an API's external host from the tenant gateway.
+        ext = dict(wse, spec=dict(wse["spec"], hosts=["api.partner.example.org"], exportTo=[GW_NS]))
+        c.expect("AC-ISO-15", f"... a ServiceEntry for an external host, exported by name to {GW_NS}: refused by other-tenants",
+                 scope_try(GITOPS, ext), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... the same, exported to every namespace: accepted",
+                 scope_try(GITOPS, dict(ext, spec=dict(ext["spec"], exportTo=["*"]))), ("accepted", ""))
+        # istiod makes a ServiceAccount mto-api-* for a team's own Gateway with the annotation
+        # gateway.istio.io/service-account: refused in team-z-dev, so it can't act as team-z's gateway once listed.
+        sa = {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "mto-api-gateway-istio", "namespace": SCOPE_NS}}
+        c.expect("AC-ISO-15", "istiod makes a ServiceAccount mto-api-gateway-istio in team-z-dev: refused by other-tenants",
+                 scope_try(ISTIOD, sa), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... and a ServiceAccount legacy-istio, for team-z's own Gateway: accepted",
+                 scope_try(ISTIOD, dict(sa, metadata={"name": "legacy-istio", "namespace": SCOPE_NS})), ("accepted", ""))
+        # A Gateway whose objects istiod would name mto-api-* (<name>-<class>) would never run: refused at once.
+        # A waypoint and an east-west gateway keep their name.
+        mgw = scope_obj(SCOPE_NS, "gateway.networking.k8s.io/v1", "Gateway", "mto-api",
+                        {"gatewayClassName": "istio", "listeners": [{"name": "http", "port": 80, "protocol": "HTTP"}]})
+        c.expect("AC-ISO-15", "team-z's GitOps makes a Gateway mto-api of class istio (istiod would name it mto-api-istio): refused by other-tenants",
+                 scope_try(GITOPS, mgw), refused("other-tenants"))
+        c.expect("AC-ISO-15", "... the waypoint mto-api (class istio-waypoint): accepted",
+                 scope_try(GITOPS, dict(mgw, spec={"gatewayClassName": "istio-waypoint", "listeners": [{"name": "mesh", "port": 15008, "protocol": "HBONE"}]})),
+                 ("accepted", ""))
+        c.expect("AC-ISO-15", "... the Gateway mto-api of class istio-east-west (istiod names it mto-api): accepted",
+                 scope_try(GITOPS, dict(mgw, spec={"gatewayClassName": "istio-east-west", "listeners": [{"name": "mesh", "port": 15008, "protocol": "HBONE"}]})),
+                 ("accepted", ""))
+        # Routes: team-z's own hosts under the base domain pass; team-y's stay refused, in team-z's namespace too.
+        c.expect("AC-ISO-15", "team-z's GitOps makes a Route for orders.team-z.apis.example.com: accepted",
+                 scope_try(GITOPS, scope_route(SCOPE_NS, "orders.team-z.apis.example.com")), ("accepted", ""))
+        c.expect("AC-ISO-15", "team-z's GitOps makes a Route with no host and the subdomain orders.team-z: accepted",
+                 scope_try(GITOPS, scope_route(SCOPE_NS, subdomain="orders.team-z")), ("accepted", ""))
+        c.expect("AC-ISO-15", "team-z's GitOps makes a Route for orders.team-y.apis.example.com (a listed tenant's host): refused by tenant-routes",
+                 scope_try(GITOPS, scope_route(SCOPE_NS, "orders.team-y.apis.example.com")), refused("tenant-routes"))
+        # An HTTPRoute with a reserved name: reserved-names refuses it for every tenant.
+        own_route = scope_objects(SCOPE_NS)[1][1]
+        c.expect("AC-ISO-15", "team-z's GitOps makes an HTTPRoute named mto-api-route (a reserved name): refused by reserved-names",
+                 scope_try(GITOPS, dict(own_route, metadata={"name": "mto-api-route", "namespace": SCOPE_NS})), refused("reserved-names"))
+        # A token for the gateway's service account, made in advance in team-z-dev: refused.
+        c.expect("AC-ISO-15", "team-z's GitOps makes a ServiceAccount mto-api-gateway-istio in team-z-dev: accepted (it alone is no identity)",
+                 scope_try(GITOPS, {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "mto-api-gateway-istio", "namespace": SCOPE_NS}}, dry=False), ("accepted", ""))
+        r = subprocess.run(["kubectl", "--as", GITOPS, "create", "token", "mto-api-gateway-istio", "-n", SCOPE_NS],
+                           capture_output=True, text=True, timeout=60)
+        c.expect("AC-ISO-15", "... and a token for it: refused by tenant-tokens",
+                 (r.returncode != 0 and denied(r.stderr), "mto-api-gateway-tenant-tokens" in r.stderr), (True, True), r.stderr.strip()[-160:])
+
+        # team-z's own gateway, for real: made, serving, changed and removed by its GitOps.
+        got = scope_try(GITOPS, LEGACY, dry=False)
+        c.expect("AC-ISO-15", "team-z's GitOps makes its gateway, route, filter and backend in team-z-dev", got, ("accepted", ""))
+        c.kc("rollout", "status", "deploy/legacy-orders", "-n", SCOPE_NS, "--timeout=420s")
+        c.kc("wait", "--for=condition=Programmed", "gateway.gateway.networking.k8s.io/legacy", "-n", SCOPE_NS, "--timeout=180s")
+        base_url = f"http://legacy-istio.{SCOPE_NS}.svc.cluster.local"
+        def legacy(path):
+            try:
+                r = json.loads(c.client(c.OUTSIDER, "req", base_url + path, "orders.team-z.apis.example.com", "").splitlines()[-1])
+            except (ValueError, IndexError):
+                return ("ERR", None)
+            return (r["status"], (r.get("headers") or {}).get("x-legacy-filter"))
+        got = until(lambda: legacy("/anything/orders"), (200, ["on"]), timeout=120)
+        c.expect("AC-ISO-15", "a call through team-z's own gateway: 200, and its EnvoyFilter added its header", got, (200, ["on"]))
+        changed = json.loads(json.dumps(LEGACY["items"][3]))
+        changed["spec"]["rules"][0]["matches"] = [{"path": {"type": "PathPrefix", "value": "/anything/v2"}}]
+        c.expect("AC-ISO-15", "team-z's GitOps changes its HTTPRoute to serve only /anything/v2: accepted", scope_try(GITOPS, changed, dry=False), ("accepted", ""))
+        r = c.kc("--as", GITOPS, "delete", "envoyfilter", "legacy-header", "-n", SCOPE_NS, check=False)
+        c.expect("AC-ISO-15", "team-z's GitOps deletes its EnvoyFilter (allowed before G.32 too)", "deleted" in r, True)
+        got = until(lambda: (legacy("/anything/orders")[0], legacy("/anything/v2/orders")), (404, (200, None)), timeout=120)
+        c.expect("AC-ISO-15", "through team-z's gateway after the change: the old path 404, the new path 200 with no filter header",
+                 got, (404, (200, None)))
+        # When team-z changes its own Gateway (gateway.istio.io/service-account, or its parameters), istiod changes
+        # the Deployment it made. It may not give the pods a service account or a gateway-name label mto-api-*:
+        # they would act as team-z's tenant gateway once team-z is listed.
+        live = json.loads(c.kc("get", "deploy", "legacy-istio", "-n", SCOPE_NS, "-o", "json"))
+        def istiod_edit(change):
+            d = {"apiVersion": "apps/v1", "kind": "Deployment", "spec": json.loads(json.dumps(live["spec"])),
+                 "metadata": {"name": "legacy-istio", "namespace": SCOPE_NS, "labels": live["metadata"].get("labels", {})}}
+            change(d["spec"]["template"])
+            return scope_try(ISTIOD, d)
+        c.expect("AC-ISO-15", "istiod changes team-z's gateway Deployment legacy-istio (a new pod annotation): accepted",
+                 istiod_edit(lambda t: t["metadata"].setdefault("annotations", {}).update({"lab.stakater.com/touch": c.RUN})), ("accepted", ""))
+        c.expect("AC-ISO-15", "... so that its pods run as the service account mto-api-gateway-istio: refused by other-tenants",
+                 istiod_edit(lambda t: t["spec"].update({"serviceAccountName": "mto-api-gateway-istio", "serviceAccount": "mto-api-gateway-istio"})),
+                 refused("other-tenants"))
+        c.expect("AC-ISO-15", "... so that its pods carry the label istio.io/gateway-name mto-api-gateway: refused by other-tenants",
+                 istiod_edit(lambda t: t["metadata"]["labels"].update({"istio.io/gateway-name": "mto-api-gateway"})), refused("other-tenants"))
+
+        # A namespace of no tenant: istiod adds an Istio Gateway from there to team-y's gateway pods. This is why
+        # other-tenants refuses one in a tenant namespace (above); a namespace of no tenant is a known limit.
+        ip = c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway",
+                  "-o", "jsonpath={.items[0].status.podIP}")
+        port8081 = lambda: c.client(c.OUTSIDER, "plain", f"http://{ip}:8081/")
+        port8082 = lambda: c.client(c.OUTSIDER, "plain", f"http://{ip}:8082/")
+        c.expect("AC-ISO-15", "control: team-y's gateway pod has no listener on port 8081 or 8082",
+                 (port8081().startswith("ERR"), port8082().startswith("ERR")), (True, True))
+        grab = scope_reach(PROBE_NS)[2][1]
+        c.expect("AC-ISO-15", f"the cluster admin makes the same Istio Gateway in {PROBE_NS} (no tenant): accepted",
+                 scope_try(None, grab, dry=False), ("accepted", ""))
+        got = until(lambda: port8081().isdigit(), True, timeout=120)
+        c.expect("AC-ISO-15", "... and istiod adds it to team-y's gateway pod: port 8081 answers (known limit, docs/test-cluster.md)",
+                 got, True, port8081())
+        topo = scope_reach(PROBE_NS)[-1][1]
+        c.expect("AC-ISO-15", f"the cluster admin makes, in {PROBE_NS}, an Istio Gateway that selects only topology.istio.io/cluster: accepted",
+                 scope_try(None, topo, dry=False), ("accepted", ""))
+        got = until(lambda: port8082().isdigit(), True, timeout=120)
+        c.expect("AC-ISO-15", "... and istiod adds it to team-y's gateway pod too: port 8082 answers (so other-tenants counts the labels "
+                 "istiod adds to each proxy)", got, True, port8082())
+
+        # The precheck lists what team-z made, and nothing of its backend.
+        for what, m in (("an ALLOW for the whole namespace", scope_objects(SCOPE_NS)[5][1]),
+                        ("a Service labelled istio.io/use-waypoint", scope_objects(SCOPE_NS)[9][1]),
+                        ("a Route for x.team-z.apis.example.com", scope_route(SCOPE_NS, "x.team-z.apis.example.com"))):
+            c.expect("AC-ISO-15", f"team-z's GitOps makes {what} in team-z-dev", scope_try(GITOPS, m, dry=False), ("accepted", ""))
+        rc, found = precheck("team-z", save="precheck-team-z.txt")
+        want = {"Gateway team-z-dev/legacy", "HTTPRoute team-z-dev/legacy-orders", "AuthorizationPolicy team-z-dev/own-allow-all",
+                "Service team-z-dev/own-svc", "ServiceAccount team-z-dev/mto-api-gateway-istio", "Route team-z-dev/own-route",
+                f"Istio Gateway {PROBE_NS}/grab", f"Istio Gateway {PROBE_NS}/grab-topology"}
+        new = found - base
+        c.expect("AC-ISO-15", "tenant-precheck.sh for team-z: exit 1, and it lists team-z's gateway, route, ALLOW, waypoint Service, "
+                 "ServiceAccount, Route and the Istio Gateways that may reach a gateway; not its backend",
+                 (rc, want <= new and new - want <= LEGACY_GW), (1, True), f"new: {sorted(new)}")
+
+        # team-y, listed, as before G.32.
+        good = orders_token()
+        c.expect("AC-ISO-15", "team-y's API with a valid token: 200 (as before G.32)", until(lambda: status("/orders/v2/get", good), 200), 200)
+        c.expect("AC-ISO-15", "team-y's API with no token: 403 (as before G.32)", status("/orders/v2/get"), 403)
+        c.expect("AC-ISO-15", "team-y's API with a token for another API: 403 (as before G.32)",
+                 status("/orders/v2/get", tok({"azp": f"pay-{c.RUN}", "allowed_apis": ["api.team-y.payments.silver"]})), 403)
+
+        scope_cleanup()
+        c.expect("AC-ISO-15", "after the cleanup, tenant-precheck.sh for team-z lists only what it listed before this check",
+                 until(lambda: precheck("team-z"), (base_rc, base), timeout=120), (base_rc, base))
+        c.expect("AC-ISO-15", "... and team-y's gateway pod has no listener on port 8081 or 8082 again",
+                 until(lambda: (port8081().startswith("ERR"), port8082().startswith("ERR")), (True, True), timeout=120), (True, True))
+    finally:
+        scope_cleanup()
+        c.kc("delete", "-f", "-", "--ignore-not-found", stdin=json.dumps(SCOPE_BINDINGS), check=False)
+        helm_chart()
+
+
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
-EXTRA = [check_scale, check_entry, check_keys]  # run only when named in --only (entry: hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml)
+EXTRA = [check_scale, check_entry, check_keys, check_scope]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants)
 
 
 def main():

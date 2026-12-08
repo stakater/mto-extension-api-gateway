@@ -1,0 +1,42 @@
+# Admission cases for story G.32 (AC-ISO-15) with a wildcard extra hostname:
+# tenants.list [team-a], and team-a has the extra hostnames
+# api.team-a.example.org and *.partner.example.org. The Route policy refuses
+# the extra hostnames for every namespace, and, as it can't know each
+# router's domain, every Route with no host whose label has more than one
+# part. hack/chart-render-tests.sh (scope) runs them on that chart.
+users:
+  gitops: system:serviceaccount:openshift-gitops:argocd-application-controller
+cases:
+  - name: a tenant that is not listed makes a Route under a wildcard extra hostname
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: x.partner.example.org, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for x.partner.example.org: it is a host"
+  - name: a tenant that is not listed makes a wildcard Route over a wildcard extra hostname
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: www.partner.example.org, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for *.partner.example.org: it covers a host"
+  - name: a tenant that is not listed makes a Route with no host and a subdomain of two labels
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders, namespace: team-b-gw }, spec: { subdomain: orders.team-b, to: { kind: Service, name: orders-gateway-istio } } }
+    want: refused
+    message: "with no host: it gets orders.team-b, more than one label"
+  - name: a tenant that is not listed makes a Route with no host and a subdomain of one label
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders, namespace: team-b-gw }, spec: { subdomain: orders, to: { kind: Service, name: orders-gateway-istio } } }
+    want: allowed
+  - name: a tenant that is not listed makes a Route for its own host under the base domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders, namespace: team-b-gw }, spec: { host: orders.team-b.apis.example.com, to: { kind: Service, name: orders-gateway-istio } } }
+    want: allowed

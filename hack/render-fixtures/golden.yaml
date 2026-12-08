@@ -432,7 +432,7 @@ spec:
   variables:
     - expression: '!has(object.spec.gateways) || object.spec.gateways.all(g, g == ''mesh'' || g in ["istio-system/public-ingress","shared-ingress/*"] || (g.contains(''/'') && (g.split(''/'')[0] + ''/*'') in ["istio-system/public-ingress","shared-ingress/*"]))'
       name: vsGatewaysOk
-    - expression: '!has(object.spec.hosts) || object.spec.hosts.all(h, !h.contains(''mto-api-'') && !(h.startsWith(''*'') && (!h.contains(''.'') || h.substring(1).endsWith(''.svc.cluster.local'') || ''.svc.cluster.local''.endsWith(h.substring(1)))))'
+    - expression: '!has(object.spec.hosts) || object.spec.hosts.map(h, h.lowerAscii()).all(h, !h.contains(''mto-api-'') && !(h.startsWith(''*'') && (!h.contains(''.'') || h.substring(1).endsWith(''.svc.cluster.local'') || ''.svc.cluster.local''.endsWith(h.substring(1)))))'
       name: vsHostsOk
     - expression: object.kind == 'VirtualService' && has(object.spec) && variables.vsGatewaysOk && variables.vsHostsOk
       name: vsAllowed
@@ -511,7 +511,7 @@ spec:
       name: selector
     - expression: variables.targets.exists(t, has(t.kind) && t.kind == 'Service' && has(t.name) && t.name.startsWith('mto-api-'))
       name: gwServiceTarget
-    - expression: variables.targets.exists(t, t.kind == 'Gateway') || variables.gwServiceTarget || (size(variables.targets) == 0 && variables.selector.all(k, k in ["example.com/cost-centre","stakater.com/tenant","api-gateway.stakater.com/gateway","api-gateway.stakater.com/managed","gateway.istio.io/managed","gateway.networking.k8s.io/gateway-class-name","gateway.networking.k8s.io/gateway-name","istio.io/gateway-name","istio.io/dataplane-mode","istio.io/rev","pod-template-hash","service.istio.io/canonical-name","service.istio.io/canonical-revision","sidecar.istio.io/inject","topology.istio.io/network"]))
+    - expression: variables.targets.exists(t, t.kind == 'Gateway') || variables.gwServiceTarget || (size(variables.targets) == 0 && variables.selector.all(k, k in ["example.com/cost-centre","stakater.com/tenant","api-gateway.stakater.com/gateway","api-gateway.stakater.com/managed","gateway.istio.io/managed","gateway.networking.k8s.io/gateway-class-name","gateway.networking.k8s.io/gateway-name","istio.io/gateway-name","istio.io/dataplane-mode","istio.io/rev","pod-template-hash","service.istio.io/canonical-name","service.istio.io/canonical-revision","sidecar.istio.io/inject","topology.istio.io/network","topology.istio.io/cluster","kubernetes.io/hostname","topology.kubernetes.io/region","topology.kubernetes.io/zone","topology.istio.io/subzone"]))
       name: mayApplyToGateway
     - expression: 'has(object.spec) && has(object.spec.action) ? object.spec.action : ''ALLOW'''
       name: action

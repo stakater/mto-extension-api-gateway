@@ -78,6 +78,22 @@ tenantLabelKey: stakater.com/tenant
 # Which tenants may request a gateway: "all" (every tenant with a valid name)
 # or "list" (only the names in tenants.list). A team requests its tenant's one
 # gateway with a TemplateInstance of the api-gateway Template.
+# The list also sets what admission checks (story G.32). With "list", a
+# tenant that is not listed keeps its own gateways, routes, filters, policies
+# and sidecar workloads. tenant-kinds and tenant-policies check only the
+# listed tenants' namespaces. tenant-workloads checks its pod label rules
+# only there. The Route policy refuses only the listed tenants' gateway hosts
+# under baseDomain. These stay refused in the other tenants' namespaces:
+#   - the names reserved for the extension's kinds (mto-api-*, api.<api>);
+#   - a workload with a service account or gateway-name label mto-api-*,
+#     and a token for that account;
+#   - what istiod would make with these names, and a Gateway for which it
+#     would make them;
+#   - an Istio Gateway, VirtualService, ServiceEntry or mesh route that may
+#     reach a listed tenant's gateway.
+# The hosts in sharedHosts, internalHosts and extraHostnames stay refused in
+# every namespace. Before you add a tenant to the list, run
+# hack/test-cluster/tenant-precheck.sh (docs/test-cluster.md).
 tenants:
   mode: all
   list: []

@@ -25,7 +25,9 @@
 #     stay in the extension's place: an infrastructure ConfigMap that changes
 #     the gateway's or a waypoint's Deployment, a route api.<api> taken for the
 #     API's own, a lock policy that never locks. Tenant namespaces only, so
-#     other products' names are not affected.
+#     other products' names are not affected. Every tenant's, also with
+#     tenants.mode list (story G.32): a name made in advance would stay in
+#     the extension's place when the platform lists the tenant later.
 #   - mto-api-gateway-not-root: Template Operator never writes the
 #     extension's Istio policy in the Istio root namespace, where a policy
 #     applies to the whole mesh. Only this chart puts policy there. Other

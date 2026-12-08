@@ -32,6 +32,21 @@ Checks the schema can't express, and the sync block every Template carries.
 {{- end -}}
 
 {{/*
+The namespaces the tenant admission policies check (story G.8, story G.32):
+every tenant namespace with tenants.mode all; with tenants.mode list, only
+the namespaces of the listed tenants. A tenant the chart does not serve has
+no tenant gateway to protect, so it keeps its own gateways, routes, filters,
+policies and workloads.
+*/}}
+{{- define "mto-extension-api-gateway-bootstrap.tenantNamespaces" -}}
+{{- if eq .Values.tenants.mode "list" -}}
+- { key: {{ .Values.tenantLabelKey | quote }}, operator: In, values: {{ .Values.tenants.list | uniq | sortAlpha | toJson }} }
+{{- else -}}
+- { key: {{ .Values.tenantLabelKey | quote }}, operator: Exists }
+{{- end -}}
+{{- end -}}
+
+{{/*
 The rate limit (story G.5). The tiers and the switches are checked even when
 the rate limit is off, so turning it on later never meets a new error there.
 */}}

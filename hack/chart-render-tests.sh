@@ -143,6 +143,23 @@
 #                    version; the Route policy refuses a tenant's own Route
 #                    or Ingress on a shared or internal host
 #                    (entry-admission-cases.yaml). Mutation-tested.
+#  32. scope        — story G.32, AC-ISO-15: with tenants.mode list, the
+#                    tenant admission policies leave the other tenants'
+#                    own gateways, routes, filters, policies and workloads
+#                    alone, and the Route policy refuses only the listed
+#                    tenants' gateway hosts under the base domain; the
+#                    reserved names, the granted hosts, the gateway's names
+#                    and identity stay refused for every tenant, and what
+#                    may reach a listed gateway for the tenants not listed
+#                    too (scope-admission-cases.yaml, whose cases of
+#                    tenants not listed that want allowed fail on the chart
+#                    with tenants.mode all, but for the cases that pass in
+#                    both modes; scope-two-, scope-wild- and
+#                    scope-domain-admission-cases.yaml; the scope cases
+#                    again with another tenantLabelKey). tenant-precheck.sh
+#                    runs offline with a fake oc (render-fixtures/precheck),
+#                    also with another TENANT_LABEL. Both are
+#                    mutation-tested.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -203,7 +220,7 @@ same() { # same <file> <file>, ignoring trailing blank lines; a diff that fails 
   return "$rc"
 }
 
-for tool in "$HELM" "$YQ" "$GO"; do
+for tool in "$HELM" "$YQ" "$GO" jq python3; do
   command -v "$tool" > /dev/null || { echo "FAIL setup: $tool not found"; exit 1; }
 done
 for f in "$BOOTSTRAP/Chart.yaml" "$CHECK_TPL" "$SETTINGS_TPL" "$PARENT_TPL" "$TEAM_TPL" "$API_TPL" "$POLICY_TPL" "$VALUES" "$PARAMS" \
@@ -764,7 +781,7 @@ must_fail() { # must_fail <label> <expected error text> <helm args...>
   if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" "$@" > /dev/null 2> "$WORK/schema.err"; then
     schema_ok=1; schema_msg="$schema_msg $label rendered;"
   elif ! grep -qF -- "$want" "$WORK/schema.err"; then
-    schema_ok=1; schema_msg="$schema_msg $label failed for another reason: $(grep -v '^$' "$WORK/schema.err" | grep -v 'Use --debug' | tail -1);"
+    schema_ok=1; schema_msg="$schema_msg $label failed for another reason: $(grep -v '^$' "$WORK/schema.err" | grep -v 'Use --debug' | tail -1 || true);"
   fi
 }
 V=(-f "$VALUES")
@@ -844,10 +861,10 @@ must_fail "a trust domain with a slash" "istio.trustDomain" "${V[@]}" --set isti
 if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" > /dev/null 2> "$WORK/schema.err"; then
   schema_ok=1; schema_msg="$schema_msg no PodMonitor API rendered;"
 elif ! grep -qF "no PodMonitor API (monitoring.coreos.com/v1" "$WORK/schema.err"; then
-  schema_ok=1; schema_msg="$schema_msg no PodMonitor API failed for another reason: $(grep -v '^$' "$WORK/schema.err" | tail -1);"
+  schema_ok=1; schema_msg="$schema_msg no PodMonitor API failed for another reason: $(grep -v '^$' "$WORK/schema.err" | tail -1 || true);"
 fi
 if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" --set monitoring.podMonitor.enabled=false > /dev/null 2> "$WORK/schema.err"; then
-  schema_ok=1; schema_msg="$schema_msg the PodMonitor off, with no PodMonitor API, does not render: $(grep -v '^$' "$WORK/schema.err" | tail -1);"
+  schema_ok=1; schema_msg="$schema_msg the PodMonitor off, with no PodMonitor API, does not render: $(grep -v '^$' "$WORK/schema.err" | tail -1 || true);"
 fi
 check schema "$schema_ok" "$schema_msg"
 
@@ -961,7 +978,7 @@ ClusterRoleBinding mto-api-gateway-preflight: ClusterRole/mto-api-gateway-prefli
 EOF
 rbac_dump "$WORK/bootstrap-team.yaml" | LC_ALL=C sort > "$WORK/rbac.got"
 if ! diff "$WORK/rbac.want" "$WORK/rbac.got" > "$WORK/rbac.diff"; then
-  rbac_ok=1; rbac_msg="$rbac_msg RBAC differs from the expected list: $(grep '^[<>]' "$WORK/rbac.diff" | head -4 | tr '\n' ' ')"
+  rbac_ok=1; rbac_msg="$rbac_msg RBAC differs from the expected list: $(grep '^[<>]' "$WORK/rbac.diff" | head -4 | tr '\n' ' ' || true)"
 fi
 check rbaccover "$rbac_ok" "$rbac_msg"
 
@@ -1158,12 +1175,12 @@ adm_msg=""
 if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" > /dev/null 2> "$WORK/novap.err"; then
   adm_msg="$adm_msg renders without the admission API;"
 elif ! grep -q "has no ValidatingAdmissionPolicy API" "$WORK/novap.err"; then
-  adm_msg="$adm_msg without the admission API it fails for another reason: $(grep -v '^$' "$WORK/novap.err" | tail -1);"
+  adm_msg="$adm_msg without the admission API it fails for another reason: $(grep -v '^$' "$WORK/novap.err" | tail -1 || true);"
 fi
 # What the policies do: every case of admission-cases.yaml, run with the API
 # server's CEL code (hack/vap-eval). Then a broken policy must fail a case.
 if ! "$WORK/vap-eval" -policies "$WORK/bootstrap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > "$WORK/vap-eval.out" 2>&1; then
-  adm_msg="$adm_msg cases: $(grep -v '^PASS' "$WORK/vap-eval.out" | head -3 | tr '\n' ' ')"
+  adm_msg="$adm_msg cases: $(grep -v '^PASS' "$WORK/vap-eval.out" | head -3 | tr '\n' ' ' || true)"
 fi
 n_cases=$(grep -c '^PASS' "$WORK/vap-eval.out" || true)
 want_cases=$("$YQ" e '.cases | length' "$FIXTURES/admission-cases.yaml")
@@ -1175,7 +1192,8 @@ fi
 # G.8: a tenant policy that lets a namespace-wide ALLOW reach the gateway, or
 # a team change the gateway's pod template, must fail a case too.
 for mut in "s/(size(variables.targets) == 0 \&\& variables.selector.all(/(false \&\& variables.selector.all(/" \
-           "s/variables.podSpec == variables.oldPodSpec \&\& variables.labels == variables.oldLabels \&\&/true \&\&/"; do
+           "s/variables.podSpec == variables.oldPodSpec \&\& variables.labels == variables.oldLabels \&\&/true \&\&/" \
+           "s/object.spec.hosts.map(h, h.lowerAscii()).all(h, !h.contains('mto-api-') \&\&/object.spec.hosts.all(h, !h.contains('mto-api-') \&\&/"; do
   sed "$mut" "$WORK/bootstrap.yaml" > "$WORK/bootstrap-mut-vap.yaml"
   if cmp -s "$WORK/bootstrap.yaml" "$WORK/bootstrap-mut-vap.yaml"; then
     adm_msg="$adm_msg the G.8 mutation matched nothing: $mut;"
@@ -1207,6 +1225,24 @@ for mut in "s/|| h in variables.exact ||/|| false ||/" \
     adm_msg="$adm_msg the G.18 mutation matched nothing: $mut;"
   elif "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
     adm_msg="$adm_msg a broken G.18 policy passes every case ($mut);"
+  fi
+done
+# Each rule that reads a name mto-api-* reads only its start: a team's own
+# name may hold mto-api- inside it (orders-mto-api-v2).
+for mut in "s/t.kind == 'Service' \&\& has(t.name) \&\& t.name.startsWith('mto-api-'))/t.kind == 'Service' \&\& has(t.name) \&\& t.name.contains('mto-api-'))/" \
+           "s/object.kind != 'Service' || !object.metadata.name.startsWith('mto-api-') ||/object.kind != 'Service' || !object.metadata.name.contains('mto-api-') ||/" \
+           "s/object.kind != 'Deployment' || variables.update || !object.metadata.name.startsWith('mto-api-')/object.kind != 'Deployment' || variables.update || !object.metadata.name.contains('mto-api-')/" \
+           "s/!(object.kind in \['Deployment', 'Service'\]) || !object.metadata.name.startsWith('mto-api-') ||/!(object.kind in ['Deployment', 'Service']) || !object.metadata.name.contains('mto-api-') ||/" \
+           "s/expression: \"request.name.startsWith('mto-api-')\"/expression: \"request.name.contains('mto-api-')\"/" \
+           "s/request.subResource == 'token' ? request.name.startsWith('mto-api-') :/request.subResource == 'token' ? request.name.contains('mto-api-') :/" \
+           "s/\[?'kubernetes.io\/service-account.name'\].orValue('').startsWith('mto-api-')/[?'kubernetes.io\/service-account.name'].orValue('').contains('mto-api-')/" \
+           "s/^\\( *\\)oldObject.metadata.name.startsWith('mto-api-'))\$/\\1oldObject.metadata.name.contains('mto-api-'))/" \
+           "s/!(variables.serviceAccount.startsWith('mto-api-') || variables.oldServiceAccount.startsWith('mto-api-'))/!(variables.serviceAccount.contains('mto-api-') || variables.oldServiceAccount.contains('mto-api-'))/"; do
+  sed "$mut" "$WORK/bootstrap.yaml" > "$WORK/bootstrap-mut-vap.yaml"
+  if cmp -s "$WORK/bootstrap.yaml" "$WORK/bootstrap-mut-vap.yaml"; then
+    adm_msg="$adm_msg the name prefix mutation matched nothing: $mut;"
+  elif "$WORK/vap-eval" -policies "$WORK/bootstrap-mut-vap.yaml" -cases "$FIXTURES/admission-cases.yaml" -to "$to_sa" > /dev/null 2>&1; then
+    adm_msg="$adm_msg a policy that reads mto-api- anywhere in a name passes every case ($mut);"
   fi
 done
 # A CEL function a Kubernetes 1.30 API server refuses in a new policy (isIP
@@ -1247,7 +1283,7 @@ settings_cases "$SETTINGS_TPL" "$WORK/settings-cases.yaml"
 n_want=$("$YQ" e '.cases | length' "$FIXTURES/settings-cases.yaml")
 n_pass=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-cases.yaml" | wc -l | tr -d ' ')
 if [ "$n_pass" != "$n_want" ]; then
-  set_msg="$set_msg cases: $n_pass of $n_want pass: $( { grep '^RENDER' "$WORK/settings-cases.yaml" || true; per_doc 'select(.kind == "ConfigMap" and .data.result != "PASS") | .data.name + ": " + .data.result' "$WORK/settings-cases.yaml"; } | head -3 | tr '\n' ' ')"
+  set_msg="$set_msg cases: $n_pass of $n_want pass: $( { grep '^RENDER' "$WORK/settings-cases.yaml" || true; per_doc 'select(.kind == "ConfigMap" and .data.result != "PASS") | .data.name + ": " + .data.result' "$WORK/settings-cases.yaml"; } | head -3 | tr '\n' ' ' || true)"
 fi
 sed 's/(gt (len $items) 5)/(gt (len $items) 6)/' "$SETTINGS_TPL" > "$WORK/settings-mut.tpl"
 settings_cases "$WORK/settings-mut.tpl" "$WORK/settings-mut.yaml"
@@ -1764,7 +1800,7 @@ apis_cm "$WORK/bl-nosel.yaml" refused | grep -x "team-a-dev/orders: the Service 
 cat "$WORK/bl-strict.yaml" "$WORK/bl-strict-b.yaml" > "$WORK/bl-crs.yaml"
 want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io)/")))' "$WORK/bl-crs.yaml")
 { (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_crd" "$CRDS" "$WORK/bl-crs.yaml") > "$WORK/bl-crd.out" 2>&1 && grep -q "^OK $want_crd " "$WORK/bl-crd.out"; } \
-  || bl_msg="$bl_msg the STRICT renders fail the CRDs: $(tr '\n' ' ' < "$WORK/bl-crd.out" | cut -c1-300);"
+  || bl_msg="$bl_msg the STRICT renders fail the CRDs: $(tr '\n' ' ' < "$WORK/bl-crd.out" | cut -c1-300 || true);"
 # The team's "off": no lock for a Service only its API names; a Service
 # another request locks stays locked.
 apis_off=$(param_of "$ti_a" apis | "$YQ" -p=json -o=json -I=0 '(.[] | select(.name == "rloff" or .name == "xv2") | .backendLock) = "off"')
@@ -1882,7 +1918,7 @@ fi
 if command -v promtool > /dev/null; then
   "$YQ" e 'select(.kind == "PrometheusRule") | .spec' "$WORK/bootstrap-alert.yaml" > "$WORK/rules.yaml"
   cp "$FIXTURES/waypoint-alert-test.yaml" "$WORK/"
-  (cd "$WORK" && promtool test rules waypoint-alert-test.yaml) > "$WORK/promtool.out" 2>&1 || al_msg="$al_msg promtool: $(grep -m1 -A3 FAILED "$WORK/promtool.out" | tr '\n' ' ');"
+  (cd "$WORK" && promtool test rules waypoint-alert-test.yaml) > "$WORK/promtool.out" 2>&1 || al_msg="$al_msg promtool: $(grep -m1 -A3 FAILED "$WORK/promtool.out" | tr '\n' ' ' || true);"
 else
   echo "note alerts: promtool is not installed, so the alert's logic did not run"
 fi
@@ -2105,16 +2141,16 @@ pf_run() { # pf_run <render> [fail]
 out=$(pf_run "$WORK/bootstrap-narrow.yaml") && rc=0 || rc=$?
 got=$(printf '%s\n' "$out" | grep '^tenant ' | csv || true)
 [ "$rc" = 1 ] && [ "$got" = "tenant team-a: the gateway request team-a-dev/api-gateway names version 1.0.0,tenant (none): the gateway request team-g-dev/second names version (none)" ] \
-  || pf_msg="$pf_msg the script with only 1.1.0 allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)];"
+  || pf_msg="$pf_msg the script with only 1.1.0 allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240 || true)];"
 printf '%s\n' 'team-a-dev|api-gateway|1.0.0' 'team-c-dev|api-gateway|1.1.0' > "$WORK/pf-rows-ok.txt"
 out=$(env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$WORK/bootstrap.yaml" ALLOWED)" QUERY="$QUERY_JOB" TENANT_LABEL="$(job_env "$WORK/bootstrap.yaml" TENANT_LABEL)" \
   STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows-ok.txt" sh "$WORK/preflight.sh" 2>&1) && rc=0 || rc=$?
-[ "$rc" = 0 ] || pf_msg="$pf_msg the script with every version allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)];"
+[ "$rc" = 0 ] || pf_msg="$pf_msg the script with every version allowed gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200 || true)];"
 # No gateway request at all (a first install): it passes.
 : > "$WORK/pf-rows-none.txt"
 out=$(env -i PATH="$WORK/stub:/usr/bin:/bin" ALLOWED="$(job_env "$WORK/bootstrap.yaml" ALLOWED)" QUERY="$QUERY_JOB" TENANT_LABEL="$(job_env "$WORK/bootstrap.yaml" TENANT_LABEL)" \
   STUB_QUERY="$QUERY_JOB" STUB_ROWS="$WORK/pf-rows-none.txt" sh "$WORK/preflight.sh" 2>&1) && rc=0 || rc=$?
-[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^preflight passed' || pf_msg="$pf_msg the script with no request gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)];"
+[ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^preflight passed' || pf_msg="$pf_msg the script with no request gave exit $rc: [$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200 || true)];"
 out=$(pf_run "$WORK/bootstrap.yaml" fail) && rc=0 || rc=$?
 [ "$rc" != 0 ] || pf_msg="$pf_msg the script passes when kubectl fails;"
 sc=$("$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec | (.securityContext.runAsNonRoot | tostring) + " " + (.containers[0].securityContext.readOnlyRootFilesystem | tostring) + " " + (.containers[0].securityContext.allowPrivilegeEscalation | tostring)' "$WORK/bootstrap.yaml")
@@ -2135,7 +2171,7 @@ ROUTEAPI=route.openshift.io/v1/Route
 if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" -f "$VALUES" -f "$FIXTURES/entry-values.yaml" > /dev/null 2> "$WORK/entry-noroute.err"; then
   en_msg="$en_msg the grants render on a cluster with no Route API;"
 elif ! grep -qF "but the cluster has no Route API" "$WORK/entry-noroute.err"; then
-  en_msg="$en_msg no Route API: another error [$(grep -v '^$' "$WORK/entry-noroute.err" | tail -1)];"
+  en_msg="$en_msg no Route API: another error [$(grep -v '^$' "$WORK/entry-noroute.err" | tail -1 || true)];"
 fi
 bootstrap "$WORK/bootstrap-entry.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml"
 bootstrap "$WORK/bootstrap-entry-certs.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/entry-values.yaml" --set gateway.tls.certManager.issuerRef.name=platform-ca
@@ -2195,7 +2231,7 @@ got=$(K=team-a.internalHosts "$YQ" e "select(.metadata.name == \"$RELEASE-skippe
 grep -qF "$BASE: inside the base domain $BASE" <<< "$got" || en_msg="$en_msg internal host equal to the base domain: [$got];"
 for k in team-b.entry team.entry team-b.hostnames; do
   case "$k" in team-b.hostnames) got=$(grep -c 'shared host\|internal host' <<< "$(en_skip "$k")" || true) ;; *) got=$(grep -c . <<< "$(en_skip "$k")" || true) ;; esac
-  [ "$got" = 0 ] || en_msg="$en_msg unexpected $k [$(en_skip "$k" | head -1)];"
+  [ "$got" = 0 ] || en_msg="$en_msg unexpected $k [$(en_skip "$k" | head -1 || true)];"
 done
 got=$("$YQ" e -o=json -I=0 'select(.kind == "Template" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "sharedPathsOf" or .name == "internalHostsOf") | {(.name): .value}' "$WORK/parent-entry.yaml" | csv)
 [ "$got" = '{"sharedPathsOf":{"team-a":{"front.example.com":["/orders","/payments"]},"team-b":{"front.example.com":["/billing","/shop","/orders-v2"],"whole.example.com":["/"]}}},{"internalHostsOf":{"team-a":["orders-team-a.apps.cluster.example.com"],"team-b":["billing-team-b.apps.cluster.example.com"]}}' ] \
@@ -2282,7 +2318,7 @@ for want in "team-b-dev|billadmin|path /orders/x on the shared host front.exampl
             "team-a-dev|a-inner|the parameter internalHost is not supported by this release of the API gateway" \
             "team-a-dev|a-front|host \"front.example.com\" is not one of tenant team-a's host names (*.team-a.$BASE, api.team-a.example.org)"; do
   IFS='|' read -r ns name text <<< "$want"
-  grep -qF -- "$text" <<< "$(en_reason "$ns" "$name")" || en_msg="$en_msg $ns/$name reason [$(en_reason "$ns" "$name" | cut -c1-160)];"
+  grep -qF -- "$text" <<< "$(en_reason "$ns" "$name")" || en_msg="$en_msg $ns/$name reason [$(en_reason "$ns" "$name" | cut -c1-160 || true)];"
 done
 got=$(for n in billing inner both; do "$YQ" e "select(.kind == \"HTTPRoute\") | (\"$n=\" + (.spec.hostnames | join(\" \")))" "$E/api/team-b-dev.$n.yaml"; done | csv)
 [ "$got" = "billing=front.example.com,inner=billing-team-b.apps.cluster.example.com,both=both.team-b.$BASE billing-team-b.apps.cluster.example.com" ] || en_msg="$en_msg route host names [$got];"
@@ -2326,7 +2362,7 @@ grep -qF "team-b-dev/both: the route team-b-dev/sneak, which no api instance mad
 cat "$TB" "$E/api.yaml" "$CB" "$E/child-routes/api-gateway-policy-team-b.yaml" > "$WORK/entry-crs.yaml"
 want_n=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|route\.openshift\.io)/")))' "$WORK/entry-crs.yaml")
 (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_n" "$CRDS" "$WORK/entry-crs.yaml") > "$WORK/entry-crd.out" 2>&1 && grep -q "^OK $want_n " "$WORK/entry-crd.out" \
-  || en_msg="$en_msg CRD validation: $(grep -v '^OK' "$WORK/entry-crd.out" | head -2 | tr '\n' ' ')"
+  || en_msg="$en_msg CRD validation: $(grep -v '^OK' "$WORK/entry-crd.out" | head -2 | tr '\n' ' ' || true)"
 # 1.2.0 with no grant: every tenant's objects are 1.1.0's, but the version.
 "$YQ" e '(.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway") | .spec.parameters[] | select(.name == "version" and .value == "1.0.0") | .value) = "1.2.0"' "$PARAMS" > "$WORK/params-all12.yaml"
 render "$WORK/parent.yaml.tpl" "$WORK/parent.yaml.ti" "$WORK/parent-all12.yaml" -resolved "$WORK/params-all12.yaml"
@@ -2361,7 +2397,7 @@ done
 # The Route policy with the shared and internal hosts (entry-admission-cases.yaml).
 to_sa_e=$(per_doc 'select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and .metadata.name != "mto-api-gateway-preflight") | .subjects[] | "system:serviceaccount:" + .namespace + ":" + .name' "$WORK/bootstrap-entry.yaml" | LC_ALL=C sort -u)
 if ! "$WORK/vap-eval" -policies "$WORK/bootstrap-entry.yaml" -cases "$FIXTURES/entry-admission-cases.yaml" -to "$to_sa_e" > "$WORK/vap-eval-entry.out" 2>&1; then
-  en_msg="$en_msg admission: $(grep -v '^PASS' "$WORK/vap-eval-entry.out" | head -3 | tr '\n' ' ')"
+  en_msg="$en_msg admission: $(grep -v '^PASS' "$WORK/vap-eval-entry.out" | head -3 | tr '\n' ' ' || true)"
 fi
 [ "$(grep -c '^PASS' "$WORK/vap-eval-entry.out" || true)" = "$("$YQ" e '.cases | length' "$FIXTURES/entry-admission-cases.yaml")" ] || en_msg="$en_msg not every entry admission case passed;"
 sed "s/? \[variables.genLabel + '.' + \"apps.cluster.example.com\"\] :/? [] :/" "$WORK/bootstrap-entry.yaml" > "$WORK/bootstrap-entry-mut.yaml"
@@ -2372,6 +2408,623 @@ fi
 sed 's/^\(  *\)- name: entry$/\1- name: entry\n\1  hostname: "*.team-b.apis.example.com"/' "$TB" > "$WORK/mut-entry-host.yaml"
 [ -n "$(listener_violations "$WORK/mut-entry-host.yaml")" ] || en_msg="$en_msg an entry listener with a host name passes (mutation not caught);"
 check entry "$([ -z "$en_msg" ] && echo 0 || echo 1)" "$en_msg"
+
+# ---------------------------------------------------------------- 32. scope
+# Story G.32 (AC-ISO-15): a chart for some tenants leaves the other tenants
+# alone. team-a is listed; team-b runs its own gateways. No wildcard extra
+# hostname, so a Route with no host and a subdomain of two labels may pass.
+# Four more renders: team-a and team-c listed (scope-two-admission-cases.yaml),
+# a wildcard extra hostname (scope-wild-admission-cases.yaml), the cluster
+# domain corp.example.internal (scope-domain-admission-cases.yaml), and the
+# tenantLabelKey example.com/team (the scope cases with that key).
+sc_msg=""
+SC_CASES="$FIXTURES/scope-admission-cases.yaml"
+"$YQ" e '.gateway.extraHostnames = {"team-a": ["api.team-a.example.org"]}' "$VALUES" > "$WORK/values-scope.yaml"
+"$YQ" e '.gateway.extraHostnames = {"team-a": ["api.team-a.example.org", "*.partner.example.org"]}' "$VALUES" > "$WORK/values-scope-wild.yaml"
+VALUES="$WORK/values-scope.yaml" bootstrap "$WORK/bootstrap-scope.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a}'
+VALUES="$WORK/values-scope.yaml" bootstrap "$WORK/bootstrap-scope-all.yaml" --api-versions "$VAP"
+VALUES="$WORK/values-scope.yaml" bootstrap "$WORK/bootstrap-scope-two.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a,team-c}'
+# The short forms of the Service suffix follow api.clusterDomain.
+VALUES="$WORK/values-scope.yaml" bootstrap "$WORK/bootstrap-scope-domain.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a}' --set api.clusterDomain=corp.example.internal
+grep -qF '[".svc",".svc.corp",".svc.corp.example",".pod",".pod.corp",".pod.corp.example"]' "$WORK/bootstrap-scope-domain.yaml" &&
+  [ "$(grep -cF 'request.namespace in ["svc","pod","corp","example","internal"]' "$WORK/bootstrap-scope-domain.yaml")" = 2 ] &&
+  grep -qF "h.endsWith('.corp.example.internal')" "$WORK/bootstrap-scope-domain.yaml" ||
+  sc_msg="$sc_msg with api.clusterDomain corp.example.internal, other-tenants lacks the short forms of svc.corp.example.internal and pod.corp.example.internal, the namespaces svc, pod, corp, example and internal, or the rule on the cluster domain;"
+VALUES="$WORK/values-scope-wild.yaml" bootstrap "$WORK/bootstrap-scope-wild.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a}'
+# Another tenant label key: the chart names only that key.
+VALUES="$WORK/values-scope.yaml" bootstrap "$WORK/bootstrap-scope-key.yaml" --api-versions "$VAP" --set tenants.mode=list --set 'tenants.list={team-a}' --set tenantLabelKey=example.com/team
+! grep -q 'stakater\.com/tenant' "$WORK/bootstrap-scope-key.yaml" || sc_msg="$sc_msg with tenantLabelKey example.com/team, the chart still names stakater.com/tenant;"
+# Every admission policy fails closed: a policy that can't run refuses.
+fp=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" and .spec.failurePolicy != "Fail") | .metadata.name' "$WORK/bootstrap-scope.yaml" | csv)
+[ -z "$fp" ] || sc_msg="$sc_msg policies without failurePolicy Fail: $fp;"
+# sc_run <chart> <cases> <out>: every case must pass.
+sc_run() {
+  if ! "$WORK/vap-eval" -policies "$1" -cases "$2" -to "$to_sa" > "$3" 2>&1; then
+    sc_msg="$sc_msg $(basename "$2"): $(grep -v '^PASS' "$3" | head -3 | tr '\n' ' ' || true)"
+  fi
+  [ "$(grep -c '^PASS' "$3" || true)" = "$("$YQ" e '.cases | length' "$2")" ] || sc_msg="$sc_msg not every case of $(basename "$2") passed;"
+}
+sc_run "$WORK/bootstrap-scope.yaml" "$SC_CASES" "$WORK/vap-eval-scope.out"
+sc_run "$WORK/bootstrap-scope-two.yaml" "$FIXTURES/scope-two-admission-cases.yaml" "$WORK/vap-eval-scope-two.out"
+sc_run "$WORK/bootstrap-scope-wild.yaml" "$FIXTURES/scope-wild-admission-cases.yaml" "$WORK/vap-eval-scope-wild.out"
+sc_run "$WORK/bootstrap-scope-domain.yaml" "$FIXTURES/scope-domain-admission-cases.yaml" "$WORK/vap-eval-scope-domain.out"
+sed 's#stakater\.com/tenant#example.com/team#g' "$SC_CASES" > "$WORK/scope-key-cases.yaml"
+sc_run "$WORK/bootstrap-scope-key.yaml" "$WORK/scope-key-cases.yaml" "$WORK/vap-eval-scope-key.out"
+# The red test: on the chart that checks every tenant, each case of a tenant
+# that is not listed that wants "allowed" must fail (or it tests nothing).
+# Two kinds are left out: the cases named "loses a finalizer", and the
+# cases named "(also with tenants.mode all)", which must pass there too.
+rc=0; "$WORK/vap-eval" -policies "$WORK/bootstrap-scope-all.yaml" -cases "$SC_CASES" -to "$to_sa" > "$WORK/vap-eval-scope-all.out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || sc_msg="$sc_msg the cases on the chart with tenants.mode all: vap-eval exit $rc, want 1;"
+n_red=0
+while IFS= read -r c; do
+  case "$c" in
+    *"loses a finalizer"*) continue ;;
+    *"(also with tenants.mode all)"*) grep -qxF "PASS $c" "$WORK/vap-eval-scope-all.out" || sc_msg="$sc_msg fails with tenants.mode all: $c;"; continue ;;
+  esac
+  n_red=$((n_red + 1))
+  grep -qF "FAIL $c:" "$WORK/vap-eval-scope-all.out" || sc_msg="$sc_msg passes with tenants.mode all too: $c;"
+done < <("$YQ" e '.cases[] | select(.want == "allowed" and ((.namespaceLabels."stakater.com/tenant" // "team-a") != "team-a")) | .name' "$SC_CASES")
+[ "$n_red" -ge 69 ] || sc_msg="$sc_msg only $n_red cases of tenants not listed want allowed, want 69 or more;"
+# The selectors: tenant-kinds and tenant-policies select the listed tenants;
+# the rules on the gateway's names and identity (tenant-workloads,
+# tenant-exec, tenant-tokens) and the reserved names every tenant;
+# other-tenants (list mode only) the tenants not listed; the rest no
+# namespace label.
+sel() { per_doc 'select(.kind == "ValidatingAdmissionPolicy") | .metadata.name + "=" + ((.spec.matchConstraints.namespaceSelector.matchExpressions // []) | map(.key + " " + .operator + " " + ((.values // []) | join(","))) | join(";"))' "$1" | csv; }
+want_all="mto-api-gateway-no-adoption=,mto-api-gateway-not-root=,mto-api-gateway-rendered-only=,mto-api-gateway-request-finalizer=,mto-api-gateway-requests=,mto-api-gateway-reserved-names=stakater.com/tenant Exists ,mto-api-gateway-tenant-exec=stakater.com/tenant Exists ,mto-api-gateway-tenant-kinds=stakater.com/tenant Exists ,mto-api-gateway-tenant-policies=stakater.com/tenant Exists ,mto-api-gateway-tenant-routes=,mto-api-gateway-tenant-tokens=stakater.com/tenant Exists ,mto-api-gateway-tenant-workloads=stakater.com/tenant Exists "
+[ "$(sel "$WORK/bootstrap-scope-all.yaml")" = "$want_all" ] || sc_msg="$sc_msg tenants.mode all selectors [$(sel "$WORK/bootstrap-scope-all.yaml")];"
+for l in team-a team-a,team-c; do
+  f="$WORK/bootstrap-scope.yaml"; [ "$l" = team-a ] || f="$WORK/bootstrap-scope-two.yaml"
+  want_sel=$(printf '%s' "$want_all" | sed -e "s/tenant-kinds=stakater.com\/tenant Exists /tenant-kinds=stakater.com\/tenant In $l/" -e "s/tenant-policies=stakater.com\/tenant Exists /tenant-policies=stakater.com\/tenant In $l/" \
+    -e "s/,mto-api-gateway-rendered-only=/,mto-api-gateway-other-tenants=stakater.com\/tenant Exists ;stakater.com\/tenant NotIn $l,mto-api-gateway-rendered-only=/")
+  [ "$(sel "$f")" = "$want_sel" ] || sc_msg="$sc_msg selectors with $l listed [$(sel "$f")];"
+done
+# hack/test-cluster/tenant-precheck.sh uses the label keys of the gateway pods
+# that the policies use.
+keys_of() { grep -o "$1" "$2" | head -1 | grep -o '"[^"]*"' | tr -d '"' | LC_ALL=C sort | paste -sd, -; }
+pk=$(keys_of '^GW_KEYS=.*' "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh")
+ck=$(keys_of '\$gwKeys := concat.*' "$BOOTSTRAP/templates/25-tenant-admission.yaml")
+[ -n "$ck" ] && [ "$pk" = "$ck" ] || sc_msg="$sc_msg tenant-precheck.sh's GW_KEYS [$pk] differ from the chart's [\$gwKeys: $ck];"
+grep -qF '[\"team-a.apis.example.com\",\"team-c.apis.example.com\"]' "$WORK/bootstrap-scope-two.yaml" || sc_msg="$sc_msg two listed tenants: the Route policy lacks their domains;"
+# tenant-precheck.sh, offline, with a fake oc (render-fixtures/precheck): it
+# lists each object of db.json that it must find (want.txt, sorted) and
+# nothing of db-clean.json; a resource it may not read, or a tenant with no
+# namespace, gives exit 2, not a clean result.
+# The chart fixture's admission settings (values.yaml), as the precheck's inputs.
+PC_VSG='istio-system/public-ingress,shared-ingress/*'
+PC_CLASSES=$("$YQ" e '.admission.ingressClasses | join(",")' "$VALUES")
+PC_KEYS=$("$YQ" e '.admission.extraGatewayPodLabelKeys | join(",")' "$VALUES")
+[ "$PC_CLASSES" = "istio,mesh-public" ] && [ "$PC_KEYS" = "example.com/cost-centre" ] || sc_msg="$sc_msg the precheck fixtures expect the classes istio,mesh-public and the key example.com/cost-centre in values.yaml;"
+pc_run() { # pc_run <db> <forbid> <out> [tenant]: prints the exit code
+  local rc=0
+  PRECHECK_DB="$FIXTURES/precheck/$1" PRECHECK_FORBID="$2" PRECHECK_DISCOVERY_FAIL="${PC_DISCOVERY_FAIL:-}" OC="$FIXTURES/precheck/oc" TENANT="${4:-team-x}" BASE_DOMAIN=apis.example.com \
+    VS_GATEWAYS="$PC_VSG" INGRESS_CLASSES="$PC_CLASSES" EXTRA_KEYS="$PC_KEYS" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh" > "$3" 2>&1 || rc=$?
+  echo "$rc"
+}
+rc=$(pc_run db.json "" "$WORK/precheck.out")
+[ "$rc" = 1 ] || sc_msg="$sc_msg tenant-precheck.sh on db.json: exit $rc, want 1 ($(tail -1 "$WORK/precheck.out"));"
+cut -d: -f1 "$WORK/precheck.out" | LC_ALL=C sort -u > "$WORK/precheck.got"
+same "$WORK/precheck.got" "$FIXTURES/precheck/want.txt" || sc_msg="$sc_msg tenant-precheck.sh on db.json: $(diff "$WORK/precheck.got" "$FIXTURES/precheck/want.txt" | grep '^[<>]' | head -3 | tr '\n' ' ' || true);"
+rc=$(pc_run db-clean.json "" "$WORK/precheck-clean.out")
+[ "$rc" = 0 ] || sc_msg="$sc_msg tenant-precheck.sh on db-clean.json: exit $rc, want 0 ($(head -2 "$WORK/precheck-clean.out" | tr '\n' ' ' || true));"
+rc=$(pc_run db-clean.json secrets "$WORK/precheck-forbid.out")
+[ "$rc" = 2 ] || sc_msg="$sc_msg tenant-precheck.sh when it may not read secrets: exit $rc, want 2;"
+rc=$(pc_run db-clean.json "" "$WORK/precheck-nobody.out" team-nobody)
+[ "$rc" = 2 ] || sc_msg="$sc_msg tenant-precheck.sh for a tenant with no namespace: exit $rc, want 2;"
+rc=$(PC_DISCOVERY_FAIL=1 pc_run db-clean.json "" "$WORK/precheck-discovery.out")
+[ "$rc" = 2 ] || sc_msg="$sc_msg tenant-precheck.sh when discovery lists only some APIs: exit $rc, want 2;"
+# The check is incomplete even when it finds something.
+rc=$(PC_DISCOVERY_FAIL=1 pc_run db.json "" "$WORK/precheck-discovery-db.out")
+[ "$rc" = 2 ] || sc_msg="$sc_msg tenant-precheck.sh on db.json when discovery lists only some APIs: exit $rc, want 2;"
+# Another tenant label key (TENANT_LABEL): the same results.
+for f in db db-clean; do
+  sed 's#stakater\.com/tenant#example.com/team#g' "$FIXTURES/precheck/$f.json" > "$WORK/$f-key.json"
+done
+pc_key() { # pc_key <db> <out>: prints the exit code
+  local rc=0
+  PRECHECK_DB="$1" PRECHECK_FORBID="" PRECHECK_DISCOVERY_FAIL="" OC="$FIXTURES/precheck/oc" TENANT=team-x BASE_DOMAIN=apis.example.com TENANT_LABEL=example.com/team \
+    VS_GATEWAYS="$PC_VSG" INGRESS_CLASSES="$PC_CLASSES" EXTRA_KEYS="$PC_KEYS" "${PC_SCRIPT:-$REPO_ROOT/hack/test-cluster/tenant-precheck.sh}" > "$2" 2>&1 || rc=$?
+  echo "$rc"
+}
+rc=$(pc_key "$WORK/db-key.json" "$WORK/precheck-key.out")
+[ "$rc" = 1 ] && [ "$(cut -d: -f1 "$WORK/precheck-key.out" | LC_ALL=C sort -u)" = "$(cat "$FIXTURES/precheck/want.txt")" ] ||
+  sc_msg="$sc_msg tenant-precheck.sh with TENANT_LABEL example.com/team on db.json: exit $rc, or not the list of want.txt;"
+rc=$(pc_key "$WORK/db-clean-key.json" "$WORK/precheck-key-clean.out")
+[ "$rc" = 0 ] || sc_msg="$sc_msg tenant-precheck.sh with TENANT_LABEL example.com/team on db-clean.json: exit $rc, want 0;"
+# The short forms, the cluster domain and the own-namespace exceptions follow
+# CLUSTER_DOMAIN: on the clean cluster plus ServiceEntries for
+# <service>.<namespace>.svc.corp.example, *.pod.corp.example,
+# *.local.corp.example.internal and, in a namespace corp,
+# *.corp.svc.corp.example.internal, only these; not team-b-dev's own
+# legacy.team-b-dev.svc.corp.example.internal or *.team-b-dev.svc.corp.example.internal.
+jq '.objects += ([["domain-short", "orders.team-x-dev.svc.corp.example", "team-b-dev"], ["domain-pod", "*.pod.corp.example", "team-b-dev"],
+    ["domain-cd", "*.local.corp.example.internal", "team-b-dev"], ["domain-own", "legacy.team-b-dev.svc.corp.example.internal", "team-b-dev"],
+    ["domain-own-wild", "*.team-b-dev.svc.corp.example.internal", "team-b-dev"], ["domain-label-ns", "*.corp.svc.corp.example.internal", "corp"]] |
+  map({"apiVersion": "networking.istio.io/v1", "kind": "ServiceEntry", "metadata": {"name": .[0], "namespace": .[2]},
+    "spec": {"hosts": [.[1]], "ports": [{"number": 80, "name": "http", "protocol": "HTTP"}], "resolution": "DNS"}}))' \
+  "$FIXTURES/precheck/db-clean.json" > "$WORK/db-domain.json"
+rc=0
+PRECHECK_DB="$WORK/db-domain.json" PRECHECK_FORBID="" PRECHECK_DISCOVERY_FAIL="" OC="$FIXTURES/precheck/oc" TENANT=team-x BASE_DOMAIN=apis.example.com CLUSTER_DOMAIN=corp.example.internal \
+  VS_GATEWAYS="$PC_VSG" INGRESS_CLASSES="$PC_CLASSES" EXTRA_KEYS="$PC_KEYS" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh" > "$WORK/precheck-domain.out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && [ "$(cut -d: -f1 "$WORK/precheck-domain.out" | tr '\n' ' ')" = "ServiceEntry corp/domain-label-ns ServiceEntry team-b-dev/domain-cd ServiceEntry team-b-dev/domain-pod ServiceEntry team-b-dev/domain-short " ] ||
+  sc_msg="$sc_msg tenant-precheck.sh with CLUSTER_DOMAIN corp.example.internal: exit $rc, $(head -3 "$WORK/precheck-domain.out" | tr '\n' ' ' || true), want only the ServiceEntries corp/domain-label-ns and team-b-dev/domain-cd, domain-pod and domain-short;"
+# Mutations of tenant-precheck.sh: each must change what it lists on db.json,
+# list something of db-clean.json, or not exit with 2 when discovery fails
+# on db.json.
+pc_mut() { # pc_mut <label> <sed script>; a mutant that exits 2 is broken, not caught
+  local m="$WORK/precheck-mut.sh" rc1=0 rc2=0 rc3=0
+  sed "$2" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh" > "$m"; chmod +x "$m"
+  if cmp -s "$m" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh"; then sc_msg="$sc_msg precheck mutation $1: no change;"; return; fi
+  PRECHECK_DB="$FIXTURES/precheck/db.json" PRECHECK_FORBID="" PRECHECK_DISCOVERY_FAIL="" OC="$FIXTURES/precheck/oc" TENANT=team-x BASE_DOMAIN=apis.example.com \
+    VS_GATEWAYS="$PC_VSG" INGRESS_CLASSES="$PC_CLASSES" EXTRA_KEYS="$PC_KEYS" "$m" > "$m.db" 2> /dev/null || rc1=$?
+  PRECHECK_DB="$FIXTURES/precheck/db-clean.json" PRECHECK_FORBID="" PRECHECK_DISCOVERY_FAIL="" OC="$FIXTURES/precheck/oc" TENANT=team-x BASE_DOMAIN=apis.example.com \
+    VS_GATEWAYS="$PC_VSG" INGRESS_CLASSES="$PC_CLASSES" EXTRA_KEYS="$PC_KEYS" "$m" > "$m.clean" 2> /dev/null || rc2=$?
+  if [ "$rc1" -gt 1 ] || [ "$rc2" -gt 1 ]; then sc_msg="$sc_msg precheck mutation $1 broken (exit $rc1, $rc2);"; return; fi
+  PRECHECK_DB="$FIXTURES/precheck/db.json" PRECHECK_FORBID="" PRECHECK_DISCOVERY_FAIL=1 OC="$FIXTURES/precheck/oc" TENANT=team-x BASE_DOMAIN=apis.example.com \
+    "$m" > /dev/null 2>&1 || rc3=$?
+  [ "$rc3" != 2 ] || [ "$(cut -d: -f1 "$m.db" | LC_ALL=C sort -u)" != "$(cat "$FIXTURES/precheck/want.txt")" ] ||
+    [ "$(head -1 "$m.clean")" != "nothing found for tenant team-x" ] || sc_msg="$sc_msg precheck mutation $1 not caught;"
+}
+pc_mut label-skip 's/(.kind == "Gateway" or .kind == "HTTPRoute")) or/(.kind == "Gateway" or .kind == "HTTPRoute" or true)) or/'
+pc_mut vs-gw-listed 's/select(. != "mesh" and (listed | not))/select(. != "mesh")/'
+pc_mut token-type 's/(.type == "kubernetes.io\/service-account-token" and/(true and/'
+pc_mut vsg-nsbare 's/ or ((\$x | contains("\/")) and (\$vg/ or (true and ($vg/'
+pc_mut incomplete-order 's/^\[ "\$incomplete" = 0 \] || fail/[ "$incomplete" = 0 ] || [ -n "$out" ] || fail/'
+# The tenant label key: TENANT_LABEL left out, and the default key written
+# in the gateway pods' label keys. Each must change what the script lists
+# with TENANT_LABEL example.com/team.
+pc_keymut() { # pc_keymut <label> <sed script>
+  local m="$WORK/precheck-keymut.sh" rc
+  sed "$2" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh" > "$m"; chmod +x "$m"
+  if cmp -s "$m" "$REPO_ROOT/hack/test-cluster/tenant-precheck.sh"; then sc_msg="$sc_msg precheck mutation $1: no change;"; return; fi
+  rc=$(PC_SCRIPT="$m" pc_key "$WORK/db-key.json" "$m.out")
+  [ "$rc" != 1 ] || [ "$(cut -d: -f1 "$m.out" | LC_ALL=C sort -u)" != "$(cat "$FIXTURES/precheck/want.txt")" ] || sc_msg="$sc_msg precheck mutation $1 not caught;"
+}
+pc_keymut key-label 's/^KEY="\${TENANT_LABEL:-stakater.com\/tenant}"/KEY="stakater.com\/tenant"/'
+pc_keymut key-gw '/^GW_KEYS=/s/--arg k "\$KEY" /--arg k "stakater.com\/tenant" /'
+pc_keymut key-gwsel '/^  q --argjson gw/s/--arg k "\$KEY" /--arg k "stakater.com\/tenant" /'
+pc_mut vs-wild-nodot 's/ or (startswith("\*") and (contains(".") | not))//'
+pc_mut se-nodot 's/any(vshostbad(\$ns; true))/any(vshostbad($ns; false))/'
+pc_mut we-ip 's/\$a != "" and (\$ips | index(\[\$a\]))/false/'
+pc_mut we-podips 's/((.status.podIPs \/\/ \[\]) | map(.ip)) + //'
+pc_mut we-podip 's/ + \[.status.podIP \/\/ empty\]//'
+pc_mut reserved-mto '/# The names reserved for the extension/,/^done/s/select((.metadata.name | startswith("mto-api-")) or/select(false or/'
+pc_mut reserved-api-cm 's/\["ConfigMap", "HTTPRoute", "AuthorizationPolicy", /["HTTPRoute", /'
+pc_mut reserved-api-dr 's/"ServiceEntry", "DestinationRule"\] | any/"ServiceEntry"] | any/'
+pc_mut reserved-kinds '/^reserved=/s/configmaps|//'
+pc_mut reserved-managed '/# The names reserved for the extension/,/^done/s/has("api-gateway.stakater.com\/managed")) and/has("api-gateway.stakater.com\/managed")) and false and/'
+pc_mut routes-grpc '/^routes=/s/grpcroutes|//'
+pc_mut routes-tcp '/^routes=/s/|tcproutes//'
+pc_mut routes-tls '/^routes=/s/|tlsroutes//'
+pc_mut routes-udp '/^routes=/s/|udproutes//'
+pc_mut route-parent-kind 's/any(.kind == "Service" and ((.name \/\/ "") | startswith("mto-api-")))/any((.name \/\/ "") | startswith("mto-api-"))/'
+pc_mut kinds-x '/^kinds=/s/(x-)?//'
+pc_mut workloads-rs '/^workloads=/s/|replicasets//'
+pc_mut workloads-dc '/^workloads=/s/|deploymentconfigs\\.apps\\.openshift\\.io//'
+pc_mut classes 's/^CLASSES=.*/CLASSES='"'"'["istio"]'"'"'/'
+pc_mut extra-keys '/^GW_KEYS=\$(jq/s/ + \$b//'
+pc_mut svc-iuw-true 's/ and \$l\["istio.io\/ingress-use-waypoint"\] != "true")/)/'
+pc_mut host-star 's/(\$h | startswith("\*")) and (\$se or/true and ($se or/'
+pc_mut ingress-class-order 's/((.metadata.annotations \/\/ {})\["kubernetes.io\/ingress.class"\] \/\/ .spec.ingressClassName \/\/ "")/(.spec.ingressClassName \/\/ (.metadata.annotations \/\/ {})["kubernetes.io\/ingress.class"] \/\/ "")/'
+pc_mut route-host-and-sub 's/ or (\$h == "" and ((\$sd/ or (((\$sd/'
+pc_mut se-own-ns 's/any(vshostbad(\$ns; true))/any(vshostbad(""; true))/'
+for k in 'routes\\.route\\.openshift\\.io' 'telemetries\\.telemetry\\.istio\\.io' 'podmonitors\\.monitoring\\.coreos\\.com' 'certificates\\.cert-manager\\.io' peerauthentications requestauthentications serviceentries; do
+  pc_mut "reserved-${k%%\\*}" "/^reserved=/s/|$k//"
+done
+pc_mut istio-gw-skip 's/(\$g == "networking.istio.io" and (.kind == "Gateway" or .kind == "EnvoyFilter"))/($g == "networking.istio.io" and (.kind == "EnvoyFilter"))/'
+# A VirtualService of the tenant bound to a gateway that is not the platform's.
+pc_mut vs-bound 's/select((\$g | length) > 0 or /select(false or /'
+# An Istio Gateway with istiod's internal annotations: the rule off; the
+# prefix matched anywhere in the key (example.com/internal.istio.io is clean).
+pc_mut internal-off 's/keys | any(startswith("internal.istio.io\/"))/keys | any(false)/'
+pc_mut internal-contains 's/keys | any(startswith("internal.istio.io\/"))/keys | any(contains("internal.istio.io"))/'
+# The internal annotations on a VirtualService and a ServiceEntry left out;
+# the exportTo exemption off.
+pc_mut internal-vs '/^get "\$vs" -A/,/^get "\$se" -A/{/^q "\$INTERNAL"$/d;}'
+pc_mut internal-se '/^get "\$se" -A/,/^get "\$routes" -A/{/^q "\$INTERNAL"$/d;}'
+pc_mut private-vs 's/ and (private | not) and ((.spec.hosts/ and ((.spec.hosts/'
+# The exemption for a ServiceEntry too (ztunnel ignores exportTo).
+pc_mut se-private 's/select((.spec.hosts \/\/ \[\]) | any(vshostbad(\$ns; true)))/select((private | not) and ((.spec.hosts \/\/ []) | any(vshostbad($ns; true))))/'
+# The exemption for any exportTo, for an empty one, or for "." with another
+# name; "~" hides the object from every namespace (db-clean.json:
+# hidden-vs, vs-none-name); "*" makes it public whatever else is listed
+# (db.json: vs-star-none).
+pc_mut private-any 's/all(. == "." or . == \$n)/true/'
+pc_mut private-empty 's/(.spec.exportTo \/\/ \[\]) | length > 0 and index/(.spec.exportTo \/\/ []) | index/'
+pc_mut private-exists 's/all(. == "." or . == \$n)/any(. == "." or . == $n)/'
+pc_mut private-hidden 's/(index(\["~"\]) != null or all(/(all(/'
+pc_mut private-star 's/length > 0 and index(\["\*"\]) == null and (/length > 0 and (/'
+# A ServiceEntry host under another namespace's .svc domain: the rule off;
+# its own namespace listed too; the dot before the namespace left out. The
+# mto-api- name rule for a VirtualService only.
+pc_mut se-svc-off 's/(\$se and (\$h | endswith(\$svc\[4:\]))/(false and ($h | endswith($svc[4:]))/'
+pc_mut se-svc-own 's/ and ((\$h | endswith("." + \$ns + \$svc)) and \$own | not)) or/) or/'
+pc_mut se-svc-dot 's/endswith("." + \$ns + \$svc)/endswith($ns + $svc)/'
+pc_mut se-name-vs 's/^  (\$h | contains("mto-api-")) or \$h == "\*" or/  (($se | not) and ($h | contains("mto-api-"))) or $h == "*" or/'
+# The short names ztunnel tries before a Service's full name: the .svc and
+# .svc.cluster rule off, or only .svc; the .pod forms left out; the
+# cluster-domain rule for .svc only, or without its dot; the own-namespace
+# exception off, and each of its parts; the .svc and last-label rules for a
+# VirtualService too; the last-label rule off, also for the ServiceEntry's
+# own namespace, for one label, for two labels only, for three labels or
+# more, or on another label; the tenant's real namespaces, or its name rule
+# (each part), off; hosts as written, or only a VirtualService's in lower
+# case. Then the headless and ExternalName list, each part.
+pc_mut se-svc-short-off 's/(\$se and (\["svc", "pod"\] | map(/(false and (["svc", "pod"] | map(/'
+pc_mut se-svc-short-one 's/range(0; \$c | length)/range(0; 1)/'
+pc_mut se-short-pod 's/(\["svc", "pod"\] | map(/(["svc"] | map(/'
+pc_mut se-cd-svc 's/(\$h | endswith(\$svc\[4:\]))/($h | endswith($svc))/'
+pc_mut own-off 's/index(\[\$ns\])) == null) as \$own/index([$ns])) == null or true) as $own/'
+pc_mut own-wild 's/(\$h != ("\*." + \$ns + \$svc) or (\$own | not))/($h != ("*." + $ns + $svc))/'
+pc_mut own-se 's/((\$h | endswith("." + \$ns + \$svc)) and \$own | not)/(($h | endswith("." + $ns + $svc)) | not)/'
+pc_mut own-pod 's/(((\["svc", "pod"\] + /(((["svc"] + /'
+pc_mut own-domain 's/(((\["svc", "pod"\] + (\$svc\[5:\] | split(".")))/(((["svc", "pod"])/'
+pc_mut own-last 's/(\$svc\[5:\] | split("."))) | index(\[\$ns\])/($svc[5:] | split(".") | .[-1:])) | index([$ns])/'
+pc_mut se-svc-short-vs 's/(\$se and (\["svc", "pod"\] | map(/(true and (["svc", "pod"] | map(/'
+pc_mut se-short-vs 's/(\$se and ((\$h | split(".")) as \$p/(true and (($h | split(".")) as $p/'
+pc_mut se-cd-nodot 's/(\$h | endswith(\$svc\[4:\]))/($h | endswith($svc[5:]))/'
+pc_mut se-last-one 's/(\$p | length) >= 2 and \$p\[-1\]/($p | length) >= 1 and $p[-1]/'
+pc_mut hd-len 's/(\$p | length) == 2 and (\$hs/($p | length) >= 2 and ($hs/'
+# Objects of db-clean.json close to a finding: a name that holds mto-api-
+# inside it is the team's own (team-x-mto-api-istio, team-b-mto-api-v2); a
+# token Secret of another account; a ServiceEntry for one pod of a headless
+# Service, by its full name.
+pc_mut sa-contains 's/(\$s.serviceAccountName \/\/ \$s.serviceAccount \/\/ "") | startswith("mto-api-")/($s.serviceAccountName \/\/ $s.serviceAccount \/\/ "") | contains("mto-api-")/'
+pc_mut gwlabel-contains '/any(. != null and startswith("mto-api-")))$/s/startswith("mto-api-")/contains("mto-api-")/'
+pc_mut svc-gwlabel-contains '/any(. != null and startswith("mto-api-")))) |$/s/startswith("mto-api-")/contains("mto-api-")/'
+pc_mut names-contains 's/select((.metadata.name | startswith("mto-api-")) or (.type ==/select((.metadata.name | contains("mto-api-")) or (.type ==/'
+pc_mut route-parent-contains 's/any(.kind == "Service" and ((.name \/\/ "") | startswith("mto-api-")))/any(.kind == "Service" and ((.name \/\/ "") | contains("mto-api-")))/'
+pc_mut gwsel-contains 's/| all(. == null or startswith("mto-api-")))/| all(. == null or contains("mto-api-")))/'
+pc_mut pol-svc-contains 's/or (.kind == "Service" and ((.name \/\/ "") | startswith("mto-api-"))))/or (.kind == "Service" and ((.name \/\/ "") | contains("mto-api-"))))/'
+pc_mut names-token-sa 's/\["kubernetes.io\/service-account.name"\] \/\/ "") | startswith("mto-api-"))))/["kubernetes.io\/service-account.name"] \/\/ "") | true)))/'
+pc_mut hd-svcpath-two 's/as \$q | (\$q | length) == 2 and/as $q | ($q | length) >= 2 and/'
+pc_mut hd-svc 's/(endswith(\$svc) and ((rtrimstr/(false and ((rtrimstr/'
+pc_mut se-short-off 's/(\$se and ((\$h | split(".")) as \$p/(false and (($h | split(".")) as $p/'
+pc_mut se-short-own 's/ and \$p\[-1\] != \$ns and/ and/'
+pc_mut se-short-two 's/(\$p | length) >= 2/($p | length) >= 3/'
+pc_mut se-last-two 's/(\$p | length) >= 2 and \$p\[-1\]/($p | length) == 2 and $p[-1]/'
+pc_mut se-last-label 's/\$p\[-1\]/$p[1]/g'
+pc_mut se-name-off 's/ or \$p\[-1\] == \$tenant or (\$p\[-1\] | startswith(\$tenant + "-"))//'
+pc_mut se-name-eq 's/ or \$p\[-1\] == \$tenant or / or /'
+pc_mut se-name-dash 's/startswith(\$tenant + "-")/startswith($tenant)/'
+pc_mut se-tns-off 's/((\$tns | index(\[\$p\[-1\]\])) != null or /(false or /'
+pc_mut hosts-lower-se 's/def vshostbad(\$ns; \$se): ascii_downcase as \$h/def vshostbad($ns; $se): (if $se then . else ascii_downcase end) as $h/'
+pc_mut hd-off 's/(\$p | length) == 2 and (\$hs | index/false and ($hs | index/'
+pc_mut hd-ext-off 's/(\$p | length) == 1 and (\$xn/false and ($xn/'
+pc_mut hd-mine-svc 's/select(mine and .spec.clusterIP == "None")/select(.spec.clusterIP == "None")/'
+pc_mut hd-mine-ext 's/select(mine and .spec.type == "ExternalName")/select(.spec.type == "ExternalName")/'
+pc_mut hd-mine-se 's/.items\[\] | select(mine | not) |/.items[] |/'
+pc_mut hd-headless 's/.spec.clusterIP == "None"/true/'
+pc_mut hd-ext-type 's/.spec.type == "ExternalName"/true/'
+pc_mut hd-lower 's/any(ascii_downcase | split(".") as \$p/any(split(".") as $p/'
+pc_mut hosts-lower 's/def vshostbad(\$ns; \$se): ascii_downcase as \$h/def vshostbad($ns; $se): . as $h/'
+# A ServiceEntry of another namespace exported by name to the tenant's
+# namespaces: the rule off; also for an export to its own namespace; the
+# tenant's real namespaces, its name, or the names that start with it and
+# "-" left out; any name that starts with it; also in the tenant's own
+# namespaces; also with "*" or with "~" in exportTo.
+pc_mut ex-off 's/any(\. as \$e | \$e != \$ns and/any(. as $e | false and/'
+pc_mut ex-own 's/any(\. as \$e | \$e != \$ns and/any(. as $e |/'
+pc_mut ex-tns 's/((\$tns | index(\[\$e\])) != null or \$e == \$tenant/(false or $e == $tenant/'
+pc_mut ex-name 's/ or \$e == \$tenant or / or /'
+pc_mut ex-prefix 's/ or (\$e | startswith(\$tenant + "-"))//'
+pc_mut ex-dash 's/(\$e | startswith(\$tenant + "-"))/($e | startswith($tenant))/'
+pc_mut ex-mine 's/ | select((\$tns | index(\[\$ns\])) == null) |$/ |/'
+pc_mut ex-star 's/select((.spec.exportTo \/\/ \[\]) | index(\["\*"\]) == null and index(\["~"\]) == null and any(/select((.spec.exportTo \/\/ []) | index(["~"]) == null and any(/'
+pc_mut ex-none 's/select((.spec.exportTo \/\/ \[\]) | index(\["\*"\]) == null and index(\["~"\]) == null and any(/select((.spec.exportTo \/\/ []) | index(["*"]) == null and any(/'
+# A ServiceEntry address that is, or may hold, the IP of a Service or a pod:
+# the rule off; pod IPs left out; only the first cluster IP; any IPv4 prefix
+# holds every IPv4 address; no IPv6 prefix holds one; case kept.
+pc_mut se-ip-off 's/select((.spec.addresses \/\/ \[\])/select(([])/'
+pc_mut se-ip-pods "s/'\$s\[0\] + \[.items\[\] | ((.status.podIPs/'\$s[0] + [.items[] | select(false) | ((.status.podIPs/"
+pc_mut se-ip-first 's/(.spec.clusterIPs \/\/ \[.spec.clusterIP \/\/ empty\])/[.spec.clusterIP \/\/ empty]/'
+pc_mut se-ip-prefix 's/pow(2; 32 - (\$l | tonumber))/pow(2; 32)/'
+pc_mut se-ip-v6-prefix 's/else (\$n | contains(":")) and (\$ip | contains(":")) end)/else false end)/'
+pc_mut se-ip-case 's/else ascii_downcase == (\$ip | ascii_downcase) end;/else . == $ip end;/'
+# The prefix length turned round; one octet of an IPv4 address left out; the
+# pods' IPv6 addresses left out.
+pc_mut se-ip-len 's/pow(2; 32 - (\$l | tonumber))/pow(2; ($l | tonumber))/'
+pc_mut se-ip-oct2 's/ + .\[1\] \* 65536//'
+pc_mut se-ip-oct3 's/ + .\[2\] \* 256//'
+pc_mut se-ip-oct4 's/ + .\[3\];/;/'
+pc_mut se-ip-podips "s/'\$s\[0\] + \[.items\[\] | ((.status.podIPs \/\/ \[\]) | map(.ip)) + /'\$s[0] + [.items[] | /"
+# Other rules, one mutant each.
+pc_mut pol-svc 's/ or (.kind == "Service" and ((.name \/\/ "") | startswith("mto-api-")))//'
+pc_mut tpl-reroute 's/(\$a | has("istio.io\/reroute-virtual-interfaces"))/false/'
+pc_mut tpl-wp-ns '/^    (if (\$l | has("istio.io\/use-waypoint"))/s/ or (\$l | has("istio.io\/use-waypoint-namespace"))//'
+pc_mut tpl-istio-gwname '/^        (\[\$l\["gateway.networking.k8s.io\/gateway-name"\]/s/, \$l\["istio.io\/gateway-name"\]//'
+pc_mut svc-wp-ns '/^    select((\$l | has("istio.io\/use-waypoint"))/s/ or (\$l | has("istio.io\/use-waypoint-namespace"))//'
+pc_mut route-sub-mid 's/ or (\$sd | contains("." + \$t + "."))//'
+pc_mut route-sub-dot 's/(\$sd | endswith("." + \$t))/($sd | endswith($t))/'
+pc_mut route-mid-dot 's/contains("." + \$t + ".")/contains($t + ".")/'
+pc_mut gw-istio-name 's/\$s\["istio.io\/gateway-name"\], \$s\["service.istio.io\/canonical-name"\]/$s["service.istio.io\/canonical-name"]/'
+pc_mut gw-canonical 's/, \$s\["service.istio.io\/canonical-name"\]\] | all/] | all/'
+pc_mut gw-waypoint-class 's/ or . == "istio-waypoint"//'
+pc_mut vs-star 's/ or \$h == "\*" or/ or/'
+pc_mut serviceentries 's/get "\$se" -A/get "" -A/'
+pc_mut mesh-routes 's/get "\$routes" -A/get "" -A/'
+pc_mut discovery 's/^  incomplete=1$/  incomplete=0/'
+pc_mut envoyfilter-skip 's/(.kind == "Gateway" or .kind == "EnvoyFilter")/(.kind == "Gateway")/'
+pc_mut target-ref 's/\[.spec.targetRef \/\/ empty\] + //'
+pc_mut tpl-managed '/^    (if (\$l | has("istio.io\/use-waypoint"))/s/ or (\$l | has("gateway.istio.io\/managed"))//'
+pc_mut tpl-ingress-wp 's/^        ((\$l | has("istio.io\/ingress-use-waypoint")) and \$l\["istio.io\/ingress-use-waypoint"\] != "true")$/        false/'
+pc_mut tpl-old-sa-field 's/(\$s.serviceAccountName \/\/ \$s.serviceAccount \/\/ "")/($s.serviceAccountName \/\/ "")/'
+pc_mut svc-gwname 's/^      (\[\$l\["gateway.networking.k8s.io\/gateway-name"\], \$l\["istio.io\/gateway-name"\]\] | any(. != null and startswith("mto-api-")))) |$/      false) |/'
+pc_mut names-svc '/^names=/s/|services//'
+pc_mut names-deploy '/^names=/s/|deployments\\.apps//'
+pc_mut pol-targetrefs 's/ + (.spec.targetRefs \/\/ \[\])//'
+pc_mut route-dot 's/select((\$h | endswith("." + \$d)) or/select(($h | endswith($d)) or/'
+pc_mut ing-all-dot 's/any((.host \/\/ "") | ascii_downcase | endswith("." + \$d))/any((.host \/\/ "") | ascii_downcase | endswith($d))/'
+# Mutations: each must make vap-eval fail a case (exit 1; exit 2 is a broken
+# mutant, not a caught one).
+sc_mut() { # sc_mut <label> <chart> <mutant> <cases>
+  local rc=0
+  if cmp -s "$2" "$3"; then sc_msg="$sc_msg mutation $1: no change;"; return; fi
+  "$WORK/vap-eval" -policies "$3" -cases "$4" -to "$to_sa" > "$3.out" 2>&1 || rc=$?
+  [ "$rc" = 1 ] || sc_msg="$sc_msg mutation $1 not caught (vap-eval exit $rc);"
+}
+sc_sed() { # sc_sed <label> <sed script> [chart] [cases]
+  local f="${3:-$WORK/bootstrap-scope.yaml}"
+  sed "$2" "$f" > "$WORK/mut-scope-$1.yaml"
+  sc_mut "$1" "$f" "$WORK/mut-scope-$1.yaml" "${4:-$SC_CASES}"
+}
+# A policy that checks only the listed tenants back to every tenant; one that
+# checks every tenant scoped to the listed ones; other-tenants removed.
+for p in tenant-kinds tenant-policies tenant-workloads tenant-exec tenant-tokens; do
+  case $p in tenant-kinds|tenant-policies) m='{"key": "stakater.com/tenant", "operator": "Exists"}' ;; *) m='{"key": "stakater.com/tenant", "operator": "In", "values": ["team-a"]}' ;; esac
+  P="$p" "$YQ" e "(select(.kind == \"ValidatingAdmissionPolicy\" and .metadata.name == \"mto-api-gateway-\" + strenv(P)) | .spec.matchConstraints.namespaceSelector.matchExpressions[0]) |= $m" "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-$p.yaml"
+  sc_mut "$p" "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-$p.yaml" "$SC_CASES"
+done
+"$YQ" e 'select(.metadata.name != "mto-api-gateway-other-tenants")' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-no-other.yaml"
+sc_mut no-other "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-no-other.yaml" "$SC_CASES"
+# tenant-workloads: each pod label rule for every tenant again (guard left
+# out), or for the tenants not listed only (guard turned round).
+n_guard=$(grep -c '!variables\.listedNs || ' "$WORK/bootstrap-scope.yaml" || true)
+[ "$n_guard" = 4 ] || sc_msg="$sc_msg tenant-workloads: $n_guard rules check listedNs, want 4;"
+for i in 1 2 3 4; do
+  for r in drop flip; do
+    rep=""; [ "$r" = drop ] || rep="variables.listedNs || "
+    awk -v n="$i" -v rep="$rep" 'index($0, "!variables.listedNs || ") { c++; if (c == n) sub(/!variables\.listedNs \|\| /, rep) } { print }' \
+      "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-guard-$i-$r.yaml"
+    sc_mut "guard-$i-$r" "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-guard-$i-$r.yaml" "$SC_CASES"
+  done
+done
+# tenant-workloads: a gateway-name label mto-api-* for a tenant not listed;
+# any gateway-name label for a listed one; the message of each one given to
+# the other; a Service of a tenant not listed let through.
+sc_sed gwlabel-value "s/ && !variables.labels\[k\].startsWith('mto-api-')//"
+sc_sed gwlabel-listed "s/(!variables.listedNs && /(/"
+sc_sed gwlabel-msg-listed "s/(variables.listedNs ? '' : ' with a value mto-api-\*')/' with a value mto-api-*'/"
+sc_sed gwlabel-msg-other "s/(variables.listedNs ? '' : ' with a value mto-api-\*')/''/"
+sc_sed gwlabel-svc "s/(!variables.listedNs \&\& !variables.labels\[k\].startsWith('mto-api-'))/(!variables.listedNs \&\& (object.kind == 'Service' || !variables.labels[k].startsWith('mto-api-')))/"
+# other-tenants: any gateway name, canonical name, class or tenant may be the
+# API gateway's; the class key not one of its pods' keys; the class
+# istio-waypoint not the gateway's.
+sc_sed gw-name "s/variables.selector\[k\].startsWith('mto-api-')/true/"
+sc_sed gw-istio-name "s/'istio.io\/gateway-name', 'service.istio.io\/canonical-name'\]/'service.istio.io\/canonical-name']/"
+sc_sed gw-canonical "s/, 'service.istio.io\/canonical-name'\]\.all/].all/"
+sc_sed gw-class "s/variables.selector\['gateway.networking.k8s.io\/gateway-class-name'\] in \['istio', 'istio-waypoint'\]/true/"
+sc_sed gw-class-key '/name: mayReachGateway/,/name: gateways/s/"gateway.networking.k8s.io\/gateway-class-name",//'
+sc_sed gw-tenant 's/variables.selector\["stakater.com\/tenant"\] in \["team-a"\]/true/'
+sc_sed gw-class-waypoint "s/in \['istio', 'istio-waypoint'\]/in ['istio']/"
+# A VirtualService bound to a gateway mto-api-* let through.
+sc_sed vs-gateway "s/variables.gateways.exists(g, g.contains('mto-api-'))/false/"
+# other-tenants: Template Operator and the mesh no longer pass; an update
+# that removes the spec counts as one that keeps it; a route whose parent is
+# a Service mto-api-*, and a ServiceEntry, let through; istiod's names and
+# identity let through.
+"$YQ" e '(select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-other-tenants") | .spec.matchConditions) = []' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-other-to.yaml"
+sc_mut other-to "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-other-to.yaml" "$SC_CASES"
+sc_sed other-mesh 's/"variables.mesh || variables.specKept/"variables.specKept/'
+sc_sed speckept-has "/name: mto-api-gateway-other-tenants/,/name: mto-api-gateway-tenant-policies/s/request.operation == 'UPDATE' \&\& has(object.spec) == has(oldObject.spec) \&\&/request.operation == 'UPDATE' \&\&/"
+sc_sed route-parent "s/object.spec.parentRefs.exists(p, has(p.kind) \&\& p.kind == 'Service' \&\& p.name.startsWith('mto-api-'))/false/"
+sc_sed se-hosts "s/(object.kind == 'ServiceEntry' || (!variables.private \&\& object.kind == 'VirtualService' \&\& (size(variables.gateways) == 0 || 'mesh' in variables.gateways)))/(!variables.private \&\& object.kind == 'VirtualService' \&\& (size(variables.gateways) == 0 || 'mesh' in variables.gateways))/"
+sc_sed identity-name "s/object.kind in \['Deployment', 'Service', 'ServiceAccount'\] \&\& has(object.metadata.name) \&\& object.metadata.name.startsWith('mto-api-') ||/false ||/"
+sc_sed identity-sa "/name: podIds/,/name: oldPodIds/s/has(object.spec.template.spec.serviceAccountName) ?/has(object.spec.template.spec.serviceAccountNameX) ?/"
+sc_sed identity-old-field "/name: podIds/,/name: oldPodIds/s/has(object.spec.template.spec.serviceAccount) ?/has(object.spec.template.spec.serviceAccountX) ?/"
+sc_sed identity-gw-label "/name: podIds/,/name: oldPodIds/s/'gateway.networking.k8s.io\/gateway-name' in object/'gateway.networking.k8s.io\/gateway-nameX' in object/"
+sc_sed identity-istio-label "/name: podIds/,/name: oldPodIds/s/'istio.io\/gateway-name' in object/'istio.io\/gateway-nameX' in object/"
+# The pod identity read from a kind with no pod template (istiod's
+# ServiceAccount then refused, by an error).
+sc_sed podids-kind "s/object.kind != 'Deployment' || !has(object.spec.template.spec) ? \[\] :/!has(object.spec.template) || !has(object.spec.template.spec) ? [] :/"
+# istiod's updates: not checked; any identity mto-api-*, even one kept, or a
+# name mto-api-* on an update refused; the new identity compared to itself.
+"$YQ" e '(select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-other-tenants") | .spec.matchConstraints.resourceRules[] | select(.apiGroups[0] == "apps") | .operations) = ["CREATE"]' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-identity-update.yaml"
+sc_mut identity-update "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-identity-update.yaml" "$SC_CASES"
+sc_sed identity-kept "s/ \&\& !(a in variables.oldPodIds)//"
+sc_sed identity-name-update "s/request.operation == 'CREATE' \&\& object.kind in \['Deployment'/object.kind in ['Deployment'/"
+sc_sed identity-old-self "/name: oldPodIds/,/name: identityBad/s/oldObject.spec.template.spec.serviceAccountName : ''/object.spec.template.spec.serviceAccountName : ''/"
+sc_sed identity-old-istio-label "/name: oldPodIds/,/name: identityBad/{/'istio.io\/gateway-name' in/s/oldObject/object/g;}"
+sc_sed identity-old-sa-field "/name: oldPodIds/,/name: identityBad/{/has(oldObject.spec.template.spec.serviceAccount) ?/s/oldObject/object/g;}"
+# The label keys of the gateway pods (the chart's, the fixture's extra key,
+# and the labels istiod adds to a proxy before it matches a selector): each
+# one left out of the keys of other-tenants, and the cluster out of
+# tenant-policies'.
+gw_keys=$(sed -n '/name: mayReachGateway/,/name: gateways/p' "$WORK/bootstrap-scope.yaml" | grep -o 'k in \[[^]]*\]' | head -1 | grep -o '"[^"]*"' | tr -d '"' || true)
+[ "$(printf '%s\n' "$gw_keys" | grep -c .)" = 20 ] || sc_msg="$sc_msg other-tenants: $(printf '%s\n' "$gw_keys" | grep -c . || true) gateway pod label keys, want 20;"
+for k in $gw_keys; do
+  sc_sed "gw-key-${k//[\/.]/-}" "/name: mayReachGateway/,/name: gateways/{s|\[\"$k\",|[|;s|,\"$k\"\([],]\)|\1|;}"
+done
+sc_sed policy-key-cluster '/name: mayApplyToGateway/,/name: /s|,"topology.istio.io/cluster"||'
+# other-tenants, a VirtualService for the mesh: each kind of host left out;
+# a wildcard with no dot after the star let through; a VirtualService
+# wildcard with no dot refused, a ServiceEntry one let through; a plain host
+# refused as a wildcard; the own-namespace exception off, or off for a
+# ServiceEntry; a wildcard under or over .svc.cluster.local let through.
+sc_sed vs-host-name "s/variables.hosts.exists(h, h.contains('mto-api-') || /variables.hosts.exists(h, /"
+sc_sed vs-host-star "s/ || h == '\*' ||/ ||/"
+sc_sed vs-dot "s/h.startsWith('\*') \&\& (h.contains('.') || object.kind == 'ServiceEntry') \&\& (h != /h.startsWith('*.') \&\& (h != /"
+sc_sed vs-nodot "s/h.startsWith('\*') \&\& (h.contains('.') || object.kind == 'ServiceEntry') \&\& (h != /h.startsWith('*') \&\& (h != /"
+sc_sed se-nodot "s/ || object.kind == 'ServiceEntry') \&\& (h != /) \&\& (h != /"
+sc_sed host-star "/name: hostBad/,/name: routeParentBad/s/(h.startsWith('\*') \&\& (h.contains/(true \&\& (h.contains/"
+sc_sed se-own-ns "/name: hostBad/,/name: routeParentBad/s/ \&\& (h != '\*.' + request.namespace + '.svc.cluster.local' || / \&\& (object.kind == 'ServiceEntry' || h != '*.' + request.namespace + '.svc.cluster.local' || /"
+sc_sed vs-own-ns "s/ \&\& (h != '\*.' + request.namespace + '.svc.cluster.local' || request.namespace in \[\"svc\",\"pod\",\"cluster\",\"local\"\]) \&\&/ \&\&/"
+sc_sed vs-svc-under "s/(h.substring(1).endsWith('.svc.cluster.local') || /(/"
+sc_sed vs-svc-over "/name: hostBad/,/name: routeParentBad/s/ || '.svc.cluster.local'.endsWith(h.substring(1)))) ||/)) ||/"
+# other-tenants, a route whose parent is a Service mto-api-*: any parent
+# kind; each route kind left out of the rule; the GRPC, TCP and UDP routes
+# left out of the policy's resources; an update not checked.
+sc_sed route-parent-kind "s/has(p.kind) \&\& p.kind == 'Service' \&\& p.name.startsWith/p.name.startsWith/"
+sc_sed route-grpc "/name: routeParentBad/,/name: specKept/s/'HTTPRoute', 'GRPCRoute', /'HTTPRoute', /"
+sc_sed route-tcp "/name: routeParentBad/,/name: specKept/s/'TCPRoute', //"
+sc_sed route-udp "/name: routeParentBad/,/name: specKept/s/, 'UDPRoute'\]/]/"
+sc_sed route-http "/name: routeParentBad/,/name: specKept/s/'HTTPRoute', //"
+sc_sed route-tls "/name: routeParentBad/,/name: specKept/s/'TLSRoute', //"
+"$YQ" e '(select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-other-tenants") | .spec.matchConstraints.resourceRules[] | select(.apiGroups[0] == "gateway.networking.k8s.io") | .resources) |= map(select(. != "tcproutes" and . != "udproutes"))' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-route-tcp-rule.yaml"
+sc_mut route-tcp-rule "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-route-tcp-rule.yaml" "$SC_CASES"
+"$YQ" e '(select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-other-tenants") | .spec.matchConstraints.resourceRules[] | select(.apiGroups[0] == "gateway.networking.k8s.io") | .resources) |= map(select(. != "grpcroutes"))' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-route-grpc-rule.yaml"
+sc_mut route-grpc-rule "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-route-grpc-rule.yaml" "$SC_CASES"
+"$YQ" e '(select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-other-tenants") | .spec.matchConstraints.resourceRules[] | select(.apiGroups[0] == "gateway.networking.k8s.io") | .operations) = ["CREATE"]' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-route-update.yaml"
+sc_mut route-update "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-route-update.yaml" "$SC_CASES"
+# other-tenants in a namespace of no tenant too.
+"$YQ" e '(select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-other-tenants") | .spec.matchConstraints.namespaceSelector.matchExpressions) |= map(select(.operator != "Exists"))' "$WORK/bootstrap-scope.yaml" > "$WORK/mut-scope-other-exists.yaml"
+sc_mut other-exists "$WORK/bootstrap-scope.yaml" "$WORK/mut-scope-other-exists.yaml" "$SC_CASES"
+# other-tenants, istiod's internal annotations: the rule off; the mesh let
+# through; only the Istio Gateway checked; a changed value let through; an
+# annotation kept on an update refused.
+sc_sed internal-off "s/object.metadata.annotations.exists(k, k.startsWith('internal.istio.io\/') \&\&/object.metadata.annotations.exists(k, false \&\&/"
+sc_sed internal-mesh 's/- expression: "!variables.internalAnnBad"/- expression: "variables.mesh || !variables.internalAnnBad"/'
+sc_sed internal-kind "s/object.apiVersion.startsWith('networking.istio.io\/') \&\& has(object.metadata.annotations)/object.kind == 'Gateway' \&\& has(object.metadata.annotations)/"
+sc_sed internal-value "s/ \&\& oldObject.metadata.annotations\[k\] == object.metadata.annotations\[k\]))/))/"
+sc_sed internal-update "s/!(request.operation == 'UPDATE' \&\& has(oldObject.metadata.annotations) \&\& k in/!(false \&\& has(oldObject.metadata.annotations) \&\& k in/"
+# An Istio Gateway with an internal annotation counts as one that reaches a
+# gateway (an update of its servers refused).
+sc_sed reach-internal "/name: mayReachGateway/,/name: gateways/s/(has(object.metadata.annotations) \&\& object.metadata.annotations.exists(k, k.startsWith('internal.istio.io\/')) ||/(false ||/"
+# other-tenants, a VirtualService for the mesh exported only to its own
+# namespace: the exemption off; any exportTo, one private entry, an empty
+# list, or "." alone (not the namespace's name) let through; "~" with
+# other names refused; "*" with "~" let through; the exemption for a
+# ServiceEntry too (ztunnel ignores exportTo).
+sc_sed private-off "s/(!variables.private \&\& object.kind == 'VirtualService'/(object.kind == 'VirtualService'/"
+sc_sed se-private "s/(object.kind == 'ServiceEntry' || (!variables.private/(!variables.private \&\& object.kind == 'ServiceEntry' || (!variables.private/"
+sc_sed private-any "s/object.spec.exportTo.all(e, e in \['.', request.namespace\])/true/"
+sc_sed private-exists "s/object.spec.exportTo.all(e, e in/object.spec.exportTo.exists(e, e in/"
+sc_sed private-empty "s/has(object.spec.exportTo) \&\& size(object.spec.exportTo) > 0 \&\&/has(object.spec.exportTo) \&\&/"
+sc_sed private-ns "s/e in \['.', request.namespace\]/e in ['.']/"
+sc_sed private-hidden "s/('~' in object.spec.exportTo || object.spec.exportTo.all(/(object.spec.exportTo.all(/"
+sc_sed private-star "s/size(object.spec.exportTo) > 0 \&\& !('\*' in object.spec.exportTo) \&\&/size(object.spec.exportTo) > 0 \&\&/"
+# A ServiceEntry host under another namespace's .svc domain: the rule off;
+# its own namespace refused too; a VirtualService refused too.
+sc_sed se-svc-off "s/(object.kind == 'ServiceEntry' \&\& h.endsWith(/(false \&\& h.endsWith(/"
+sc_sed se-svc-own "s/ \&\& (!h.endsWith('.' + request.namespace + '.svc.cluster.local') || request.namespace in \[\"svc\",\"pod\",\"cluster\",\"local\"\])) ||/) ||/"
+sc_sed se-svc-vs "s/(object.kind == 'ServiceEntry' \&\& h.endsWith(/(h.endsWith(/"
+# The dot before the namespace (a namespace api would pass team-a-api), and
+# the name rule kept for a ServiceEntry with a short host.
+sc_sed se-svc-dot "s/!h.endsWith('.' + request.namespace + '.svc.cluster.local')/!h.endsWith(request.namespace + '.svc.cluster.local')/"
+sc_sed se-name-vs "/name: hostBad/,/name: routeParentBad/s/variables.hosts.exists(h, h.contains('mto-api-') ||/variables.hosts.exists(h, (object.kind == 'VirtualService' \&\& h.contains('mto-api-')) ||/"
+# The short names ztunnel tries before a Service's full name: the .svc and
+# .svc.cluster rule off, or only .svc; the .pod or the .pod.cluster form
+# left out; the last-label rule off, also for the
+# ServiceEntry's own namespace, without the tenant's own name, without the
+# names that start with it and "-", with any name that starts with it, for
+# two labels only, on the second label, for a host with no dot, or for a
+# VirtualService too.
+sc_sed se-svc-short-off "s/\[\".svc\",\".svc.cluster\",\".pod\",\".pod.cluster\"\].exists(s, h.endsWith(s))/[].exists(s, h.endsWith(s))/"
+sc_sed se-svc-short-one "s/\[\".svc\",\".svc.cluster\",/[\".svc\",/"
+sc_sed se-short-pod "s/,\".pod\",\".pod.cluster\"\]/,\".pod.cluster\"]/"
+sc_sed se-short-pod-cluster "s/,\".pod\",\".pod.cluster\"\]/,\".pod\"]/"
+sc_sed se-short-off "s/variables.seLastLabels.exists(l, l != request.namespace \&\&/false \&\& variables.seLastLabels.exists(l, l != request.namespace \&\&/"
+sc_sed se-short-own "s/variables.seLastLabels.exists(l, l != request.namespace \&\&/variables.seLastLabels.exists(l,/"
+sc_sed se-short-eq "s/exists(t, l == t || l.startsWith(t + '-'))/exists(t, l.startsWith(t + '-'))/"
+sc_sed se-short-prefix "s/exists(t, l == t || l.startsWith(t + '-'))/exists(t, l == t)/"
+sc_sed se-short-dash "s/l.startsWith(t + '-')/l.startsWith(t)/"
+sc_sed se-last-two "s/variables.hosts.filter(h, h.contains('.'))/variables.hosts.filter(h, size(h.split('.')) == 2)/"
+sc_sed se-last-label "s/h.substring(h.lastIndexOf('.') + 1)/h.split('.')[1]/"
+sc_sed se-last-nodot "s/variables.hosts.filter(h, h.contains('.'))/variables.hosts.filter(h, true)/"
+sc_sed se-last-vs "s/object.kind == 'ServiceEntry' ? variables.hosts.filter/true ? variables.hosts.filter/"
+# The .svc and .pod short forms are a ServiceEntry rule only.
+sc_sed se-svc-short-vs "s/(object.kind == 'ServiceEntry' \&\& \[\".svc\"/(true \&\& [\".svc\"/"
+# Any host under the cluster domain (pod names, the names a resolver asks
+# with a search domain added), not only under .svc, or any host that ends
+# with its text (mycluster.local); the own-namespace exception also for a
+# namespace svc, pod or a label of the cluster domain, in each rule, and
+# without each of these names.
+sc_sed se-cd-svc "s/(object.kind == 'ServiceEntry' \&\& h.endsWith('.cluster.local') \&\&/(object.kind == 'ServiceEntry' \&\& h.endsWith('.svc.cluster.local') \&\&/"
+sc_sed se-cd-nodot "s/h.endsWith('.cluster.local')/h.endsWith('cluster.local')/"
+sc_sed dnsns-se-off "s/(!h.endsWith('.' + request.namespace + '.svc.cluster.local') || request.namespace in \[\"svc\",\"pod\",\"cluster\",\"local\"\])/(!h.endsWith('.' + request.namespace + '.svc.cluster.local'))/"
+sc_sed dnsns-wild-off "s/(h != '\*.' + request.namespace + '.svc.cluster.local' || request.namespace in \[\"svc\",\"pod\",\"cluster\",\"local\"\])/(h != '*.' + request.namespace + '.svc.cluster.local')/"
+sc_sed dnsns-svc "s/\[\"svc\",\"pod\",\"cluster\",\"local\"\]/[\"pod\",\"cluster\",\"local\"]/g"
+sc_sed dnsns-pod "s/\[\"svc\",\"pod\",\"cluster\",\"local\"\]/[\"svc\",\"cluster\",\"local\"]/g"
+sc_sed dnsns-domain "s/\[\"svc\",\"pod\",\"cluster\",\"local\"\]/[\"svc\",\"pod\"]/g"
+# The own-namespace exceptions with the default cluster domain written in.
+sc_sed domain-own "s/(!h.endsWith('.' + request.namespace + '.svc.corp.example.internal')/(!h.endsWith('.' + request.namespace + '.svc.cluster.local')/" "$WORK/bootstrap-scope-domain.yaml" "$FIXTURES/scope-domain-admission-cases.yaml"
+sc_sed domain-wild "s/(h != '\*.' + request.namespace + '.svc.corp.example.internal'/(h != '*.' + request.namespace + '.svc.cluster.local'/g" "$WORK/bootstrap-scope-domain.yaml" "$FIXTURES/scope-domain-admission-cases.yaml"
+# A ServiceEntry exported by name to a listed tenant's namespace: the rule
+# off; also for an export to its own namespace; without the tenant's name;
+# without the names that start with it and "-"; any name that starts with
+# it; for every kind; the message of another rule; also with "*" or with
+# "~" in exportTo (istiod then ignores the names).
+sc_sed ex-off "s/ || variables.routeParentBad || variables.seExportBad)/ || variables.routeParentBad)/"
+sc_sed ex-own "s/object.spec.exportTo.exists(e, e != request.namespace \&\&/object.spec.exportTo.exists(e,/"
+sc_sed ex-eq "s/exists(t, e == t || e.startsWith(t + '-'))/exists(t, e.startsWith(t + '-'))/"
+sc_sed ex-prefix "s/exists(t, e == t || e.startsWith(t + '-'))/exists(t, e == t)/"
+sc_sed ex-dash "s/e.startsWith(t + '-')/e.startsWith(t)/"
+sc_sed ex-kind "s/object.kind == 'ServiceEntry' \&\& has(object.spec) \&\& has(object.spec.exportTo)/has(object.spec) \&\& has(object.spec.exportTo)/"
+sc_sed ex-msg "s/variables.seExportBad ?/false ?/"
+sc_sed ex-star "s/!('\*' in object.spec.exportTo) \&\& !('~' in object.spec.exportTo) \&\&/!('~' in object.spec.exportTo) \&\&/"
+sc_sed ex-none "s/!('\*' in object.spec.exportTo) \&\& !('~' in object.spec.exportTo) \&\&/!('*' in object.spec.exportTo) \&\&/"
+# Hosts compared as written, or only a VirtualService's in lower case.
+sc_sed hosts-lower "s/object.spec.hosts.map(h, h.lowerAscii()) : \[\]/object.spec.hosts : []/"
+sc_sed hosts-lower-se "s/object.spec.hosts.map(h, h.lowerAscii()) : \[\]/(object.kind == 'VirtualService' ? object.spec.hosts.map(h, h.lowerAscii()) : object.spec.hosts) : []/"
+# The annotation rule for every kind, not only the Istio ones.
+sc_sed internal-any-kind "s/object.apiVersion.startsWith('networking.istio.io\/') \&\& has(object.metadata.annotations) \&\&/has(object.metadata.annotations) \&\&/"
+# The Route policy: its host rule back to every tenant; the deeper wildcard,
+# the parent domains, the wildcard extra hostnames and the dotted labels
+# under them each left out.
+sc_sed host "s/variables.tenantDomains.exists(d, h.endsWith('.' + d))/h.endsWith('.apis.example.com')/"
+sc_sed deep-wild "s/ || h.substring(2).endsWith('.' + d))/)/"
+sc_sed parents "s/ || h.substring(2) in variables.parents//"
+sc_sed wild-cover "s/ || variables.wild.exists(w, h.substring(1).endsWith(w))//" "$WORK/bootstrap-scope-wild.yaml" "$FIXTURES/scope-wild-admission-cases.yaml"
+sc_sed wild-host "s/ || variables.wild.exists(w, h.endsWith(w))//" "$WORK/bootstrap-scope-wild.yaml" "$FIXTURES/scope-wild-admission-cases.yaml"
+sc_sed wild-label "s/(size(variables.wild) > 0 ||/(/" "$WORK/bootstrap-scope-wild.yaml" "$FIXTURES/scope-wild-admission-cases.yaml"
+sc_sed tenant-label "s/variables.genLabel.endsWith('.' + t) || //" "$WORK/bootstrap-scope-two.yaml" "$FIXTURES/scope-two-admission-cases.yaml"
+# tenant-kinds' wildcard rule over the Service domain, with the default
+# domain written in.
+sc_sed tk-over-domain "/!h.contains('.') || h.substring(1).endsWith(/s/|| '.svc.corp.example.internal'.endsWith(h.substring(1))/|| '.svc.cluster.local'.endsWith(h.substring(1))/" "$WORK/bootstrap-scope-domain.yaml" "$FIXTURES/scope-domain-admission-cases.yaml"
+sc_sed tr-mid-dot "s/variables.genLabel.contains('.' + t + '.')/variables.genLabel.contains(t + '.')/"
+# A team's Gateway API Gateway: the rule on the names istiod gives it left
+# out; each class that keeps <name>; the unmanaged Gateway and each of its
+# two forms; the old object's names, and the compare name by name; each
+# annotation and the default name.
+sc_sed gwname-off 's/- expression: "!variables.gwNameBad"/- expression: "true"/'
+sc_sed gwname-kind "s/object.kind != 'Gateway' || !object.apiVersion.startsWith('gateway.networking.k8s.io\/') ? \[\] :/!object.apiVersion.startsWith('gateway.networking.k8s.io\/') ? [] :/"
+sc_sed gwname-group "s/object.kind != 'Gateway' || !object.apiVersion.startsWith('gateway.networking.k8s.io\/') ? \[\] :/object.kind != 'Gateway' ? [] :/"
+sc_sed gwname-waypoint "s/\['istio-waypoint', 'istio-east-west'/['istio-east-west'/"
+sc_sed gwname-eastwest "s/'istio-waypoint', 'istio-east-west', /'istio-waypoint', /"
+sc_sed gwname-agent "s/, 'istio-agentgateway'\]/]/"
+sc_sed gwname-unmanaged 's/has(g.spec) \&\& has(g.spec.addresses) \&\& (size/false \&\& (size/'
+sc_sed gwname-two 's/(size(g.spec.addresses) > 1 || size/(size/'
+sc_sed gwname-size1 "s/ || size(g.spec.addresses) == 1 \&\& has(g.spec.addresses\[0\].type)/ || has(g.spec.addresses[0].type)/"
+sc_sed gwname-size0 "s/(size(g.spec.addresses) > 1 || size(g.spec.addresses) == 1 \&\&/(size(g.spec.addresses) != 1 || size(g.spec.addresses) == 1 \&\&/"
+sc_sed gwname-contains "s/.filter(n, n.startsWith('mto-api-'))/.filter(n, n.contains('mto-api-'))/"
+# The other rules that read a name mto-api-* read only its start too.
+sc_sed identity-name-contains "s/has(object.metadata.name) \&\& object.metadata.name.startsWith('mto-api-') ||/has(object.metadata.name) \&\& object.metadata.name.contains('mto-api-') ||/"
+sc_sed identity-contains "s/variables.podIds.exists(a, a.substring(3).startsWith('mto-api-')/variables.podIds.exists(a, a.contains('mto-api-')/"
+sc_sed route-parent-contains "s/p.kind == 'Service' \&\& p.name.startsWith('mto-api-'))/p.kind == 'Service' \&\& p.name.contains('mto-api-'))/"
+sc_sed reach-name-contains "s/|| variables.selector\[k\].startsWith('mto-api-'))/|| variables.selector[k].contains('mto-api-'))/"
+sc_sed gwlabel-contains "s/(!variables.listedNs \&\& !variables.labels\[k\].startsWith('mto-api-'))/(!variables.listedNs \&\& !variables.labels[k].contains('mto-api-'))/"
+sc_sed sa-contains "s/!(variables.serviceAccount.startsWith('mto-api-') || variables.oldServiceAccount.startsWith('mto-api-'))/!(variables.serviceAccount.contains('mto-api-') || variables.oldServiceAccount.contains('mto-api-'))/"
+sc_sed gwname-ipaddr "s/g.spec.addresses\[0\].type != 'IPAddress'/true/"
+sc_sed gwname-old 's/!(size(variables.gwNames) == 2 \&\& n in variables.gwNames\[1\])/true/'
+sc_sed gwname-object 's/variables.gwNames\[0\].exists(n, !(size(variables.gwNames) == 2 \&\& n in variables.gwNames\[1\]))/size(variables.gwNames[0]) > 0 \&\& !(size(variables.gwNames) == 2 \&\& size(variables.gwNames[1]) > 0)/'
+sc_sed gwname-override "s/\['gateway.istio.io\/name-override', 'gateway.istio.io\/service-account'\].map/['gateway.istio.io\/service-account'].map/"
+sc_sed gwname-sa "s/\['gateway.istio.io\/name-override', 'gateway.istio.io\/service-account'\].map/['gateway.istio.io\/name-override'].map/"
+sc_sed gwname-ann "s/has(g.metadata.annotations) \&\& a in g.metadata.annotations \&\& g.metadata.annotations\[a\] != '' ?/false ?/"
+sc_sed gwname-empty "s/ \&\& g.metadata.annotations\[a\] != '' ?/ ?/"
+sc_sed gwname-default "s/(has(g.metadata.name) ? g.metadata.name : '') +/'' +/"
+# The Istio Gateway rules on every Gateway; the Gateway API Gateways out of
+# the policy.
+sc_sed istio-gw "s/\"object.kind == 'Gateway' \&\& object.apiVersion.startsWith('networking.istio.io\/')\"/\"object.kind == 'Gateway'\"/"
+sc_sed gw-rule 's/resources: \["gateways", "httproutes"/resources: ["httproutes"/'
+# Another tenant label key: the default key written in the listed
+# namespaces' rule, in other-tenants' selector, and in the Gateway rule.
+for k in "listedNs|s/namespaceObject.metadata.labels\[?'example.com\/team'\]/namespaceObject.metadata.labels[?'stakater.com\/tenant']/" \
+  'other-sel|s/- { key: "example.com\/team", operator: NotIn/- { key: "stakater.com\/tenant", operator: NotIn/' \
+  'gw-tenant|s/(!("example.com\/team" in variables.selector) || variables.selector\["example.com\/team"\]/(!("stakater.com\/tenant" in variables.selector) || variables.selector["stakater.com\/tenant"]/'; do
+  sc_sed "key-${k%%|*}" "${k#*|}" "$WORK/bootstrap-scope-key.yaml" "$WORK/scope-key-cases.yaml"
+done
+check scope "$([ -z "$sc_msg" ] && echo 0 || echo 1)" "$sc_msg"
 
 echo
 if [ "$fails" -gt 0 ]; then
