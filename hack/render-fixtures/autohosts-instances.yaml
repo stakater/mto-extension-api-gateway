@@ -1,0 +1,44 @@
+# The namespaces and api requests of check 33 (autohosts), added to
+# parent-params.yaml. team-b and team are on 1.3.0 there, team-a on 1.2.0.
+namespaces:
+  # A namespace of 26 characters: an API name of 36 characters gives a label
+  # of 63, one of 37 a label of 64.
+  - metadata: {name: team-b-integration-sandbox, labels: {stakater.com/tenant: team-b, istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint}}
+  # Of tenant team: its API shop-team would get the host of team-b-dev's shop.
+  - metadata: {name: b-dev, labels: {stakater.com/tenant: team, istio.io/dataplane-mode: ambient, istio.io/use-waypoint: mto-api-gateway-waypoint}}
+templateInstances:
+  # Its own host and its automatic host.
+  - metadata: {name: auto1, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: path, value: /auto1}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  # Only on its automatic host.
+  - metadata: {name: autodash, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: path, value: /autodash}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  # Its automatic host is a granted internal host, a shared host, an extra
+  # host name: each is ok on its own host, with no automatic host.
+  - metadata: {name: granted, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: path, value: /granted}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  - metadata: {name: sharedhost, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: path, value: /sharedhost}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  - metadata: {name: extrahost, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: path, value: /extrahost}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  # shop in team-b-dev and shop-team in b-dev (another tenant) get one host,
+  # shop-team-b-dev. shop is the older request: it keeps the host, and
+  # shop-team is refused it. By name alone, b-dev/shop-team would come first.
+  - metadata: {name: shop, namespace: team-b-dev, creationTimestamp: "2026-11-30T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: path, value: /shop}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  - metadata: {name: shop-team, namespace: b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: path, value: /shop-team}, {name: service, value: shop}, {name: port, value: "8080"}]}
+  # A granted internal host and an automatic one: the status gives url (its
+  # host), internalUrl (the granted one) and automaticUrl.
+  - metadata: {name: both, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: internalHost, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /both}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  # host "-", a granted internal host and an automatic one: url is the
+  # granted one, internalUrl and automaticUrl the automatic one.
+  - metadata: {name: dashboth, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: internalHost, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /dashboth}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  # Labels of 63 and 64 characters, both only on the automatic host: the
+  # first is served, the second refused.
+  - metadata: {name: api-label-sixty-three-xxxxxxxxxxxxxx, namespace: team-b-integration-sandbox, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: path, value: /l63}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+  - metadata: {name: api-label-sixty-four-xxxxxxxxxxxxxxxx, namespace: team-b-integration-sandbox, creationTimestamp: "2026-12-01T10:00:00Z"}
+    spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: path, value: /l64}, {name: service, value: catalog}, {name: port, value: "8080"}]}

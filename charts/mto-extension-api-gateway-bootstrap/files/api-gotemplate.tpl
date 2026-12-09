@@ -25,6 +25,14 @@
 {{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
 {{- /* Version 1.2.0 and later: internalHost, and the shared hosts (ADR-0009). */ -}}
 {{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
+{{- /* Version 1.3.0 and later: the automatic internal host (G.35), which the
+       parent gives each API, or the reason it refused it, which names
+       nothing of another tenant. The status gives url (the first host the
+       API answers on), internalUrl (the second one) and automaticUrl. */ -}}
+{{- $v13 := and $v12 (semverCompare ">=1.3.0" $version) }}
+{{- $autoOf := index (default dict $p.autoHostsOf) (printf "%s/%s" $ns $name) | default dict }}
+{{- $auto := toString (index $autoOf "host" | default "") }}
+{{- $autoWhy := toString (index $autoOf "why" | default "") }}
 {{- $gwNs := "" }}
 {{- $hosts := list }}
 {{- $allowed := list }}
@@ -46,7 +54,7 @@
        the checks below would quote the value it read. */ -}}
 {{- $why := toString (index $p.refusedApis (printf "%s/%s" $ns $name) | default "") }}
 {{- $r := dict }}
-{{- template "apiCheck" (dict "p" $in "name" $name "tenant" $tenant "gatewayNs" $gwNs "hosts" $hosts "base" $p.baseDomain "allowed" $allowed "default" $default "clusterDomain" $p.clusterDomain "rateLimitPolicy" $p.rateLimitPolicy "backendLockPolicy" $p.backendLockPolicy "version" $version "shared" $shared "internal" $internal "out" $r) }}
+{{- template "apiCheck" (dict "p" $in "name" $name "tenant" $tenant "gatewayNs" $gwNs "hosts" $hosts "base" $p.baseDomain "allowed" $allowed "default" $default "clusterDomain" $p.clusterDomain "rateLimitPolicy" $p.rateLimitPolicy "backendLockPolicy" $p.backendLockPolicy "version" $version "shared" $shared "internal" $internal "auto" $auto "autoWhy" $autoWhy "out" $r) }}
 {{- if not $why }}{{ $why = $r.why }}{{ end }}
 {{- $rule := printf "%s.%s.%s" $p.rulePrefix $tenant $name }}
 {{- $backend := $r.service }}
@@ -68,7 +76,13 @@ data:
   status: ok
   url: {{ printf "https://%s%s" $r.host $r.path | quote }}
   {{- if and $v12 (gt (len $r.hosts) 1) }}
-  internalUrl: {{ printf "https://%s%s" (last $r.hosts) $r.path | quote }}
+  internalUrl: {{ printf "https://%s%s" (index $r.hosts 1) $r.path | quote }}
+  {{- end }}
+  {{- if and $v13 $auto }}
+  automaticUrl: {{ printf "https://%s%s" $auto $r.path | quote }}
+  {{- end }}
+  {{- if and $v13 $autoWhy }}
+  internalHostNote: {{ $autoWhy | quote }}
   {{- end }}
   {{- if $r.ops }}
   operations: {{ join ", " $r.ops | quote }}

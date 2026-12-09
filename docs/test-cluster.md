@@ -209,6 +209,35 @@ pods only by the labels istiod adds to every proxy is refused (Labels on
 every pod, below). A team's `VirtualService` hosts are compared in lower
 case.
 
+**Drop 6 adds** automatic internal hosts on OpenShift (story G.35, in
+progress), in the new version `1.3.0`; `1.0.0` to `1.2.0` render as in drop
+5, and `1.3.0` renders as `1.2.0` while the value is off:
+
+- with `gateway.automaticInternalHosts: true` (it needs
+  `gateway.internalDomain`), each API of a tenant on `1.3.0` gets the
+  internal host `<api>-<namespace>.<gateway.internalDomain>`, with one
+  reencrypt `Route` `mto-api-entry-<hash>` and no grant. With `host: "-"`,
+  the API answers only there;
+- the API's status gives `url`, `internalUrl` and `automaticUrl`;
+- a refused automatic host (a label over 63 characters, a granted internal
+  host, a shared host, an extra host name, or a host an older API has) is
+  listed under `<tenant>.internalHosts`, with the names, and in the API's
+  status as `internalHostNote`, with no other tenant's names; a tenant below
+  `1.3.0` with an API gets a line under `<tenant>.automaticInternalHosts`;
+- the parent keeps the host of every API, refused ones too, in the
+  `ConfigMap` `mto-api-gateway-auto-hosts`, and the admission policy of the
+  same name reads it: in every namespace, nobody else makes a `Route` or an
+  `Ingress` for such a host, with or without a path;
+- the install fails when `gateway.internalDomain` is `gateway.baseDomain`
+  or under it;
+- the smoke test fails when the router did not admit an entry `Route`, and
+  names its host and the router's reason (`HostAlreadyClaimed`); and when
+  another `Route`, in any namespace, has an entry `Route`'s host on a path
+  that the entry `Route` covers, and names it, with its namespace and path;
+  and when a `Route` that the extension did not make holds a host of
+  `mto-api-gateway-auto-hosts`, and names it, with the API that has the
+  host.
+
 **Not in drop 1:** the rate limit, backends outside the cluster, the tenant's
 routes in the status and the backend lock (all in drop 2). In drop 1 an API
 request accepts `backendLock`, but it has no effect; the API's status
@@ -347,6 +376,15 @@ The `Job` uses the cluster's `cli` image from the internal registry
 (`preflight.image`). A cluster without it needs another image with `sh` and
 `kubectl`.
 
+**Upgrade from drop 5.** All tenants stay on their version, and nothing
+changes while `gateway.automaticInternalHosts` is off. To try automatic
+internal hosts, set it to `true`, with `gateway.internalDomain`, and the team
+sets `version: "1.3.0"` in its gateway request. Look first for `Route`s that
+already use a host of the form `<api>-<namespace>.<internalDomain>`, for
+example an old per-API gateway's: the router keeps the older `Route` for a
+host. Setting the version back to `1.2.0` removes the automatic hosts and
+their `Route`s.
+
 **Upgrade from drop 3.** All tenants stay on their version. Their gateways,
 routes and policies do not change; on `1.1.0`, the request's status also
 lists `1.2.0` in `versionsAllowed` (with the default `versions.allowed`). To try the shared and internal hosts, the platform grants them,
@@ -437,7 +475,16 @@ printf '%s' "$CLIENT_SECRET" | curl -s https://<keycloak host>/realms/<realm>/pr
 ## 5. Run the smoke test
 
 [smoke-test.sh](../hack/test-cluster/smoke-test.sh) checks the objects, then
-calls the API. Run it as a cluster admin:
+calls the API. On OpenShift, it also checks that the router admitted each
+entry `Route` (`mto-api-entry-*`) in the gateway's namespace; for one that it
+did not admit, it names the host and the router's reason. It also lists the
+`Route`s of all namespaces and names each other `Route` that has an entry
+`Route`'s host on a path that the entry `Route` covers (any path of an
+internal host; the prefix, or a path under it, of a shared host), with its
+namespace and path: the router can admit such a `Route` beside the entry
+`Route`, in the same namespace or when namespaces may share a host
+(`InterNamespaceAllowed`), and then sends those calls past the gateway. Run
+it as a cluster admin:
 
 ```sh
 GW_NS=<gateway namespace> API_NS=<backend namespace> API_NAME=<api name> \
@@ -892,6 +939,9 @@ the output to the team that builds the extension.
   to drop 3 or later.
 - **Rollback to drop 3.** Drop 3 knows only `1.0.0` and `1.1.0`. Before a
   rollback to drop 3, move every tenant on `1.2.0` back to `1.1.0`.
+- **Rollback to drop 5.** Drop 5 does not know `1.3.0` or
+  `gateway.automaticInternalHosts`. Before a rollback to drop 5, move every
+  tenant on `1.3.0` back to `1.2.0`, and remove the value.
 - **Hosts on the router.** A tenant user who may make `Route`s with a host
   of their choice can make one for another tenant's API host before that
   API is published. The router keeps the oldest `Route` for a host, so the
@@ -899,8 +949,16 @@ the output to the team that builds the extension.
   `mto-api-gateway-tenant-routes` (drop 4) refuses such a `Route` for a host
   under the base domain, an extra host name, a shared host or an internal
   host, in every namespace, if OpenShift applies admission policies to
-  `Route`s (next item). A router `routeSelector` on the extension's label
-  does not help there: the same kind of policy guards that label.
+  `Route`s (next item). `mto-api-gateway-auto-hosts` (drop 6) does the same
+  for an automatic internal host. A `Route` made before the API got its
+  automatic host keeps it until it is deleted; then only a cluster admin can make it
+  again, and the entry `Route` takes the host (story G.36 will refuse such a
+  host). The smoke test names the entry `Route` that the router did not
+  admit, every other `Route` on that host, also one the router admits
+  beside the entry `Route` on its own path, and every `Route` that the
+  extension did not make on a host of `mto-api-gateway-auto-hosts`. A router
+  `routeSelector` on the extension's label does not help there: the same
+  kind of policy guards that label.
 - **Admission and `Route`s.** OpenShift serves `Route`s from its own API
   server (openshift-apiserver), not from the Kubernetes API server. The Red
   Hat bug reports OCPBUGS-61056, OCPBUGS-65848 and OCPBUGS-66920 say that
