@@ -292,8 +292,8 @@ spec:
       message: 'an api request sets only these parameters: host, path, rewrite, service, port, operations, issuers, internalHost, externalHost, tls, tlsSni, tlsSecret, rateLimit, backendLock'
     - expression: 'object.metadata.name.matches(''^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'') && size(object.metadata.name) <= (object.spec.templateRef.name == ''api'' ? 46 : 63)'
       message: 'the name of a gateway request is a DNS label of at most 63 characters, and of an api request (the API name) at most 46: lowercase letters, digits and hyphens'
-    - expression: object.spec.templateRef.name != 'api-gateway' || (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in ["1.0.0","1.1.0","1.2.0"]))
-      message: 'the gateway request needs the parameter version, set to one of the versions the platform allows: 1.0.0, 1.1.0, 1.2.0'
+    - expression: object.spec.templateRef.name != 'api-gateway' || (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in ["1.0.0","1.1.0","1.2.0","1.3.0"]))
+      message: 'the gateway request needs the parameter version, set to one of the versions the platform allows: 1.0.0, 1.1.0, 1.2.0, 1.3.0'
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -4032,13 +4032,18 @@ spec:
                           unlimitedApis (rateLimit values, story G.5)
                 .backendLockPolicy  lockedTenants (backendLock values, G.4)
                 .version  the tenant's version (ADR-0015); 1.2.0 and later take
-                          internalHost and the shared hosts (ADR-0009, G.18)
+                          internalHost and the shared hosts (ADR-0009, G.18);
+                          1.3.0 and later take .auto and .autoWhy (G.35)
                 .shared   the tenant's granted prefixes per shared host
-                .internal the tenant's internal hosts
+                .internal the tenant's granted internal hosts
+                .auto     the API's automatic internal host, or ""
+                .autoWhy  why the API has none, when the parent refused it, or
+                          "": it names nothing of another tenant
            Out: .out      why (empty when valid), host (the first host the API
-                          answers on), hosts (every one: its host, then its
-                          internal host), listenerHosts (the ones a listener with
-                          a host name serves), path, rewrite, service,
+                          answers on), hosts (every one: its host, its granted
+                          internal host, then its automatic one), listenerHosts
+                          (the ones a listener with a host name serves), path,
+                          rewrite, service,
                           port, ops (list of "METHOD /path"), issuers (names),
                           for a backend outside the cluster (ADR-0014):
                           external (the host), tls, tlsSni, tlsSecret; and
@@ -4054,6 +4059,9 @@ spec:
     {{- $pathRe := "^(/|(/[A-Za-z0-9._~-]+)+)$" -}}
     {{- $why := "" -}}
     {{- $v12 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" (toString .version)) (semverCompare ">=1.2.0" (toString .version)) -}}
+    {{- $v13 := and $v12 (semverCompare ">=1.3.0" (toString .version)) -}}
+    {{- $auto := ternary (toString (.auto | default "")) "" $v13 -}}
+    {{- $autoWhy := ternary (toString (.autoWhy | default "")) "" $v13 -}}
     {{- $internal := default list .internal -}}
     {{- $ih := toString (index $p "internalHost" | default "") -}}
     {{- $covered := false -}}
@@ -4105,7 +4113,8 @@ spec:
            From 1.2.0 (ADR-0009): or a shared host granted to the tenant, with
            the path under one of its prefixes there (checked with the path); an
            internal host only through internalHost, and host "-" for an API that
-           answers only there. */ -}}
+           answers only there. From 1.3.0 (G.35): host "-" with an automatic
+           internal host alone too. */ -}}
     {{- if not $why -}}
     {{- range $h := .hosts -}}
     {{- if hasPrefix "*." $h -}}
@@ -4119,8 +4128,9 @@ spec:
     {{- else if eq $host "-" -}}
     {{- if not $v12 -}}
     {{- $why = "host \"-\" needs internalHost, which this release does not support" -}}
-    {{- else if not $ih -}}
+    {{- else if and (not $ih) (not $auto) -}}
     {{- $why = "host \"-\" means the API answers only on its internal host: set internalHost" -}}
+    {{- if $autoWhy }}{{ $why = printf "%s; its automatic internal host is refused: %s" $why $autoWhy }}{{ end -}}
     {{- end -}}
     {{- else if or (gt (len $host) 253) (not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $host)) -}}
     {{- $why = printf "host %s is not a lowercase host name without a wildcard, of at most 253 characters" $qHost -}}
@@ -4310,7 +4320,8 @@ spec:
     {{- if ne $host "-" }}{{ $hosts = append $hosts $host }}{{ end -}}
     {{- if $covered }}{{ $listenerHosts = append $listenerHosts $host }}{{ end -}}
     {{- if and $v12 $ih }}{{ $hosts = append $hosts $ih }}{{ end -}}
-    {{- if and $v12 (eq $host "-") }}{{ $host = $ih }}{{ end -}}
+    {{- if $auto }}{{ $hosts = append $hosts $auto }}{{ end -}}
+    {{- if and $v12 (eq $host "-") }}{{ $host = $ih | default $auto }}{{ end -}}
     {{- $_ := set $o "host" $host -}}
     {{- $_ := set $o "hosts" $hosts -}}
     {{- $_ := set $o "listenerHosts" $listenerHosts -}}
@@ -4352,6 +4363,14 @@ spec:
     {{- $v11 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $version) (semverCompare ">=1.1.0" $version) }}
     {{- /* Version 1.2.0 and later: internalHost, and the shared hosts (ADR-0009). */ -}}
     {{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
+    {{- /* Version 1.3.0 and later: the automatic internal host (G.35), which the
+           parent gives each API, or the reason it refused it, which names
+           nothing of another tenant. The status gives url (the first host the
+           API answers on), internalUrl (the second one) and automaticUrl. */ -}}
+    {{- $v13 := and $v12 (semverCompare ">=1.3.0" $version) }}
+    {{- $autoOf := index (default dict $p.autoHostsOf) (printf "%s/%s" $ns $name) | default dict }}
+    {{- $auto := toString (index $autoOf "host" | default "") }}
+    {{- $autoWhy := toString (index $autoOf "why" | default "") }}
     {{- $gwNs := "" }}
     {{- $hosts := list }}
     {{- $allowed := list }}
@@ -4373,7 +4392,7 @@ spec:
            the checks below would quote the value it read. */ -}}
     {{- $why := toString (index $p.refusedApis (printf "%s/%s" $ns $name) | default "") }}
     {{- $r := dict }}
-    {{- template "apiCheck" (dict "p" $in "name" $name "tenant" $tenant "gatewayNs" $gwNs "hosts" $hosts "base" $p.baseDomain "allowed" $allowed "default" $default "clusterDomain" $p.clusterDomain "rateLimitPolicy" $p.rateLimitPolicy "backendLockPolicy" $p.backendLockPolicy "version" $version "shared" $shared "internal" $internal "out" $r) }}
+    {{- template "apiCheck" (dict "p" $in "name" $name "tenant" $tenant "gatewayNs" $gwNs "hosts" $hosts "base" $p.baseDomain "allowed" $allowed "default" $default "clusterDomain" $p.clusterDomain "rateLimitPolicy" $p.rateLimitPolicy "backendLockPolicy" $p.backendLockPolicy "version" $version "shared" $shared "internal" $internal "auto" $auto "autoWhy" $autoWhy "out" $r) }}
     {{- if not $why }}{{ $why = $r.why }}{{ end }}
     {{- $rule := printf "%s.%s.%s" $p.rulePrefix $tenant $name }}
     {{- $backend := $r.service }}
@@ -4395,7 +4414,13 @@ spec:
       status: ok
       url: {{ printf "https://%s%s" $r.host $r.path | quote }}
       {{- if and $v12 (gt (len $r.hosts) 1) }}
-      internalUrl: {{ printf "https://%s%s" (last $r.hosts) $r.path | quote }}
+      internalUrl: {{ printf "https://%s%s" (index $r.hosts 1) $r.path | quote }}
+      {{- end }}
+      {{- if and $v13 $auto }}
+      automaticUrl: {{ printf "https://%s%s" $auto $r.path | quote }}
+      {{- end }}
+      {{- if and $v13 $autoWhy }}
+      internalHostNote: {{ $autoWhy | quote }}
       {{- end }}
       {{- if $r.ops }}
       operations: {{ join ", " $r.ops | quote }}
@@ -4582,6 +4607,10 @@ spec:
       type: object
       value: {}
     - disableOverride: true
+      name: autoHostsOf
+      type: object
+      value: {}
+    - disableOverride: true
       name: allowedIssuersOf
       type: object
       value:
@@ -4686,7 +4715,9 @@ spec:
     {{- $v11 := and (has $version (default list $p.versionsShipped)) (semverCompare ">=1.1.0" $version) }}
     {{- /* Version 1.2.0 and later: the entry point through the cluster router
            (ADR-0009, story G.18): the listener "entry" and one reencrypt Route
-           per granted shared-host prefix and per internal host. */ -}}
+           per granted shared-host prefix and per internal host. From 1.3.0
+           (story G.35) the parent adds each kept API's automatic internal host
+           to internalHostsOf; nothing here changes. */ -}}
     {{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
     {{- $me := printf "%s/%s" $ns $name }}
     {{- $owner := toString (index $p.owner $tenant | default "") }}
@@ -4943,6 +4974,7 @@ spec:
         - 1.0.0
         - 1.1.0
         - 1.2.0
+        - 1.3.0
     - disableOverride: true
       name: versionsShipped
       type: array
@@ -4950,6 +4982,7 @@ spec:
         - 1.0.0
         - 1.1.0
         - 1.2.0
+        - 1.3.0
     - disableOverride: true
       name: meshRevisions
       type: object
@@ -5419,6 +5452,136 @@ spec:
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: Template
 metadata:
+  name: api-gateway-policy-v1-3-0
+  namespace: mto-api-gateways
+spec:
+  parameters:
+    - name: tenant
+      required: true
+    - name: gatewayNamespace
+      required: true
+    - disableOverride: true
+      name: templateVersion
+      value: 1.3.0
+    - name: issuers
+      value: '[]'
+    - name: issuerNames
+      value: '[]'
+    - name: apis
+      value: '[]'
+    - name: refused
+      value: '{}'
+    - name: settings
+      value: '{}'
+    - name: refusedSettings
+      value: '{}'
+    - name: namespaces
+      value: '[]'
+    - name: outsideMesh
+      value: '[]'
+    - name: meshLabels
+      value: '{}'
+    - name: lockOnly
+      value: '[]'
+    - name: routes
+      type: array
+      value: []
+    - name: services
+      type: array
+      value: []
+    - disableOverride: true
+      name: tenantLabelKey
+      value: stakater.com/tenant
+    - disableOverride: true
+      name: backendLock
+      type: object
+      value:
+        existingWaypoints: {}
+        publicPaths:
+          - /metrics
+          - /health
+          - /health/live
+          - /health/ready
+          - /healthz
+        strictMtlsTenants:
+          - team-s
+        trustDomain: cluster.local
+        waypoint:
+          autoscaling:
+            maxReplicas: 5
+            minReplicas: 3
+            targetCPUUtilizationPercentage: 80
+          podDisruptionBudget:
+            minAvailable: 1
+    - disableOverride: true
+      name: rulePrefix
+      value: api
+    - disableOverride: true
+      name: claims
+      type: object
+      value:
+        allowedApis: allowed_apis
+        caller: azp
+    - disableOverride: true
+      name: headers
+      type: object
+      value:
+        caller: x-sub
+        roles: x-roles
+    - disableOverride: true
+      name: tiers
+      type: array
+      value:
+        - gold
+        - silver
+        - bronze
+    - disableOverride: true
+      name: rateLimit
+      type: object
+      value:
+        cluster: outbound|8081||ratelimit.mto-api-gateways.svc.cluster.local
+        enabled: true
+        failureModeAllow: true
+        instance: mto-extension-api-gateway
+        namespace: mto-api-gateways
+        timeout: 0.25s
+    - disableOverride: true
+      name: removedHeaders
+      type: array
+      value:
+        - x-old-client
+    - disableOverride: true
+      name: correlationHeader
+      value: x-correlation-id
+    - disableOverride: true
+      name: tracing
+      type: object
+      value:
+        enabled: true
+        samplingPercentage: 50
+    - disableOverride: true
+      name: passthroughRoutes
+      value: "false"
+    - disableOverride: true
+      name: targetPort
+      value: "443"
+    - disableOverride: true
+      name: podMonitor
+      type: object
+      value:
+        enabled: true
+        interval: 30s
+  sync:
+    mode: strict
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - mto-api-gateways
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
   name: mto-extension-api-gateway-parent
   namespace: mto-api-gateways
 spec:
@@ -5454,6 +5617,7 @@ spec:
         - 1.0.0
         - 1.1.0
         - 1.2.0
+        - 1.3.0
     - disableOverride: true
       name: versionsShipped
       type: array
@@ -5461,6 +5625,7 @@ spec:
         - 1.0.0
         - 1.1.0
         - 1.2.0
+        - 1.3.0
     - disableOverride: true
       name: meshRevisions
       type: object
@@ -5575,6 +5740,9 @@ spec:
       type: object
       value: {}
     - disableOverride: true
+      name: automaticInternalHosts
+      value: "false"
+    - disableOverride: true
       name: minReplicas
       value: "3"
     - disableOverride: true
@@ -5668,7 +5836,7 @@ data:
   request.1b6deea695c7: 'team-core/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.y: the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)'
   request.has-dot-ns.api-gateway: namespace has-dot-ns does not belong to a tenant that may request an API gateway
   request.n1234.b: tenant 1234 already has its API gateway, from TemplateInstance n1234/a; a tenant has one
-  request.n1234.c: version "9.9.9" is not one this release ships (1.0.0, 1.1.0, 1.2.0)
+  request.n1234.c: version "9.9.9" is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0)
   request.team-a-dev.api-gateway: tenant team-a already has its API gateway, from TemplateInstance team-a-test/edge; a tenant has one
   request.team-b-dev.bad.name: the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)
   request.team-core.extraparam: tenant team already has its API gateway, from TemplateInstance team-core/gw; a tenant has one
@@ -5843,7 +6011,7 @@ metadata:
 ---
 apiVersion: v1
 data:
-  reason: the version is not one this release ships (1.0.0, 1.1.0, 1.2.0)
+  reason: the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0)
   status: refused
 kind: ConfigMap
 metadata:

@@ -16,13 +16,18 @@
                       unlimitedApis (rateLimit values, story G.5)
             .backendLockPolicy  lockedTenants (backendLock values, G.4)
             .version  the tenant's version (ADR-0015); 1.2.0 and later take
-                      internalHost and the shared hosts (ADR-0009, G.18)
+                      internalHost and the shared hosts (ADR-0009, G.18);
+                      1.3.0 and later take .auto and .autoWhy (G.35)
             .shared   the tenant's granted prefixes per shared host
-            .internal the tenant's internal hosts
+            .internal the tenant's granted internal hosts
+            .auto     the API's automatic internal host, or ""
+            .autoWhy  why the API has none, when the parent refused it, or
+                      "": it names nothing of another tenant
        Out: .out      why (empty when valid), host (the first host the API
-                      answers on), hosts (every one: its host, then its
-                      internal host), listenerHosts (the ones a listener with
-                      a host name serves), path, rewrite, service,
+                      answers on), hosts (every one: its host, its granted
+                      internal host, then its automatic one), listenerHosts
+                      (the ones a listener with a host name serves), path,
+                      rewrite, service,
                       port, ops (list of "METHOD /path"), issuers (names),
                       for a backend outside the cluster (ADR-0014):
                       external (the host), tls, tlsSni, tlsSecret; and
@@ -38,6 +43,9 @@
 {{- $pathRe := "^(/|(/[A-Za-z0-9._~-]+)+)$" -}}
 {{- $why := "" -}}
 {{- $v12 := and (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" (toString .version)) (semverCompare ">=1.2.0" (toString .version)) -}}
+{{- $v13 := and $v12 (semverCompare ">=1.3.0" (toString .version)) -}}
+{{- $auto := ternary (toString (.auto | default "")) "" $v13 -}}
+{{- $autoWhy := ternary (toString (.autoWhy | default "")) "" $v13 -}}
 {{- $internal := default list .internal -}}
 {{- $ih := toString (index $p "internalHost" | default "") -}}
 {{- $covered := false -}}
@@ -89,7 +97,8 @@
        From 1.2.0 (ADR-0009): or a shared host granted to the tenant, with
        the path under one of its prefixes there (checked with the path); an
        internal host only through internalHost, and host "-" for an API that
-       answers only there. */ -}}
+       answers only there. From 1.3.0 (G.35): host "-" with an automatic
+       internal host alone too. */ -}}
 {{- if not $why -}}
 {{- range $h := .hosts -}}
 {{- if hasPrefix "*." $h -}}
@@ -103,8 +112,9 @@
 {{- else if eq $host "-" -}}
 {{- if not $v12 -}}
 {{- $why = "host \"-\" needs internalHost, which this release does not support" -}}
-{{- else if not $ih -}}
+{{- else if and (not $ih) (not $auto) -}}
 {{- $why = "host \"-\" means the API answers only on its internal host: set internalHost" -}}
+{{- if $autoWhy }}{{ $why = printf "%s; its automatic internal host is refused: %s" $why $autoWhy }}{{ end -}}
 {{- end -}}
 {{- else if or (gt (len $host) 253) (not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $host)) -}}
 {{- $why = printf "host %s is not a lowercase host name without a wildcard, of at most 253 characters" $qHost -}}
@@ -294,7 +304,8 @@
 {{- if ne $host "-" }}{{ $hosts = append $hosts $host }}{{ end -}}
 {{- if $covered }}{{ $listenerHosts = append $listenerHosts $host }}{{ end -}}
 {{- if and $v12 $ih }}{{ $hosts = append $hosts $ih }}{{ end -}}
-{{- if and $v12 (eq $host "-") }}{{ $host = $ih }}{{ end -}}
+{{- if $auto }}{{ $hosts = append $hosts $auto }}{{ end -}}
+{{- if and $v12 (eq $host "-") }}{{ $host = $ih | default $auto }}{{ end -}}
 {{- $_ := set $o "host" $host -}}
 {{- $_ := set $o "hosts" $hosts -}}
 {{- $_ := set $o "listenerHosts" $listenerHosts -}}

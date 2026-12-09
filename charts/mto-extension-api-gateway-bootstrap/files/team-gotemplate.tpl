@@ -24,7 +24,9 @@
 {{- $v11 := and (has $version (default list $p.versionsShipped)) (semverCompare ">=1.1.0" $version) }}
 {{- /* Version 1.2.0 and later: the entry point through the cluster router
        (ADR-0009, story G.18): the listener "entry" and one reencrypt Route
-       per granted shared-host prefix and per internal host. */ -}}
+       per granted shared-host prefix and per internal host. From 1.3.0
+       (story G.35) the parent adds each kept API's automatic internal host
+       to internalHostsOf; nothing here changes. */ -}}
 {{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
 {{- $me := printf "%s/%s" $ns $name }}
 {{- $owner := toString (index $p.owner $tenant | default "") }}

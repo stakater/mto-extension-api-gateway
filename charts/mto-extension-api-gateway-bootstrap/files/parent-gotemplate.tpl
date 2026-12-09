@@ -383,6 +383,78 @@
 {{- $_ := set $skipped (printf "%s.issuers" $t) "no token issuer: neither auth.tenantIssuers nor auth.defaultIssuers names one, so the tenant's gateway refuses every call" }}
 {{- end }}
 {{- end }}
+{{- /* Automatic internal hosts (story G.35, ADR-0009): with
+       automaticInternalHosts, each api request of a tenant on 1.3.0 or later
+       gets <name>-<namespace>.<internalDomain>, with no grant. The requests
+       are taken oldest first, as API names are below (ties go to the first
+       "<namespace>/<name>"). Each request whose label is one DNS label of at
+       most 63 characters holds its host when no older request does, refused
+       or not: so a host never moves while the request that holds it lives.
+       Refused, for that API only: a label over 63 characters or not a DNS
+       label, a granted internal host, a shared host, a host that overlaps
+       an extra host name, and a host an older request holds.
+       autoOf: "<namespace>/<name>" -> {"host": h}, or {"why": the reason
+       for the API's own status, which names nothing of another tenant}. The
+       line with the names goes under "<tenant>.internalHosts".
+       autoHosts: host -> the "<namespace>/<name>" that holds it, the data of
+       the ConfigMap mto-api-gateway-auto-hosts.
+       liveApi: the tenants with a live api request. */ -}}
+{{- $autoOn := and (eq (toString .parameters.automaticInternalHosts) "true") $idom }}
+{{- $autoOf := dict }}
+{{- $autoHosts := dict }}
+{{- $liveApi := dict }}
+{{- if $autoOn }}
+{{- $autoKeys := list }}
+{{- $autoData := dict }}
+{{- range $ti := (default list .parameters.templateInstances) }}
+{{- $tns := toString $ti.metadata.namespace }}
+{{- $t := toString (get $tenantOf $tns) }}
+{{- if and (eq (toString (dig "spec" "templateRef" "name" "" $ti)) $apiTemplate) (eq (toString (dig "spec" "templateRef" "namespace" "" $ti)) $ns) (not (hasKey $ti.metadata "deletionTimestamp")) $t (hasKey $owner $t) }}
+{{- $_ := set $liveApi $t true }}
+{{- if semverCompare ">=1.3.0" (get $ownerVersion $t) }}
+{{- $c := dict "id" (printf "%s/%s" $tns (toString $ti.metadata.name)) "t" $t "label" (printf "%s-%s" (toString $ti.metadata.name) $tns) }}
+{{- $_ := set $c "h" (printf "%s.%s" $c.label $idom) }}
+{{- $_ := set $autoData $c.id $c }}
+{{- $autoKeys = append $autoKeys (printf "%s|%s" (toString (dig "metadata" "creationTimestamp" "" $ti)) $c.id) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $k := $autoKeys | sortAlpha }}
+{{- $c := get $autoData (index (splitList "|" $k) 1) }}
+{{- $why := "" }}
+{{- /* The three platform uses share one reason for the API. */ -}}
+{{- $note := printf "%s: the platform has given this host to another use" $c.h }}
+{{- if or (gt (len $c.label) 63) (not (regexMatch $dnsLabel $c.label)) }}
+{{- $why = printf "the automatic internal host of API %s is not one DNS label of at most 63 characters under %s (%s has %d characters)" $c.id $idom $c.label (len $c.label) }}
+{{- $note = printf "%s: %s is not one DNS label of at most 63 characters (it has %d)" $c.h $c.label (len $c.label) }}
+{{- else }}
+{{- if hasKey $ihTenants $c.h }}
+{{- $why = printf "the automatic internal host of API %s is also granted to %s in gateway.internalHosts" $c.id (join ", " (get $ihTenants $c.h)) }}
+{{- else if hasKey $shCount $c.h }}
+{{- $why = printf "the automatic internal host of API %s is also a shared host in gateway.sharedHosts" $c.id }}
+{{- else }}
+{{- range $q := $pairs }}
+{{- if not $why }}
+{{- $o := dict }}
+{{- template "hostOverlap" (dict "a" $c.h "b" $q.h "out" $o) }}
+{{- if $o.x }}{{ $why = printf "the automatic internal host of API %s overlaps the extra host name %s of tenant %s" $c.id $q.h $q.t }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (not $why) (hasKey $autoHosts $c.h) }}
+{{- $why = printf "the automatic internal host of API %s is also that of API %s, an older request, which keeps it" $c.id (get $autoHosts $c.h) }}
+{{- $note = printf "%s: another, older API already has this automatic internal host" $c.h }}
+{{- end }}
+{{- if not (hasKey $autoHosts $c.h) }}{{ $_ := set $autoHosts $c.h $c.id }}{{ end }}
+{{- end }}
+{{- if $why }}
+{{- $_ := set $autoOf $c.id (dict "why" $note) }}
+{{- $_ := set $refusedInternal (printf "%s|%s|%s" $c.t $c.h $c.id) (dict "t" $c.t "line" (printf "%s: %s" $c.h $why)) }}
+{{- else }}
+{{- $_ := set $autoOf $c.id (dict "host" $c.h) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* APIs: TemplateInstances of the api Template in a tenant's namespaces.
        Each is checked as the api Template checks it. Within a tenant, an API
        name is used once: the oldest instance keeps it (ties go to the first
@@ -420,11 +492,11 @@
 {{- $_ := set $prm $pn $pv }}
 {{- end }}
 {{- $name := toString $ti.metadata.name }}
+{{- $id := printf "%s/%s" $tns $name }}
 {{- $r := dict }}
-{{- template "apiCheck" (dict "p" $prm "name" $name "tenant" $t "gatewayNs" (get $gatewayOf $t) "hosts" (get $hostsOf $t) "base" $base "allowed" (get $allowedIssuersOf $t) "default" (get $defaultIssuersOf $t) "clusterDomain" $clusterDomain "rateLimitPolicy" $rateLimitPolicy "backendLockPolicy" $backendLockPolicy "version" (get $ownerVersion $t) "shared" (get $sharedOf $t | default dict) "internal" (get $internalOf $t | default list) "out" $r) }}
+{{- template "apiCheck" (dict "p" $prm "name" $name "tenant" $t "gatewayNs" (get $gatewayOf $t) "hosts" (get $hostsOf $t) "base" $base "allowed" (get $allowedIssuersOf $t) "default" (get $defaultIssuersOf $t) "clusterDomain" $clusterDomain "rateLimitPolicy" $rateLimitPolicy "backendLockPolicy" $backendLockPolicy "version" (get $ownerVersion $t) "shared" (get $sharedOf $t | default dict) "internal" (get $internalOf $t | default list) "auto" (dig $id "host" "" $autoOf) "autoWhy" (dig $id "why" "" $autoOf) "out" $r) }}
 {{- if $bad }}{{ $_ := set $r "why" $bad }}{{ end }}
 {{- $_ := set $r "viaValueFrom" $viaValueFrom }}
-{{- $id := printf "%s/%s" $tns $name }}
 {{- $_ := set $r "id" $id }}
 {{- $_ := set $r "name" $name }}
 {{- $_ := set $r "namespace" $tns }}
@@ -502,6 +574,22 @@
 {{- end }}
 {{- $_ := set $lockOnlyOf $t $lockOnly }}
 {{- end }}
+{{- /* The team Template's internal hosts (G.35): the granted ones, then the
+       accepted automatic hosts of the tenant's kept APIs, sorted: one entry
+       Route each. The api Template keeps the granted ones only. */ -}}
+{{- $gwInternalOf := dict }}
+{{- range $t, $hs := $internalOf }}{{ $_ := set $gwInternalOf $t $hs }}{{ end }}
+{{- range $t, $as := $apisOf }}
+{{- $mine := list }}
+{{- range $a := $as }}
+{{- $id := printf "%s/%s" $a.namespace $a.name }}
+{{- $h := dig $id "host" "" $autoOf }}
+{{- if $h }}
+{{- $mine = append $mine $h }}
+{{- end }}
+{{- end }}
+{{- if $mine }}{{ $_ := set $gwInternalOf $t (concat (get $internalOf $t | default list) ($mine | sortAlpha)) }}{{ end }}
+{{- end }}
 {{- /* Skipped-tenants ConfigMap keys: a tenant's own name; "<tenant>.hostnames"
        (a tenant name has no dot, so it can't collide); and
        "request.<namespace>.<name>" for a refused request. */ -}}
@@ -525,6 +613,11 @@
 {{- range $t, $v := $ownerVersion }}
 {{- if and (or (get $sharedOf $t) (get $internalOf $t)) (semverCompare "<1.2.0" $v) }}
 {{- $_ := set $skipped (printf "%s.entry" $t) (printf "the shared-host prefixes and internal hosts granted to this tenant need version 1.2.0 or later of its gateway; it uses %s, so the router does not reach it on them" $v) }}
+{{- end }}
+{{- /* "<tenant>.automaticInternalHosts": a tenant with an API that the
+       switch does not reach. */ -}}
+{{- if and $autoOn (hasKey $liveApi $t) (semverCompare "<1.3.0" $v) }}
+{{- $_ := set $skipped (printf "%s.automaticInternalHosts" $t) (printf "automatic internal hosts need version 1.3.0 or later of the tenant's gateway; it uses %s, so its APIs get none" $v) }}
 {{- end }}
 {{- end }}
 {{- /* A ConfigMap key is at most 253 characters; a longer request key is
@@ -550,6 +643,27 @@ data:
   {{- $v := get $ownerVersion $t }}
   {{ $t | quote }}: {{ if has $v $.parameters.versionsAllowed }}{{ $v | quote }}{{ else }}{{ printf "%s (no longer allowed: move to one of %s)" $v (join ", " $.parameters.versionsAllowed) | quote }}{{ end }}
   {{- end }}
+{{- /* The automatic internal host of every api request that holds one
+       (G.35), accepted or refused, kept or not: the parameter of the
+       admission policy mto-api-gateway-auto-hosts, which refuses anyone else
+       a Route or an Ingress for one. There, empty too, while the switch is
+       on: the policy then knows that no host is taken. */}}
+{{- if $autoOn }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mto-api-gateway-auto-hosts
+  namespace: {{ $ns }}
+{{- if $autoHosts }}
+data:
+  {{- range $h, $id := $autoHosts }}
+  {{ $h | quote }}: {{ $id | quote }}
+  {{- end }}
+{{- else }}
+data: {}
+{{- end }}
+{{- end }}
 {{- if $skipped }}
 ---
 apiVersion: v1
@@ -620,14 +734,15 @@ spec:
       value: {{ toJson $extraSlots }}
       disableOverride: true
     # The entry point (ADR-0009, version 1.2.0): per tenant, its granted
-    # prefixes per shared host, and its internal hosts.
+    # prefixes per shared host, and its internal hosts: the granted ones, and
+    # from 1.3.0 the automatic ones of its APIs (G.35).
     - name: sharedPathsOf
       type: object
       value: {{ toJson $sharedOf }}
       disableOverride: true
     - name: internalHostsOf
       type: object
-      value: {{ toJson $internalOf }}
+      value: {{ toJson $gwInternalOf }}
       disableOverride: true
     - name: tenantLabelKey
       value: {{ $label | quote }}
@@ -710,6 +825,12 @@ spec:
     - name: internalHostsOf
       type: object
       value: {{ toJson $internalOf }}
+      disableOverride: true
+    # Per api request "<namespace>/<name>": its automatic internal host, or
+    # why it has none (G.35).
+    - name: autoHostsOf
+      type: object
+      value: {{ toJson $autoOf }}
       disableOverride: true
     - name: allowedIssuersOf
       type: object

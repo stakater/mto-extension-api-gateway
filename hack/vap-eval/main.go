@@ -3,7 +3,7 @@
 // compiler and validator (k8s.io/apiserver). hack/chart-render-tests.sh uses
 // it, so a wrong expression fails in CI and not only on a cluster.
 //
-//	vap-eval -policies <rendered chart> -cases <cases file> -to <Template Operator's user name>
+//	vap-eval -policies <rendered chart> -cases <cases file> -to <Template Operator's user name> [-params <objects>]
 //
 // For each case, every policy whose match constraints select the request is
 // run, as the API server runs it: match conditions, variables, validations and
@@ -13,10 +13,17 @@
 // policy (see newExpressionVersion), or vap-eval stops with exit code 2. The output is one line per case,
 // PASS or FAIL; the exit code is 1 when a case fails, 2 on a bad input.
 //
+// A policy with a paramKind runs with the object its one binding's paramRef
+// names (by name, in paramRef's namespace or the request's), from the -params
+// file. When there is none, or the case sets noParams, the binding's
+// parameterNotFoundAction decides, as in the API server: Allow skips the
+// policy, Deny refuses (with failurePolicy Fail).
+//
 // Not modelled (the chart uses none; a policy or binding that uses one is an
-// input error): paramKind, objectSelector, excludeResourceRules,
-// matchPolicy Exact, a resource that is a wildcard with a subresource
-// ("pods/*", "*/exec"), and a binding's matchResources or paramRef.
+// input error): objectSelector, excludeResourceRules, matchPolicy Exact, a
+// resource that is a wildcard with a subresource ("pods/*", "*/exec"), a
+// binding's matchResources, a paramRef by selector, and a policy with a
+// paramKind and more than one binding.
 package main
 
 import (
@@ -73,6 +80,8 @@ type testCase struct {
 	Allow   []string `json:"allow"`
 	Want    string   `json:"want"`    // allowed or refused
 	Message string   `json:"message"` // a refusal's message contains it
+	// NoParams: the object a paramRef names is missing for this case.
+	NoParams bool `json:"noParams"`
 }
 
 type casesFile struct {
@@ -86,12 +95,14 @@ type policy struct {
 	vap       *v1.ValidatingAdmissionPolicy
 	validator validating.Validator
 	deny      bool
+	paramRef  *v1.ParamRef // the binding's, for a policy with a paramKind
 }
 
 func main() {
 	policiesFile := flag.String("policies", "", "a multi-document YAML file with the policies and their bindings")
 	casesPath := flag.String("cases", "", "the cases file")
 	to := flag.String("to", "", "Template Operator's user name (system:serviceaccount:<ns>:<name>)")
+	paramsFile := flag.String("params", "", "a multi-document YAML file with the objects a paramRef may name")
 	flag.Parse()
 	if *policiesFile == "" || *casesPath == "" || *to == "" {
 		fmt.Fprintln(os.Stderr, "usage: vap-eval -policies <file> -cases <file> -to <user>")
@@ -101,6 +112,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vap-eval:", err)
 		os.Exit(2)
+	}
+	var params []*unstructured.Unstructured
+	if *paramsFile != "" {
+		if params, err = loadObjects(*paramsFile); err != nil {
+			fmt.Fprintln(os.Stderr, "vap-eval: params:", err)
+			os.Exit(2)
+		}
 	}
 	raw, err := os.ReadFile(*casesPath)
 	if err != nil {
@@ -118,7 +136,7 @@ func main() {
 	cf.Users["template-operator"] = *to
 	failed := 0
 	for i, c := range cf.Cases {
-		got, msg, err := run(policies, cf.Users, c)
+		got, msg, err := run(policies, params, cf.Users, c)
 		switch {
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "vap-eval: case %d (%s): %v\n", i+1, c.Name, err)
@@ -135,6 +153,29 @@ func main() {
 	}
 	if failed > 0 {
 		os.Exit(1)
+	}
+}
+
+// loadObjects reads every object of a multi-document YAML file.
+func loadObjects(path string) ([]*unstructured.Unstructured, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dec := utilyaml.NewYAMLOrJSONDecoder(f, 4096)
+	var out []*unstructured.Unstructured
+	for {
+		u := &unstructured.Unstructured{}
+		if err := dec.Decode(&u.Object); err != nil {
+			if errors.Is(err, io.EOF) {
+				return out, nil
+			}
+			return nil, err
+		}
+		if u.Object != nil {
+			out = append(out, u)
+		}
 	}
 }
 
@@ -169,7 +210,7 @@ func loadPolicies(path string) ([]*policy, error) {
 			if err := yaml.UnmarshalStrict(data, p); err != nil {
 				return nil, fmt.Errorf("%s: %w", u.GetName(), err)
 			}
-			if p.Spec.ParamKind != nil || p.Spec.MatchConstraints == nil || p.Spec.MatchConstraints.ObjectSelector != nil && len(p.Spec.MatchConstraints.ObjectSelector.MatchLabels)+len(p.Spec.MatchConstraints.ObjectSelector.MatchExpressions) > 0 ||
+			if p.Spec.MatchConstraints == nil || p.Spec.MatchConstraints.ObjectSelector != nil && len(p.Spec.MatchConstraints.ObjectSelector.MatchLabels)+len(p.Spec.MatchConstraints.ObjectSelector.MatchExpressions) > 0 ||
 				len(p.Spec.MatchConstraints.ExcludeResourceRules) > 0 || p.Spec.MatchConstraints.MatchPolicy != nil && *p.Spec.MatchConstraints.MatchPolicy == v1.Exact {
 				return nil, fmt.Errorf("policy %s uses something vap-eval does not model", p.Name)
 			}
@@ -197,7 +238,7 @@ func loadPolicies(path string) ([]*policy, error) {
 			if err := yaml.UnmarshalStrict(data, b); err != nil {
 				return nil, fmt.Errorf("%s: %w", u.GetName(), err)
 			}
-			if b.Spec.MatchResources != nil || b.Spec.ParamRef != nil {
+			if b.Spec.MatchResources != nil || b.Spec.ParamRef != nil && (b.Spec.ParamRef.Name == "" || b.Spec.ParamRef.Selector != nil) {
 				return nil, fmt.Errorf("binding %s uses something vap-eval does not model", b.Name)
 			}
 			bindings = append(bindings, b)
@@ -210,6 +251,16 @@ func loadPolicies(path string) ([]*policy, error) {
 		}
 		if slices.Contains(b.Spec.ValidationActions, v1.Deny) {
 			p.deny = true
+		}
+		switch {
+		case p.vap.Spec.ParamKind == nil && b.Spec.ParamRef != nil:
+			return nil, fmt.Errorf("binding %s has a paramRef, but policy %s no paramKind", b.Name, p.vap.Name)
+		case p.vap.Spec.ParamKind != nil && b.Spec.ParamRef == nil:
+			return nil, fmt.Errorf("binding %s has no paramRef for the paramKind of policy %s", b.Name, p.vap.Name)
+		case p.vap.Spec.ParamKind != nil && p.paramRef != nil:
+			return nil, fmt.Errorf("policy %s has a paramKind and more than one binding: vap-eval does not model it", p.vap.Name)
+		case p.vap.Spec.ParamKind != nil:
+			p.paramRef = b.Spec.ParamRef
 		}
 	}
 	if len(order) == 0 {
@@ -236,8 +287,9 @@ var newExpressionVersion = version.MajorMinor(1, 29)
 // when it runs, it compiles every expression first, as the API server's
 // validation does when the policy is written, and returns every error.
 func compilePolicy(p *v1.ValidatingAdmissionPolicy) (validating.Validator, error) {
-	optionalVars := cel.OptionalVariableDeclarations{HasParams: false, HasAuthorizer: true}
-	expressionOptionalVars := cel.OptionalVariableDeclarations{HasParams: false, HasAuthorizer: false}
+	hasParams := p.Spec.ParamKind != nil
+	optionalVars := cel.OptionalVariableDeclarations{HasParams: hasParams, HasAuthorizer: true}
+	expressionOptionalVars := cel.OptionalVariableDeclarations{HasParams: hasParams, HasAuthorizer: false}
 	failurePolicy := p.Spec.FailurePolicy
 	compiler, err := cel.NewCompositedCompiler(environment.MustBaseEnvSet(newExpressionVersion))
 	if err != nil {
@@ -285,7 +337,7 @@ func compilePolicy(p *v1.ValidatingAdmissionPolicy) (validating.Validator, error
 }
 
 // run returns "allowed" or "refused", and the refusals' messages.
-func run(policies []*policy, users map[string]string, c testCase) (string, string, error) {
+func run(policies []*policy, params []*unstructured.Unstructured, users map[string]string, c testCase) (string, string, error) {
 	op := admission.Operation(c.Operation)
 	if !slices.Contains([]admission.Operation{admission.Create, admission.Update, admission.Delete, admission.Connect}, op) {
 		return "", "", fmt.Errorf("operation %q", c.Operation)
@@ -352,7 +404,22 @@ func run(policies []*policy, users map[string]string, c testCase) (string, strin
 		if !ok {
 			continue
 		}
-		res := p.validator.Validate(context.Background(), gvr, va, nil, namespace, celconfig.RuntimeCELCostBudget, authz)
+		var param runtime.Object
+		if pk := p.vap.Spec.ParamKind; pk != nil && p.paramRef != nil {
+			if !c.NoParams {
+				param = findParam(params, pk, p.paramRef, ns)
+			}
+			if param == nil {
+				// The API server: Deny is a configuration error, which the
+				// failure policy decides; Allow skips the policy.
+				na := p.paramRef.ParameterNotFoundAction
+				if na != nil && *na == v1.DenyAction && p.deny && (p.vap.Spec.FailurePolicy == nil || *p.vap.Spec.FailurePolicy == v1.Fail) {
+					msgs = append(msgs, p.vap.Name+": error: no params found for policy binding with `Deny` parameterNotFoundAction")
+				}
+				continue
+			}
+		}
+		res := p.validator.Validate(context.Background(), gvr, va, param, namespace, celconfig.RuntimeCELCostBudget, authz)
 		for _, d := range res.Decisions {
 			if d.Action == validating.ActionDeny && p.deny {
 				m := d.Message
@@ -367,6 +434,21 @@ func run(policies []*policy, users map[string]string, c testCase) (string, strin
 		return "refused", strings.Join(msgs, "; "), nil
 	}
 	return "allowed", "", nil
+}
+
+// findParam returns the object a paramRef names, or nil: its kind is the
+// paramKind, its namespace the paramRef's, or the request's when that is empty.
+func findParam(params []*unstructured.Unstructured, pk *v1.ParamKind, ref *v1.ParamRef, requestNs string) runtime.Object {
+	ns := ref.Namespace
+	if ns == "" {
+		ns = requestNs
+	}
+	for _, o := range params {
+		if o.GetAPIVersion() == pk.APIVersion && o.GetKind() == pk.Kind && o.GetNamespace() == ns && o.GetName() == ref.Name {
+			return o
+		}
+	}
+	return nil
 }
 
 // objOrNil gives a nil interface for a nil object, never a typed nil.

@@ -1,0 +1,171 @@
+# Admission cases for mto-api-gateway-auto-hosts (story G.35, ADR-0009) with
+# the automatic internal hosts of check 33 (autohosts-values.yaml and
+# autohosts-instances.yaml). The format is admission-cases.yaml's; the
+# policy's parameter is the ConfigMap mto-api-gateway-auto-hosts of the
+# parent's render (vap-eval -params), and noParams removes it.
+# hack/chart-render-tests.sh (autohosts) runs them with hack/vap-eval, on
+# the new policy alone and on the whole chart.
+users:
+  team: team-c-editor
+  admin: platform-admin
+cases:
+  - name: a team makes a Route for an automatic internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "may not make a Route for auto1-team-b-dev.apps.cluster.example.com: it is the automatic internal host of an API, and the router would send its calls past the gateway. Use another host"
+  - name: the API's own team makes a Route for its automatic internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: auto1, namespace: team-b-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: catalog } } }
+    want: refused
+    message: "for auto1-team-b-dev.apps.cluster.example.com"
+  - name: a user makes a Route for an automatic internal host in a namespace outside the tenants
+    user: team
+    operation: CREATE
+    namespace: ci-tools
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: ci-tools }, spec: { host: corea-team-core.apps.cluster.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "it is the automatic internal host of an API, and the router would send its calls past the gateway. Use another host"
+  - name: a team makes an Ingress for an automatic internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-c-dev }, spec: { rules: [{ host: autodash-team-b-dev.apps.cluster.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: grab, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not make an Ingress for autodash-team-b-dev.apps.cluster.example.com"
+  - name: a team makes a Route with no host that gets an automatic internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: auto1, namespace: team-b-dev }, spec: { to: { kind: Service, name: catalog } } }
+    want: refused
+    message: "may not make the Route auto1 with no host: it gets auto1-team-b-dev.apps.cluster.example.com, the automatic internal host of an API. Set a host, or another name or subdomain"
+  - name: a team makes a Route whose subdomain gets an automatic internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { subdomain: catalog-team-b-dev, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "it gets catalog-team-b-dev.apps.cluster.example.com, the automatic internal host of an API. Set a host"
+  - name: a team makes a wildcard Route on the internal domain
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: x.apps.cluster.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "may not make a Route for *.apps.cluster.example.com: it covers the automatic internal hosts of APIs"
+  - name: a team makes an Ingress with a wildcard host on the internal domain
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-c-dev }, spec: { rules: [{ host: "*.apps.cluster.example.com", http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: grab, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not make an Ingress for *.apps.cluster.example.com"
+  - name: a team makes a wildcard Route on another domain
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: x.cluster.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: allowed
+  - name: a team makes a Route for another host on the internal domain
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: web-team-c-dev.apps.cluster.example.com, to: { kind: Service, name: web } } }
+    want: allowed
+  - name: a team makes a Route with no host that gets another host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: web, namespace: team-c-dev }, spec: { to: { kind: Service, name: web } } }
+    want: allowed
+  - name: a team makes a Route for the host that two APIs get, which the older one keeps
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: shop-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: shop } } }
+    want: refused
+    message: "it is the automatic internal host of an API, and the router would send its calls past the gateway. Use another host"
+  - name: a user makes a Route for the automatic internal host of a refused API
+    user: team
+    operation: CREATE
+    namespace: ci-tools
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: ci-tools }, spec: { host: borrowed-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "it is the automatic internal host of an API, and the router would send its calls past the gateway. Use another host"
+  - name: a team makes a Route with a path on an automatic internal host
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, path: /auto1/x, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "may not make a Route for auto1-team-b-dev.apps.cluster.example.com"
+  - name: Template Operator makes the entry Route of an automatic internal host
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-b-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    want: allowed
+  - name: a team keeps the host of an old Route on an automatic internal host
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: auto1, namespace: team-b-dev, labels: { app: auto1 } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: auto1-old } } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: auto1, namespace: team-b-dev, labels: { app: auto1, tier: x } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: auto1-old } } }
+    want: allowed
+  - name: a team moves an old Route to an automatic internal host
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: web-team-c-dev.apps.cluster.example.com, to: { kind: Service, name: web } } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: web } } }
+    want: refused
+    message: "for auto1-team-b-dev.apps.cluster.example.com"
+  - name: a team makes an old Ingress's rule an automatic internal host
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    oldObject: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-c-dev }, spec: { rules: [{ host: web-team-c-dev.apps.cluster.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 80 } } } }] } }] } }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-c-dev }, spec: { rules: [{ host: web-team-c-dev.apps.cluster.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 80 } } } }] } }, { host: plain-team-b-dev.apps.cluster.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 80 } } } }] } }] } }
+    want: refused
+    message: "may not make an Ingress for plain-team-b-dev.apps.cluster.example.com"
+  - name: a team points the extension's entry Route for an automatic host at its own Service, keeping the host
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-b-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-b-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: catalog, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    want: refused
+    message: "may not change the spec of the Route mto-api-entry-0123456789"
+  - name: a team adds an annotation to the extension's entry Route for an automatic host and keeps its spec
+    user: team
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-b-dev, labels: { api-gateway.stakater.com/managed: "true" } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: mto-api-entry-0123456789, namespace: team-b-dev, labels: { api-gateway.stakater.com/managed: "true" }, annotations: { note: x } }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: mto-api-gateway-istio, weight: 100 }, port: { targetPort: 443 }, tls: { termination: reencrypt, insecureEdgeTerminationPolicy: None }, wildcardPolicy: None } }
+    want: allowed
+  - name: a platform admin who may update admission policy bindings puts an old Route back on an automatic internal host
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: auto1-old, namespace: team-b-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: auto1-old } } }
+    want: allowed
+  - name: a platform admin without that right makes the same Route
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: auto1-old, namespace: team-b-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: auto1-old } } }
+    want: refused
+    message: "for auto1-team-b-dev.apps.cluster.example.com"
+  - name: with the ConfigMap missing, the policy refuses no Route
+    user: team
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    noParams: true
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-c-dev }, spec: { host: auto1-team-b-dev.apps.cluster.example.com, to: { kind: Service, name: grab } } }
+    want: allowed

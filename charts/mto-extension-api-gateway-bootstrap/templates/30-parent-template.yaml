@@ -135,6 +135,9 @@ spec:
       type: object
       value: {{ .Values.gateway.internalHosts | default dict | toJson }}
       disableOverride: true
+    - name: automaticInternalHosts
+      value: {{ .Values.gateway.automaticInternalHosts | toString | quote }}
+      disableOverride: true
     - name: minReplicas
       value: {{ .Values.gateway.autoscaling.minReplicas | quote }}
       disableOverride: true

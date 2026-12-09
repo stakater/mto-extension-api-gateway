@@ -241,6 +241,12 @@ An API with an internal host also removes the old gateway's internal `Route`
 waits behind it, because the router gives a host to the oldest `Route`; the
 router admits it when the old one is gone (R5). To move back, the platform
 removes the grant, and the old release renders its internal `Route` again.
+With an automatic internal host (G.35) the host has no grant to remove:
+the admission policy `mto-api-gateway-auto-hosts` refuses the old `Route`
+to everyone but a cluster admin, and the entry `Route`, now the older one,
+keeps the host. To move back, delete the `api` instance first: the parent
+frees the host and removes the entry `Route`, and the old release makes its
+`Route` again.
 On the kind lab with the OpenShift 4.18 router (one replica), the router
 admitted the waiting `Route` at once, the calls reached the new backend
 within about 1 s, and a call every 0.2 s saw no `503`. **G.0 measures it on
