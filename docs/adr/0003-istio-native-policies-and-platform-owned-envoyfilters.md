@@ -9,7 +9,8 @@
 ## Context
 
 The gateway must check the caller's token, check the allowed-API rule, set
-`x-sub` and `x-roles` from the token so a caller's copy never reaches the
+`x-sub` and `x-roles` from the token (a team may turn them off, ADR-0012,
+`1.4.0`) so a caller's copy never reaches the
 backend, and limit the request rate per caller and tier.
 
 The pattern we see in practice does this with Istio `RequestAuthentication`
@@ -52,7 +53,7 @@ What we learned on 2026-11-17:
 |---|---|
 | Check the caller's JWT: signature, issuer, audience, expiry | only callers with a token from one of the API's issuers reach an API |
 | Check the allowed-APIs claim against the API | a caller uses only the APIs it was granted (ADR-0006) |
-| Set `x-sub` and `x-roles` from the token, never from the caller | the backend can trust who called |
+| Set `x-sub` and `x-roles` from the token, never from the caller; a team may turn the two off (ADR-0012, `1.4.0`), and the filter still removes the caller's copies | the backend can trust who called |
 | Limit calls per caller and tier, shared across gateway pods | protect backends; service levels per caller |
 
 Not required: other auth methods (API keys, token introspection, client
@@ -106,7 +107,8 @@ two services, mostly for features that are not required.
   (ADR-0005), because Istio can't attach a policy to a route; APIs on one host
   must not overlap.
 - **Claim headers:** `outputClaimToHeaders` sets `x-sub` (`azp`), `x-roles`
-  (`allowed_apis`) and any team extras (ADR-0012). **EnvoyFilter 1** removes
+  (`allowed_apis`; both unless the team turns them off, ADR-0012, `1.4.0`) and
+  any team extras (ADR-0012). **EnvoyFilter 1** removes
   the caller's copies of all of them and their underscore variants, plus the
   names in the platform's `headers.removed` list (for example a header a team
   stopped mapping), before `jwt_authn` runs. It never removes `authorization`,

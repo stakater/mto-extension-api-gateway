@@ -617,6 +617,126 @@ def check_settings():
     c.expect("ADR-0012", "mapping removed: the filter stops removing x-client (the ADR's consequence)", h, "passed")
 
 
+def roles_of(value):
+    """x-roles as the backend gets it: Envoy writes a list claim as base64 JSON."""
+    try:
+        return json.loads(base64.b64decode(value or ""))
+    except ValueError:
+        return value
+
+
+def check_caller_headers():
+    """G.34 AC-AUTH-4 AC-KNOB-3: a team turns the caller headers off (callerHeaders, version 1.4.0); a claim header stays."""
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    mine = f"cid-{c.RUN}"
+    forged = ["x-sub:forged", "x_sub:forged2", "x-roles:admin", "x_roles:admin2", "x-client:forged3"]
+    ra_headers = lambda: sorted(set(c.kc("get", "requestauthentication", "mto-api-gateway-jwt", "-n", GW_NS, "-o",  # noqa: E731
+                                         "jsonpath={.spec.jwtRules[*].outputClaimToHeaders[*].header}", check=False).split()))
+
+    def call():  # a valid token that also sends forged copies: the status, and what the backend got
+        r = req("/orders/v2/headers", orders_token(client_id=mine), headers=forged)
+        h = r.get("headers") or {}
+        return (r["status"], c.hv(h, "x-sub"), h.get("x_sub"), roles_of(c.hv(h, "x-roles")), h.get("x_roles"), c.hv(h, "x-client"))
+
+    def seen(got):
+        return (f"status {got[0]}; the backend got x-sub={got[1]}, x_sub={got[2]}, x-roles={got[3]}, x_roles={got[4]}, "
+                f"x-client={got[5]}; sent: {', '.join(forged)}")
+    try:
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "claimHeaders": "client_id=x-client", "callerHeaders": "off"})
+        c.expect("G.34", "team-y on 1.4.0: its policy renders from api-gateway-policy-v1-4-0",
+                 until(child_ref, "api-gateway-policy-v1-4-0", timeout=180), "api-gateway-policy-v1-4-0")
+        # The lab's chart has telemetry.defaultAccessLog envoy, so the status also lists the platform's default log.
+        want = "claimHeaders: client_id=x-client\naccessLog: envoy (platform default)\ncallerHeaders: off"
+        c.expect("G.34", "the status lists claimHeaders, the default accessLog and callerHeaders: off",
+                 until(lambda: cm(GW_NS, "mto-api-gateway-apis", "settings"), want, timeout=180), want)
+        c.expect("G.34", "callerHeaders off: the RequestAuthentication sets only the claim header x-client",
+                 until(ra_headers, ["x-client"]), ["x-client"])
+        want = (200, None, None, None, None, mine)
+        got = until(call, want)
+        c.expect("AC-AUTH-4", "callerHeaders off: 200, and the backend gets no x-sub, x_sub, x-roles or x_roles, forged or "
+                 "from the token; x-client is the token's client_id", got, want, seen(got))
+        # The names stay reserved: a claim header can't take x-sub, also with the headers off.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "claimHeaders": "client_id=x-sub", "callerHeaders": "off"})
+        why = until(lambda: cm(GW_NS, "mto-api-gateway-apis", "refusedSettings").startswith("claimHeaders: header x-sub can't be set"), True)
+        c.expect("AC-KNOB-3", "callerHeaders off and claimHeaders client_id=x-sub: refused, x-sub stays reserved", why, True,
+                 cm(GW_NS, "mto-api-gateway-apis", "refusedSettings")[:160])
+        # The refused claimHeaders keeps its default, none: the policy maps no header, and the filter no longer removes x-client.
+        c.expect("AC-KNOB-3", "... and the RequestAuthentication maps no header",
+                 until(lambda: (exists("requestauthentication", GW_NS, "mto-api-gateway-jwt"), ra_headers()), (True, [])), (True, []))
+        # The previous step's gateway also gives no x-sub, so wait for what only this one does: the forged x-client passes.
+        want = (200, None, None, None, None, "forged3")
+        got = until(call, want)
+        c.expect("AC-KNOB-3", "... and once the gateway has it (the forged x-client passes), the backend still gets no x-sub, "
+                 "forged or from the token", got, want, seen(got))
+        # On again: both from the token, as before.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "claimHeaders": "client_id=x-client", "callerHeaders": "on"})
+        want = (200, f"shop-{c.RUN}", None, ["api.team-y.orders.silver"], None, mine)
+        got = until(call, want, timeout=120)
+        c.expect("AC-AUTH-4", "callerHeaders on: 200, and x-sub and x-roles are the token's, not the forged copies", got, want, seen(got))
+    finally:
+        c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
+                            "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))
+    back = until(lambda: (child_ref(), cm(GW_NS, "mto-api-gateway-apis", "settings")), ("api-gateway-policy-v1-0-0", ""), timeout=180)
+    c.expect("G.34", "team-y back on 1.0.0 with no settings", back, ("api-gateway-policy-v1-0-0", ""))
+    got = until(lambda: c.hv(req("/orders/v2/headers", orders_token()).get("headers") or {}, "x-sub"), f"shop-{c.RUN}")
+    c.expect("AC-AUTH-4", "... and x-sub comes from the token again", got, f"shop-{c.RUN}")
+
+
+def check_default_log():
+    """G.37 AC-KNOB-4: the platform's default access log, for a request on 1.4.0 with no accessLog; off turns it off."""
+    params = json.loads(c.kc("get", "templates.templates.v2.stakater.com", "mto-extension-api-gateway-parent", "-n", "mto-api-gateways",
+                             "-o", "json"))["spec"]["parameters"]
+    team = next(p["value"] for p in params if p["name"] == "teamSettings")  # type: object, so kubectl gives a dict
+    if not c.expect("G.37", "the release's telemetry.defaultAccessLog is envoy (hack/lab/chart/values.yaml; run lab.sh chart)",
+                    team.get("defaultLog"), "envoy"):
+        return
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    tel = lambda: c.kc("get", "telemetry.telemetry.istio.io", "mto-api-gateway-telemetry", "-n", GW_NS, "--ignore-not-found",  # noqa: E731
+                       "-o", "jsonpath={.spec.accessLogging[*].providers[*].name}", check=False).strip()
+    last = {}
+
+    def call(probe, window):  # one call with a probe in its path: the status, and whether the gateway pod logged it
+        last["code"] = status(f"/orders/v2/get?probe={probe}", orders_token())
+        # Envoy flushes the access log about once a second: read the log until the line is there or the window ends,
+        # so a line that comes is found, and "not logged" is read only after the whole window.
+        end = time.time() + window
+        while True:
+            last["line"] = next((line for line in gateway_logs().splitlines() if f"probe={probe}" in line), "")
+            if last["line"] or time.time() >= end:
+                return last["code"], bool(last["line"])
+            time.sleep(1)
+
+    def seen():
+        return f"status {last.get('code')}; log line: {last.get('line') or 'none'}"[:400]
+    try:
+        # team-y on 1.4.0 with no accessLog.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0"})
+        c.expect("G.37", "team-y on 1.4.0: its policy renders from api-gateway-policy-v1-4-0",
+                 until(child_ref, "api-gateway-policy-v1-4-0", timeout=180), "api-gateway-policy-v1-4-0")
+        want = "accessLog: envoy (platform default)"
+        c.expect("AC-KNOB-4", "no accessLog on 1.4.0: the status says accessLog: envoy (platform default)",
+                 until(lambda: cm(GW_NS, "mto-api-gateway-apis", "settings"), want, timeout=180), want)
+        c.expect("AC-KNOB-4", "Telemetry mto-api-gateway-telemetry sends the access log to envoy", until(tel, "envoy"), "envoy")
+        got = until(lambda: call(f"{c.RUN}dl{time.time_ns()}", 10), (200, True))
+        c.expect("AC-KNOB-4", "the platform's default: a call is a line in the gateway pod's log", got, (200, True), seen())
+        # accessLog off: no Telemetry, nothing logged.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "accessLog": "off"})
+        gone = until(lambda: (exists("telemetry.telemetry.istio.io", GW_NS, "mto-api-gateway-telemetry"),
+                              cm(GW_NS, "mto-api-gateway-apis", "settings")), (False, ""))
+        c.expect("AC-KNOB-4", "accessLog off: the Telemetry goes and the status lists no access log", gone, (False, ""))
+        # The proxy drops the log within seconds: wait for a call that is not logged, then make one more.
+        until(lambda: call(f"{c.RUN}off{time.time_ns()}", 3), (200, False))
+        time.sleep(5)
+        got = call(f"{c.RUN}off{time.time_ns()}", 3)
+        c.expect("AC-KNOB-4", "accessLog off: a call is not in the gateway pod's log", got, (200, False), seen())
+    finally:
+        c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
+                            "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))
+    back = until(lambda: (child_ref(), exists("telemetry.telemetry.istio.io", GW_NS, "mto-api-gateway-telemetry")),
+                 ("api-gateway-policy-v1-0-0", False), timeout=180)
+    c.expect("G.37", "team-y back on 1.0.0: no default log, no Telemetry", back, ("api-gateway-policy-v1-0-0", False))
+
+
 EXT_NS = "team-a-outside"  # not in the mesh (the Multi-Tenant Operator refuses a namespace without a tenant)
 EXT_HOSTS = ["ext.lab.test", "mtls.lab.test", "plain.lab.test", "noca.lab.test"]
 OPENSSL_CNF = """[req]
@@ -2470,7 +2590,8 @@ def check_scope():
 
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
-          check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings, check_external, check_ratelimit, check_routes,
+          check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
+          check_caller_headers, check_default_log, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
 EXTRA = [check_scale, check_entry, check_keys, check_scope]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants)
 

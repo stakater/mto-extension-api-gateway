@@ -90,9 +90,19 @@ why() { # why <kind> <name> <namespace> <type> -> the condition's reason and mes
 ready=$(cond templateinstance.templates.v2.stakater.com mto-extension-api-gateway-parent "$PLATFORM_NS" Ready)
 [ "$ready" = True ] && pass "parent TemplateInstance is Ready" \
   || fail "parent" "TemplateInstance mto-extension-api-gateway-parent in $PLATFORM_NS is not Ready ($ready): oc describe it"
-for t in api-gateway api api-gateway-policy-v1-0-0; do
+# The policy Template is the one of the version the team's gateway request
+# names: api-gateway-policy-v1-4-0 for 1.4.0.
+version=$(get templateinstance.templates.v2.stakater.com "$GW_REQUEST" -n "$GW_NS" -o 'jsonpath={.spec.parameters[?(@.name=="version")].value}')
+policy=""
+if [ -n "$version" ]; then
+  policy="api-gateway-policy-v${version//./-}"
+else
+  fail "templates" "can't read the version of the gateway request $GW_NS/$GW_REQUEST: is it there, with this name? (set GW_REQUEST)"
+fi
+for t in api-gateway api ${policy:+"$policy"}; do
+  what=""; [ "$t" = "$policy" ] && what=" (version $version, of $GW_NS/$GW_REQUEST)"
   [ -n "$(get template.templates.v2.stakater.com "$t" -n "$PLATFORM_NS" -o name)" ] \
-    && pass "Template $t exists" || fail "templates" "Template $t is not in $PLATFORM_NS: read the parent's Ready message (oc describe templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent -n $PLATFORM_NS)"
+    && pass "Template $t exists$what" || fail "templates" "Template $t$what is not in $PLATFORM_NS: read the parent's Ready message (oc describe templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent -n $PLATFORM_NS)"
 done
 # A Template that was deleted while requests still use it waits for them, and
 # the parent can't publish a new one: see "Remove it" in docs/test-cluster.md.
@@ -227,7 +237,7 @@ ready=$(cond templateinstance.templates.v2.stakater.com "api-gateway-policy-$ten
 
 # --- team settings (drop 2) ---------------------------------------------------
 
-claim_headers=""; corr_header=""
+claim_headers=""; corr_header=""; caller_off=""
 if get configmap mto-api-gateway-apis -n "$GW_NS" -o json | grep '"refusedSettings"' > /dev/null; then
   apis_cm() { get configmap mto-api-gateway-apis -n "$GW_NS" -o "jsonpath={.data.$1}"; }
   settings=$(apis_cm settings); refused_settings=$(apis_cm refusedSettings)
@@ -243,6 +253,9 @@ if get configmap mto-api-gateway-apis -n "$GW_NS" -o json | grep '"refusedSettin
     case " $removed " in *" $h "*) pass "the header filter removes the caller's $h" ;;
       *) fail "claims" "the header filter does not remove $h ([$removed]): a caller could forge it" ;; esac
   done
+  # callerHeaders off (version 1.4.0): the gateway sets neither the caller
+  # nor the roles header; the ECHO checks below test that.
+  printf '%s\n' "$settings" | grep -qx 'callerHeaders: off' && caller_off=1
   corr_header=$(printf '%s\n' "$settings" | sed -n 's/^correlationId: on, header //p')
   has_corr=$(get envoyfilter.networking.istio.io mto-api-gateway-correlation-id -n "$GW_NS" -o name)
   if [ -n "$corr_header" ]; then
@@ -252,7 +265,8 @@ if get configmap mto-api-gateway-apis -n "$GW_NS" -o json | grep '"refusedSettin
     [ -z "$has_corr" ] && pass "no correlation ID filter (correlationId off)" \
       || fail "correlation" "correlationId is off, but EnvoyFilter mto-api-gateway-correlation-id is in $GW_NS"
   fi
-  log=$(printf '%s\n' "$settings" | sed -n 's/^accessLog: //p')
+  # "envoy (platform default)": the platform's telemetry.defaultAccessLog (1.4.0).
+  log=$(printf '%s\n' "$settings" | sed -n 's/^accessLog: //p' | sed 's/ (platform default)$//')
   tel=$(get telemetry.telemetry.istio.io mto-api-gateway-telemetry -n "$GW_NS" -o 'jsonpath={.spec.accessLogging[0].providers[0].name}|{.metadata.name}')
   if [ -n "$log" ]; then
     [ "${tel%%|*}" = "$log" ] && pass "Telemetry sends the access log to $log" \
@@ -553,8 +567,10 @@ if [ -n "${TOKEN:-}" ]; then
     # The backend shows what reached it. A forged header must never arrive.
     # A marker header of our own must arrive, or the body proves nothing.
     marker="smoke-echo-$RANDOM$RANDOM"
-    std=$(get requestauthentication.security.istio.io mto-api-gateway-jwt -n "$GW_NS" \
-      -o 'jsonpath={.spec.jwtRules[0].outputClaimToHeaders[0].header} {.spec.jwtRules[0].outputClaimToHeaders[1].header}')
+    # The caller and roles headers: the header filter lists them first, each
+    # in both spellings, also when the team turned them off.
+    std=$(get envoyfilter.networking.istio.io mto-api-gateway-strip-headers -n "$GW_NS" -o 'jsonpath={..remove}' \
+      | tr ' ' '\n' | grep -v _ | head -2 | tr '\n' ' ')
     [ -n "${std// /}" ] || std="x-sub x-roles"
     # Each header also in its underscore form (x_sub): Envoy can pass it on as x-sub.
     for name in $std $claim_headers; do
@@ -569,6 +585,18 @@ if [ -n "${TOKEN:-}" ]; then
         fi
       done
     done
+    if [ -n "$caller_off" ]; then
+      b=$(body -H @"$tok_h" -H "x-smoke-echo: $marker")
+      for name in $std; do
+        if ! printf '%s' "$b" | grep "$marker" > /dev/null; then
+          fail "echo" "the backend did not return the request's headers at $CALL_PATH"; break
+        elif printf '%s' "$b" | grep -i "\"$name\"" > /dev/null; then
+          fail "caller-off" "callerHeaders is off, but the backend got $name: read RequestAuthentication mto-api-gateway-jwt in $GW_NS"
+        else
+          pass "callerHeaders off: the backend gets no $name"
+        fi
+      done
+    fi
     if [ -n "$corr_header" ]; then
       b=$(body -H @"$tok_h")
       printf '%s' "$b" | grep -i "$corr_header" > /dev/null && pass "the gateway adds $corr_header when the caller sends none" \

@@ -60,7 +60,7 @@ cases:
       spec: { templateRef: { name: api-gateway, namespace: mto-api-gateways }, parameters: [{ name: version, value: "1.0.0" }, { name: baseDomain, value: evil.example }] }
     want: refused
     message: "a gateway request sets only these parameters: version, claimHeaders"
-  - name: a gateway request with the four team settings is allowed
+  - name: a gateway request with the five team settings is allowed
     user: team
     operation: CREATE
     object:
@@ -70,11 +70,12 @@ cases:
       spec:
         templateRef: { name: api-gateway, namespace: mto-api-gateways }
         parameters:
-          - { name: version, value: "1.0.0" }
+          - { name: version, value: "1.4.0" }
           - { name: claimHeaders, value: "client_id=x-client" }
           - { name: correlationId, value: "on" }
           - { name: accessLog, value: envoy }
           - { name: traceHeaders, value: x-client }
+          - { name: callerHeaders, value: "off" }
     want: allowed
   - name: a gateway request with replicas is refused
     user: team

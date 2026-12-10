@@ -53,7 +53,7 @@ such as namespaces (T11, observed on kind with the Multi-Tenant Operator
   ClusterRole of the bootstrap chart, labelled `aggregate-to-edit` and
   `aggregate-to-admin`. Without it, no tenant user may create one (T11).
 - **The request has no security parameter:** a team sets the required
-  `version` (ADR-0015) and may set four optional, non-security settings,
+  `version` (ADR-0015) and may set five optional, non-security settings,
   validated by the child (ADR-0012); every other parameter of `api-gateway`
   is a `disableOverride` default.
 - **The request renders the gateway, not its policy:** the `Gateway`, its
