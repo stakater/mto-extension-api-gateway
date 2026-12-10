@@ -41,7 +41,8 @@ lab, and [`test-cluster.md`](test-cluster.md) works on the test cluster.
 | 3 | G.8, G.28, G.7 | all of admission, versions and lifecycle |
 | 4 | G.18 (the full entry point, version `1.2.0`: shared hosts and internal hosts through the router's reencrypt `Route`s), G.27 (stable issuer keys: a runbook and a live check, no chart change) | share a front-door host with other tenants, split by path, keep an API's internal host on the cluster router, and import a realm or change its key with no refused call |
 | 5 | G.32 | get its gateway on a shared cluster, with the chart for its tenant only, while other teams keep their own gateways |
-| 6 | G.34, G.35 | send its backends only the headers its per-API gateway sent, and get an internal host for each API with no change to the platform values |
+| 6 | G.35 | get an internal host for each API with no change to the platform values |
+| 7 | G.34, G.37 | turn off the caller headers its per-API gateway did not send (a team setting), and keep the access log its per-API gateway wrote (a platform default, no team setting) |
 
 Drop 1 already has the parts of G.8 and G.28 it needs: the required `version`
 (only `1.0.0`) and the admission policy for requests. Migration (G.9), the
@@ -544,27 +545,40 @@ another server, the call fails and that server gets no request. Today's
 charts have the same gap: no `subjectAltNames`, and no admission. Kept in
 the backlog on 2026-12-07: the first chart ships without it.
 
-**Story G.34 — The platform can turn the caller headers off** 📝 *Draft*
+**Story G.34 — A team can turn the caller headers off** 📝 *Draft*
 
-As a platform team whose backends don't read `x-sub` and `x-roles`, I want to
-turn those two headers off, so that a backend gets the same headers from its
-tenant gateway as from its per-API gateway today (G.9).
+As an API team whose backends don't read `x-sub` and `x-roles`, I want to
+turn those two headers off on my gateway request, so that a backend gets the
+same headers from its tenant gateway as from its per-API gateway today (G.9).
+Today each API's chart chooses them: some backends get them, some don't. So
+it is a team setting, not a platform value.
 
-Done: a platform value turns off the two headers that the gateway sets from
-the token (`auth.headers.caller`, `auth.headers.roles`); they stay on by
-default, so nothing changes for a platform that keeps them. Off, the gateway
-sets neither header, and its header filter still removes the caller's copies
-of both names before the token check, so a backend that trusts one later
-never gets a forged copy. The names stay reserved: a claim header still
-can't map to them (ADR-0012). The API rule still requires `azp` (ADR-0005).
-The claim headers, the correlation ID and the rate limit don't change: the
-rate limit reads the roles from the token, not from `x-roles`. ADR-0003,
-ADR-0012 and the design say the two headers are a platform choice. Render:
-with the value off, no `outputClaimToHeaders` entry for the two names, both
-names still in the header filter, and a mutation that drops them from the
-filter fails. Live: with the headers off, a caller that sends `x-sub` and
-`x-roles` gets `200`, the echo backend reports neither, and a mapped claim
-header is still set from the token. Satisfies **AC-AUTH-4** and
+Done: a fifth team setting on the gateway request (ADR-0012),
+`callerHeaders: "on"` or `"off"`, turns off the two headers that the gateway
+sets from the token (`auth.headers.caller`, `auth.headers.roles`). They stay
+on by default, so nothing changes for a team that does not set it. `off`
+needs template version `1.4.0` (ADR-0015): on an older version it is
+refused, with a reason that names `1.4.0` and the version in use, and the
+headers stay on. Any value but `on` or `off` is refused. Off, the gateway
+sets neither header, and its `RequestAuthentication` has no
+`outputClaimToHeaders` entry for them (no such key when no claim header is
+left). Its header filter still removes the caller's copies of both names,
+in both spellings, before the token check, so a backend that trusts one
+later never gets a forged copy. The names stay reserved: a claim header
+still can't map to them (ADR-0012). The API rule still requires `azp`
+(ADR-0005). The claim headers, the correlation ID and the rate limit don't
+change: the rate limit reads the roles from the token, not from `x-roles`.
+The status lists `callerHeaders: off`. With no `callerHeaders`, `1.4.0`
+renders as `1.3.0`, but the version label. ADR-0003, ADR-0012 and the design
+say the two headers are on unless the team turns them off. Render: check
+`callerheaders` (with the setting off, no `outputClaimToHeaders` entry for
+the two names, and no key with no claim header; both names still in the
+header filter; every other object as with the setting on; `off` refused on
+`1.3.0`; `1.4.0` without the setting is `1.3.0` but the version; a mutation
+per guard). Live: with the headers off, a caller with a valid token that
+also sends `x-sub` and `x-roles` gets `200`, the echo backend reports
+neither, and a mapped claim header is still set from the token; with the
+headers on, both come from the token as before. Satisfies **AC-AUTH-4** and
 **AC-KNOB-3**, both amended for the headers off.
 
 **Story G.35 — An API gets its internal host without a grant** 📝 *Draft*
@@ -637,6 +651,32 @@ tenant below `1.3.0`, or with no gateway, is refused from the start, and
 nothing moves when that tenant moves to `1.3.0`; a mutation per guard
 fails. Live: an API whose automatic host is the OpenShift console's is
 refused, and the console's `Route` can be deleted and made again.
+
+**Story G.37 — The platform sets a default access log** 📝 *Draft*
+
+As a platform team whose per-API gateways write an access log to one
+provider when an API sets nothing, I want one platform value for that
+default, so that every API keeps its access log when it moves to its tenant
+gateway (G.9), with no setting per team.
+
+Done: the platform value `telemetry.defaultAccessLog`, empty by default,
+names a provider of `telemetry.accessLogProviders`; the install fails when
+it names one that is not in that list. A tenant whose gateway request is on
+template version `1.4.0` (ADR-0015) and sets no `accessLog` gets the default:
+the gateway's `Telemetry` names that provider, and the status says
+`accessLog: <provider> (platform default)`. `accessLog: "off"` turns it off:
+no `accessLogging`, and no `Telemetry` when nothing else needs one. A
+provider of the list picks that one. A refused `accessLog` gets the default,
+as a refused setting gets its default (ADR-0012). Below `1.4.0`, nothing
+changes: no default. With the value empty, `1.4.0` renders as `1.3.0`, but
+the version label. The access log is not a security setting: the team may
+turn it off (ADR-0012). Render: check `defaultlog` (the `Telemetry` and the
+status of a request with no `accessLog`, with `off`, with a provider, and
+on `1.3.0`; the install that names a provider not in the list fails; a
+mutation per guard). Live: with `telemetry.defaultAccessLog: envoy`, a
+request on `1.4.0` with no `accessLog` gets a `Telemetry` with `envoy`, and a
+call is a line in the gateway pod's log; with `accessLog: "off"` the call is
+not. Satisfies **AC-KNOB-4**.
 
 ---
 
