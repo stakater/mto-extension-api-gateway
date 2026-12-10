@@ -192,11 +192,12 @@ preflight:
 
 # The versions of the extension's templates that teams may name in the
 # required `version` parameter of their gateway request (ADR-0015). This
-# release ships 1.0.0, 1.1.0, 1.2.0 and 1.3.0 (1.1.0 adds the label
+# release ships 1.0.0 to 1.4.0 (1.1.0 adds the label
 # api-gateway.stakater.com/version to every object a tenant's version
 # renders; 1.2.0 adds the entry point: shared-host prefixes and internal
 # hosts; 1.3.0 adds automatic internal hosts, with
-# gateway.automaticInternalHosts). Empty: every version the release ships. A
+# gateway.automaticInternalHosts; 1.4.0 adds the team's callerHeaders and
+# telemetry.defaultAccessLog). Empty: every version the release ships. A
 # list allows only those.
 # The preflight refuses an install that removes a version a gateway request
 # still names, and names the tenant.
@@ -338,6 +339,15 @@ telemetry:
   # an extension provider in the mesh configuration (Istio's default is
   # "envoy"). Empty: no team may turn on an access log.
   accessLogProviders: []
+  # The access log of a gateway whose request is on version 1.4.0 or later
+  # and sets no accessLog (story G.37), as today's per-API gateways log by
+  # default: one of accessLogProviders. A team's accessLog "off" turns it
+  # off, and a provider of the list replaces it. Empty: no default. The
+  # default log renders the gateway's Telemetry, so with tracing on that
+  # gateway also gets the sampling rate below, as one telemetry switch does
+  # in today's per-API charts; "off" then removes both (unless the team's
+  # traceHeaders keep the Telemetry).
+  defaultAccessLog: ""
   tracing:
     # Whether the mesh has a tracing provider. Only then may a team set
     # traceHeaders, and its gateway's Telemetry sets the sampling rate.

@@ -35,12 +35,12 @@ One Helm chart, rendered once per cluster, and Template Operator v2 objects
 |---|---|---|
 | `mto-extension-api-gateway-bootstrap` | once per cluster, by Helm, in the platform's namespace `mto-api-gateways` | the parent `Template` and `TemplateInstance`, the child Template `api-gateway-policy` (one per version the release ships, `api-gateway-policy-v1-0-0`, ADR-0015), the token floor and default deny in the Istio root namespace (ADR-0004), the rate limit service (ADR-0003), the admission policies (ADR-0008) |
 | The parent `TemplateInstance` | by the chart | the team-facing **`api-gateway` and `api` Templates**, the skipped-tenants ConfigMap, and **one child `TemplateInstance` per tenant that has a gateway** (ADR-0013) |
-| A `TemplateInstance` of `api-gateway` | by the team, in the tenant namespace where its gateway should run; the required `version` (ADR-0015) and four optional team settings, none a security setting (ADR-0012) | **in its own namespace**: `Gateway` `mto-api-gateway`, its settings ConfigMap, its certificates, from version `1.2.0` the router's reencrypt `Route`s for the tenant's shared-host prefixes and internal hosts (ADR-0009; from `1.3.0` also the automatic internal hosts of its APIs, G.35), and the request's status ConfigMap |
+| A `TemplateInstance` of `api-gateway` | by the team, in the tenant namespace where its gateway should run; the required `version` (ADR-0015) and five optional team settings, none a security setting (ADR-0012) | **in its own namespace**: `Gateway` `mto-api-gateway`, its settings ConfigMap, its certificates, from version `1.2.0` the router's reencrypt `Route`s for the tenant's shared-host prefixes and internal hosts (ADR-0009; from `1.3.0` also the automatic internal hosts of its APIs, G.35), and the request's status ConfigMap |
 | A `TemplateInstance` of `api` | by the team, one per API, in the backend's namespace; checked parameters (ADR-0005) | **in its own namespace**: the API's `HTTPRoute` `api.<api>` and its status ConfigMap `api.<api>` |
 | A tenant's child `TemplateInstance` | by the parent, in `mto-api-gateways` | the tenant's gateway policy: `RequestAuthentication`, the platform's `EnvoyFilter`s, `Telemetry`; **per API route** the allowed-API rule (in the gateway's namespace) and the backend lock (in the route's namespace); the tenant's status ConfigMap `mto-api-gateway-apis` |
 
 **How the request stays trusted.** A team writes only the `TemplateInstance`'s
-namespace, name, its version (§13) and its four settings (§8). Every other
+namespace, name, its version (§13) and its five settings (§8). Every other
 parameter of `api-gateway` is a `disableOverride` default that the parent sets and keeps current (T2):
 
 - `tenantOf` — namespace → tenant, from the label `stakater.com/tenant` (T1),
@@ -55,7 +55,7 @@ parameter of `api-gateway` is a `disableOverride` default that the parent sets a
   automatic internal hosts of the tenant's served APIs, G.35), and the
   platform's gateway settings.
 
-The parent reads the four settings from the owner request's
+The parent reads the five settings from the owner request's
 `spec.parameters` and checks them; the tenant's child gets the valid ones and
 the refused ones with the reason (ADR-0012, ADR-0013). The team render does
 not read them. The `api` Template gets the same platform
@@ -300,12 +300,12 @@ spec:
 
 | Kind | Name | What it does |
 |---|---|---|
-| `RequestAuthentication` | `mto-api-gateway-jwt` | targets the `Gateway`: one rule per issuer that the tenant or one of its APIs uses, with its audiences (ADR-0004), token only from `Authorization` (M15); claim headers `x-sub` (`azp`), `x-roles` (`allowed_apis`) and the team's extras (ADR-0012) |
+| `RequestAuthentication` | `mto-api-gateway-jwt` | targets the `Gateway`: one rule per issuer that the tenant or one of its APIs uses, with its audiences (ADR-0004), token only from `Authorization` (M15); claim headers `x-sub` (`azp`), `x-roles` (`allowed_apis`; both unless the team sets `callerHeaders: "off"`, from `1.4.0`, then only the team's extras, and no `outputClaimToHeaders` key when there are none) and the team's extras (ADR-0012) |
 | `EnvoyFilter` | `mto-api-gateway-strip-headers` | removes the caller's copies of every claim header (the platform's and the team's), their underscore variants, and the names in `headers.removed`, before `jwt_authn`; never `authorization`, `host` or another header the gateway needs (ADR-0003) |
 | `AuthorizationPolicy` | `mto-api-gateway-ratelimit-<tenant>`, in the rate limit service's namespace | with the rate limit on: `ALLOW` on port 8081 for the exact identity of this tenant's gateway, `<trust domain>/ns/<gateway namespace>/sa/mto-api-gateway-istio`. Never a wildcard namespace: a tenant can make a service account of that name in any of its namespaces |
 | `EnvoyFilter` | `mto-api-gateway-ratelimit` | Envoy's rate limit filter before `router`, and virtual-host actions with no name (M14): one entry per API, matched on the API's host and path, with the descriptors `tenant`, `api`, `tier` (the caller's highest tier role for the API, by exact text; the lowest when none, ADR-0003, M20), `azp` (M18) |
 | `EnvoyFilter` | `mto-api-gateway-correlation-id` | only with the knob: the platform's correlation header from `x-request-id` when the caller sent none |
-| `Telemetry` | `mto-api-gateway-telemetry` | only with the knobs: an access log provider from the platform's list; trace tags for the correlation header and every claim header, as today, plus the team's extra trace headers; and, when the platform configures tracing, the platform's sampling rate (default 100 %, as today, ADR-0012) |
+| `Telemetry` | `mto-api-gateway-telemetry` | only with the knobs: an access log provider from the platform's list (from `1.4.0`, with no `accessLog` or a refused one, the platform's default, `telemetry.defaultAccessLog`; `"off"` gives none); trace tags for the correlation header and every claim header, as today, plus the team's extra trace headers; and, when the platform configures tracing, the platform's sampling rate (default 100 %, as today, ADR-0012) |
 | `PodMonitor` | `mto-api-gateway` | the gateway pods' metrics: the port `metrics`, `/stats/prometheus`, every `monitoring.podMonitor.interval` (M23); only when `monitoring.podMonitor.enabled`, as today |
 | `ConfigMap` | `mto-api-gateway-apis` | the tenant's APIs, routes that are not APIs, conflicts, refused knobs (§7) |
 
@@ -320,8 +320,8 @@ spec:
       audiences: [apis]
       fromHeaders: [{ name: Authorization, prefix: "Bearer " }]
       outputClaimToHeaders:
-        - { header: x-sub, claim: azp }
-        - { header: x-roles, claim: allowed_apis }
+        - { header: x-sub, claim: azp }               # not with callerHeaders: "off" (1.4.0)
+        - { header: x-roles, claim: allowed_apis }    # not with callerHeaders: "off" (1.4.0)
         - { header: x-client, claim: client_id }       # team extra (ADR-0012)
 ---
 apiVersion: networking.istio.io/v1alpha3
@@ -424,7 +424,8 @@ spec:
 With the correlation-ID knob on, a third filter merges into the route
 configuration (`request_headers_to_add`: the platform's header from
 `%REQ(X-REQUEST-ID)%`, `ADD_IF_ABSENT`). With the telemetry knobs on, a
-`Telemetry` selects the gateway's pods with the chosen access log provider,
+`Telemetry` selects the gateway's pods with the chosen access log provider
+(from `1.4.0`, the platform's default when the team chose none),
 the correlation header and every claim header as custom tags (as today) plus
 the extra trace headers, and
 `randomSamplingPercentage: <telemetry.tracing.samplingPercentage>`. A
@@ -622,7 +623,7 @@ Every request on a tenant gateway passes, in order:
    to an API, the allowed-APIs claim names that API (closed), and `azp` is
    present. Otherwise the default deny: `403`, also for a path or method that
    no API serves (today's gateways answer `404` there).
-1. **Headers:** `x-sub`, `x-roles` and the team's extras set from the token.
+1. **Headers:** `x-sub`, `x-roles` and the team's extras set from the token. The team can turn `x-sub` and `x-roles` off (`callerHeaders`, from `1.4.0`); the header filter still removes the caller's copies, and the API rule and the rate limit do not change.
 1. **Rate limit** (platform filter): the caller's tier limit, counted per
    tenant, API and caller. Otherwise `429`.
 1. **Backend lock** (waypoint): a call through the backend's Service from
@@ -739,7 +740,7 @@ The tenant's child renders `mto-api-gateway-apis` in the gateway's namespace:
 | `idleWaypoints` | a waypoint kept because the namespace's label still names it, though no locked API is left there (ADR-0007, G.4) |
 | `unlocked` | APIs whose team turned the backend lock off, and refused `"off"` settings with the reason (ADR-0007, G.4) |
 | `unattached` | API routes the gateway didn't accept, or whose references don't resolve, with the reason and message from the route's status (G.6) |
-| `settings`, `refusedSettings` | the settings in effect, and each refused value with the reason (ADR-0012) |
+| `settings`, `refusedSettings` | the settings in effect (with the headers off, the line `callerHeaders: off`; with the platform's default access log, `accessLog: envoy (platform default)`, the provider's name in place of `envoy`), and each refused value with the reason (ADR-0012) |
 
 The child reads the tenant's `HTTPRoute`s and `Service`s with a
 `namespaceSelector` on the tenant label (T7), and keeps only objects in the
@@ -814,14 +815,16 @@ spec:
     - { name: correlationId, value: "on" }
     - { name: accessLog,     value: json-default }
     - { name: traceHeaders,  value: x-transaction-id }
+    - { name: callerHeaders, value: "off" }   # from 1.4.0; default "on"
 ```
 
 | Parameter | Effect | Limits |
 |---|---|---|
-| `claimHeaders` | more claim headers for the backend, added to `x-sub` and `x-roles`; a claim missing from a token sets no header | ≤ 5; no name in `headers.refusedTargets` |
+| `claimHeaders` | more claim headers for the backend, added to `x-sub` and `x-roles` (or alone, with `callerHeaders` off); a claim missing from a token sets no header | ≤ 5; no name in `headers.refusedTargets` |
 | `correlationId` | the platform's correlation header from `x-request-id`, when the caller sent none | `on` or `off` |
-| `accessLog` | an access log provider for the gateway | from the platform's list |
+| `accessLog` | an access log provider for the gateway, or `off`; from `1.4.0`, with none set, the platform's default (`telemetry.defaultAccessLog`) | from the platform's list |
 | `traceHeaders` | request headers recorded on the gateway's traces | ≤ 5; only when the platform configures tracing |
+| `callerHeaders` | `on` (default): the gateway sets `x-sub` and `x-roles` from the token. `off`: it sets neither. The header filter still removes the caller's copies of both names, both names stay reserved, and the API rule and the rate limit do not change | `on` or `off`; `off` needs version `1.4.0` or later, and on an older version it is refused (`off needs version 1.4.0 or later of the gateway; it uses 1.3.0, so the gateway still sets the caller and roles headers`) and the headers stay on |
 
 ## 9. Health and preflight
 
@@ -945,11 +948,11 @@ spec:
 The first proposal (a gateway chart published as a Template, one
 `TemplateInstance` per API with a few parameters) set the goals this design
 keeps: one chart owned by the platform, no switch for the token check, the
-API rule or the headers, a derived allowed-API rule, one upgrade for all. It differs in four places:
+API rule or the header filter, a derived allowed-API rule, one upgrade for all. It differs in four places:
 
 | First proposal | This design | Why |
 |---|---|---|
-| a `TemplateInstance` per API, with parameters, that renders a gateway | a `TemplateInstance` of `api` per API, with checked parameters, that renders only the route; one `TemplateInstance` per tenant for the gateway, with four validated, non-security parameters | the team asks for everything with a `TemplateInstance`; the API rule is derived from the rendered route; admission refuses `valueFrom` (ADR-0002, ADR-0005, ADR-0012) |
+| a `TemplateInstance` per API, with parameters, that renders a gateway | a `TemplateInstance` of `api` per API, with checked parameters, that renders only the route; one `TemplateInstance` per tenant for the gateway, with five validated, non-security parameters | the team asks for everything with a `TemplateInstance`; the API rule is derived from the rendered route; admission refuses `valueFrom` (ADR-0002, ADR-0005, ADR-0012) |
 | one gateway per API | one gateway per tenant, only when the team asks | fewer idle pods, one place for the baseline (ADR-0002) |
 | hand-written `EnvoyFilter`s per team, with Lua | Istio policies, and three platform-owned, tested `EnvoyFilter`s with no Lua | supported APIs for the auth path; tested filters (ADR-0003) |
 | `api-<name>-consumer-*` | `api.<tenant>.<api>`, closed | no collision across tenants, no wildcard (ADR-0006) |
@@ -1116,6 +1119,14 @@ spec:
 | Roll back | team | the previous version back | that tenant's objects re-render from it |
 | Next release | Stakater, then platform | a chart that drops `1.0.0` | the install is refused while a gateway request names `1.0.0`; the error names the tenant |
 | Narrow | platform | remove a version from `versions.allowed` | refused while a gateway request names it; the error names the tenant |
+
+The release ships `1.0.0`, `1.1.0`, `1.2.0`, `1.3.0` and `1.4.0` (child
+Template `api-gateway-policy-v1-4-0`). Version `1.4.0` adds the team setting
+`callerHeaders: "off"` (G.34) and the platform's default access log, the value
+`telemetry.defaultAccessLog` (G.37). With no `callerHeaders: "off"` in the
+request and no `telemetry.defaultAccessLog` in the platform values, `1.4.0`
+renders as `1.3.0`, but for the version label. Older versions render as
+before. A team moves when it sets `version: "1.4.0"`.
 
 Admission refuses a gateway request with no `version`, or with a version not in
 `versions.allowed`, so a wrong version never reaches Template Operator and

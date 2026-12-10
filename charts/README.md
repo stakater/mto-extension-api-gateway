@@ -17,7 +17,9 @@ admission, versions and lifecycle. Drop 4 adds the full entry point on
 OpenShift, in version `1.2.0`: hosts that several tenants share, split by
 path, and internal hosts on the cluster router (story G.18). Drop 6 adds,
 in version `1.3.0`, an automatic internal host for each API (story G.35, in
-progress). The roadmap (`../docs/roadmap.md`) lists what comes next.
+progress). Drop 7 adds, in version `1.4.0`, the team setting `callerHeaders`
+to turn `x-sub` and `x-roles` off (story G.34) and the platform's default
+access log (story G.37). The roadmap (`../docs/roadmap.md`) lists what comes next.
 
 ## Requirements
 
@@ -56,12 +58,13 @@ platform namespace mto-api-gateways
     ConfigMap mto-extension-api-gateway-skipped-tenants  what was skipped or refused, and why
     ConfigMap mto-api-gateway-auto-hosts  with gateway.automaticInternalHosts: host -> the API that holds it
   Template api-gateway-policy-v1-0-0      the tenant's token check and API rules, one per
-  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0 to 1.3.0)
+  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0 to 1.4.0)
   Template api-gateway-policy-v1-2-0
   Template api-gateway-policy-v1-3-0
+  Template api-gateway-policy-v1-4-0
 
 the gateway namespace of a tenant, e.g. team-a-gw
-  TemplateInstance api-gateway            the team's request: version 1.0.0, 1.1.0, 1.2.0 or 1.3.0
+  TemplateInstance api-gateway            the team's request: version 1.0.0, 1.1.0, 1.2.0, 1.3.0 or 1.4.0
     Gateway mto-api-gateway               listener "tenant": *.<tenant>.<baseDomain>
                                           listener "extra-<n>": each granted host name
                                           listener "entry" (1.2.0): no host name, for the router
@@ -75,6 +78,7 @@ the gateway namespace of a tenant, e.g. team-a-gw
   from the tenant's policy:
     RequestAuthentication mto-api-gateway-jwt    the token only from Authorization;
                                                  sets x-sub and x-roles from the token
+                                                 (not with callerHeaders off, 1.4.0)
     EnvoyFilter mto-api-gateway-strip-headers    removes a caller's own x-sub and x-roles
     AuthorizationPolicy api.<api>                one ALLOW per API
     Route mto-api-route-<hash>                   one passthrough Route per API host (entryPoint)
@@ -98,7 +102,7 @@ does not ship its version. A version the release ships but the platform took
 out of `versions.allowed` keeps the gateway, and the ConfigMap
 `mto-api-gateway-versions` tells the team to move. Admission refuses a new
 request, or a change, with a version not in `versions.allowed`, and a request
-that sets any parameter other than `version` and the four team settings.
+that sets any parameter other than `version` and the five team settings.
 
 **An API.** Its URL is `https://<api>.<tenant>.<baseDomain><path>`, or a host
 the tenant has. From version `1.2.0`, it may also be on a shared host, with
@@ -132,7 +136,7 @@ read `mto-api-gateway-status.<request>` and `api.<api>` in the same
 namespaces.
 The [team guide](../docs/team-guide.md) shows each step on a live cluster.
 
-The gateway request may also set four team settings (ADR-0012). The parent
+The gateway request may also set five team settings (ADR-0012). The parent
 checks them on the tenant's owner request; the gateway uses the valid ones,
 and `mto-api-gateway-apis` in the gateway's namespace lists the refused ones
 with the reason (`refusedSettings`).
@@ -142,8 +146,23 @@ with the reason (`refusedSettings`).
 - `correlationId`: `on` or `off`. With `on`, the gateway sets the platform's
   correlation header from its request id when the caller sent none.
 - `accessLog`: a provider from `telemetry.accessLogProviders`, or `off`.
+  From version `1.4.0`, with no value (or a refused one), the gateway uses
+  `telemetry.defaultAccessLog`; `settings` then says
+  `accessLog: envoy (platform default)`, with the provider's name. Below
+  `1.4.0` there is no default.
 - `traceHeaders`: `header,…`, at most 5, recorded on the gateway's traces.
   Only when the platform has tracing (`telemetry.tracing.enabled`).
+- `callerHeaders`: `on` (default) or `off`. With `off`, the gateway sets
+  neither `x-sub` nor `x-roles` from the token, and the `RequestAuthentication`
+  keeps only the team's claim headers in `outputClaimToHeaders` (no such key
+  when there is none). The header filter still removes the caller's copies of
+  both names, in both spellings; both names stay reserved; the API rule still
+  requires `azp`; the rate limit reads the roles from the token. `settings`
+  then has the line `callerHeaders: off`. `off` needs version `1.4.0` or
+  later; on an older version it is refused with `off needs version 1.4.0 or
+  later of the gateway; it uses 1.3.0, so the gateway still sets the caller
+  and roles headers` (the version in use in place of 1.3.0), and the headers
+  stay on. Any other value is refused: `"<value>" is not on or off`.
 
 The platform may grant a tenant path prefixes on a shared host
 (`gateway.sharedHosts`) and internal hosts on the cluster router's domain
@@ -294,7 +313,7 @@ also lists:
 | `gateway.autoscaling` | 3 to 5 replicas at 80 % CPU | Applied by Service Mesh to the gateway Deployment. `minReplicas` is at least 2. |
 | `gateway.podDisruptionBudget.minAvailable` | `1` | Must be below `minReplicas`, so a node drain can evict a gateway pod. |
 | `gateway.tls.certManager.issuerRef` | `ClusterIssuer`, no name | With a name, cert-manager issues one Certificate per listener. Without one, provide the Secrets `mto-api-gateway-tls` and `mto-api-gateway-tls-extra-<n>` (`<n>`: the host's place in `gateway.extraHostnames.<tenant>`, from 1). |
-| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0, 1.1.0, 1.2.0 and 1.3.0). The preflight refuses an install that removes a version a request still names. |
+| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0 and 1.4.0). The preflight refuses an install that removes a version a request still names. |
 | `preflight.enabled` / `.image` / `.runAsUser` | `true` / the cluster's `cli` image / empty | A hook `Job` before every install, upgrade and rollback (an Argo CD `PreSync` hook): it fails when a gateway request names a version this install does not allow, and names the tenant. The image needs `sh` and `kubectl`. `runAsUser` only for an image that runs as root outside OpenShift. |
 | `gateway.meshRevision.default` / `.tenants` | empty | The Istio revision of each tenant's gateway (the label `istio.io/rev`), to move the mesh one tenant at a time. Empty: the mesh's default revision. |
 | `istio.rootNamespace` | `istio-system` | Where the token floor and the default deny go. |
@@ -310,6 +329,7 @@ also lists:
 | `headers.removed` | `[]` | More header names the gateway removes from every caller, for example one a team stopped mapping while its backend still trusts it. |
 | `correlationId.header` | `x-correlation-id` | The header a team's `correlationId: on` sets. |
 | `telemetry.accessLogProviders` | `[]` | The access log providers a team may choose; each an extension provider of the mesh. Empty: no access logs. |
+| `telemetry.defaultAccessLog` | `""` | A provider of `telemetry.accessLogProviders`: the access log of a gateway on version `1.4.0` or later whose request sets no `accessLog`, or a refused one. A team's `accessLog: "off"` turns it off. Empty: no default. The install fails when it is set and not in the list (`telemetry.defaultAccessLog <name> is not in telemetry.accessLogProviders [...]`). The default log renders the gateway's `Telemetry`, so with `telemetry.tracing.enabled` that gateway also gets the sampling rate, as one telemetry switch does in today's per-API charts; `off` removes both, unless the team's `traceHeaders` keep the `Telemetry`. |
 | `telemetry.tracing` | off, 100 % | `enabled`: the mesh has a tracing provider, so teams may set `traceHeaders`. `samplingPercentage`: the share of requests a gateway with telemetry traces. |
 | `api.rulePrefix` | `api` | The first part of `api.<tenant>.<api>`. |
 | `api.clusterDomain` | `cluster.local` | The cluster's DNS domain. An API's `externalHost` may not be in it. |
@@ -547,6 +567,8 @@ so `make golden` can't hide a change there:
   changes. With grants, a tenant on 1.0.0 renders as without them, and 1.2.0
   with no grant renders as 1.1.0, but the version. 1.3.0 with
   `gateway.automaticInternalHosts` off renders as 1.2.0, but the version.
+  1.4.0 with no `callerHeaders: "off"` and no `telemetry.defaultAccessLog`
+  renders as 1.3.0, but the version.
 - Preflight: the hook's query runs on crafted requests (`hack/gotpl`, as
   kubectl runs it), and its script runs with the Job's own settings against
   a stub `kubectl`.

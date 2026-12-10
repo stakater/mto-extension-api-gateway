@@ -103,7 +103,7 @@ an API team instantiates once per API.
   and can read through `valueFrom`. Kept in a safer form for the gateway
   itself: one `TemplateInstance` per tenant, with no security parameter (ADR-0002).
   Its goals (one chart, no switch for the token check, the API rule or the
-  headers, a derived allowed-API rule, one upgrade) are kept — see
+  header filter, a derived allowed-API rule, one upgrade) are kept — see
   ADR-0004..0006.
 - **A new operator with an `ApiGateway` CRD.** Rejected: one more component to
   build and run, for objects that already have standard APIs.

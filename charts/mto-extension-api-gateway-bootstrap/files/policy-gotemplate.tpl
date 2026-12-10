@@ -4,15 +4,17 @@
        files/api-check.tpl. It renders, in the gateway's namespace:
          - RequestAuthentication mto-api-gateway-jwt: one rule per issuer the
            tenant or one of its APIs uses; the token only from Authorization;
-           the caller and roles headers, and the team's claim headers
-           (ADR-0012), set from the token;
+           the caller and roles headers (unless the team's callerHeaders is
+           off, from 1.4.0), and the team's claim headers (ADR-0012), set
+           from the token;
          - EnvoyFilter mto-api-gateway-strip-headers: the caller's copies of
            those headers, and of headers.removed, removed before the token
            check, so a claim missing from a token never leaves a forged copy;
          - with the team's correlationId on, EnvoyFilter
            mto-api-gateway-correlation-id: the platform's correlation header
            from the request id, when the caller sent none;
-         - with the team's accessLog or traceHeaders, Telemetry
+         - with an access log (the team's accessLog, or from 1.4.0 the
+           platform's default) or the team's traceHeaders, Telemetry
            mto-api-gateway-telemetry: the access log provider, and, when the
            platform has tracing, its sampling rate and trace tags for the
            correlation header, every claim header and the trace headers;
@@ -55,6 +57,10 @@
        listener with a host name serves get a passthrough Route. Before 1.2.0
        an API has its one host. */ -}}
 {{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
+{{- /* Version 1.4.0 and later (story G.34): a team may turn the caller and
+       roles headers off. Before 1.4.0 the gateway always sets them, whatever
+       the settings say. */ -}}
+{{- $v14 := and $v12 (semverCompare ">=1.4.0" $version) }}
 {{- $label := $p.tenantLabelKey }}
 {{- $allowedClaim := $p.claims.allowedApis }}
 {{- $callerClaim := $p.claims.caller }}
@@ -343,7 +349,14 @@
 {{- $traceHeaders := dig "traceHeaders" list $settings }}
 {{- $correlation := eq (toString (dig "correlationId" false $settings)) "true" }}
 {{- $accessLog := toString (dig "accessLog" "" $settings) }}
+{{- $accessLogDefault := eq (toString (dig "accessLogDefault" false $settings)) "true" }}
+{{- $callerHeaders := or (not $v14) (ne (toString (dig "callerHeaders" true $settings)) "false") }}
 {{- $tracing := eq (toString $p.tracing.enabled) "true" }}
+{{- /* The headers set from the token: the caller and roles headers, unless
+       the team turned them off (story G.34), then the team's claim headers. */ -}}
+{{- $tokenHeaders := list }}
+{{- if $callerHeaders }}{{ $tokenHeaders = list (dict "header" $p.headers.caller "claim" $callerClaim) (dict "header" $p.headers.roles "claim" $allowedClaim) }}{{ end }}
+{{- $tokenHeaders = concat $tokenHeaders $claimHeaders }}
 {{- /* Every header the strip filter removes from callers: the gateway's own,
        every header the team's claimHeaders names (also a refused value's),
        and headers.removed. */ -}}
@@ -384,15 +397,13 @@ spec:
       fromHeaders:
         - name: Authorization
           prefix: "Bearer "
+      {{- if $tokenHeaders }}
       outputClaimToHeaders:
-        - header: {{ $p.headers.caller | quote }}
-          claim: {{ $callerClaim | quote }}
-        - header: {{ $p.headers.roles | quote }}
-          claim: {{ $allowedClaim | quote }}
-        {{- range $c := $claimHeaders }}
+        {{- range $c := $tokenHeaders }}
         - header: {{ $c.header | quote }}
           claim: {{ $c.claim | quote }}
         {{- end }}
+      {{- end }}
     {{- end }}
 ---
 apiVersion: networking.istio.io/v1alpha3
@@ -798,8 +809,9 @@ spec:
 {{- $settingLines = append $settingLines (printf "claimHeaders: %s" (join ", " $pairs)) }}
 {{- end }}
 {{- if $correlation }}{{ $settingLines = append $settingLines (printf "correlationId: on, header %s" $p.correlationHeader) }}{{ end }}
-{{- if $accessLog }}{{ $settingLines = append $settingLines (printf "accessLog: %s" $accessLog) }}{{ end }}
+{{- if $accessLog }}{{ $settingLines = append $settingLines (printf "accessLog: %s%s" $accessLog (ternary " (platform default)" "" $accessLogDefault)) }}{{ end }}
 {{- if $traceHeaders }}{{ $settingLines = append $settingLines (printf "traceHeaders: %s" (join ", " $traceHeaders)) }}{{ end }}
+{{- if not $callerHeaders }}{{ $settingLines = append $settingLines "callerHeaders: off" }}{{ end }}
 {{- $refusedSettingLines := list }}
 {{- range $name, $why := $refusedSettings }}
 {{- $refusedSettingLines = append $refusedSettingLines (printf "%s: %s" $name $why) }}

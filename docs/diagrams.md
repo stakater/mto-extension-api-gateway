@@ -46,7 +46,7 @@ flowchart TB
     parent -->|emits| child
   end
   subgraph tenantns[team-a-dev — a tenant namespace]
-    req[TemplateInstance api-gateway<br/>the team's request, four settings]
+    req[TemplateInstance api-gateway<br/>the team's request, five settings]
     gwA[Gateway mto-api-gateway<br/>*.team-a.apis.example.com, ClusterIP<br/>routes from stakater.com/tenant=team-a]
     podsA[mto-api-gateway-istio pods<br/>autoscaled, gateway label]
     ra[RequestAuthentication mto-api-gateway-jwt<br/>issuer, audience, claim headers]

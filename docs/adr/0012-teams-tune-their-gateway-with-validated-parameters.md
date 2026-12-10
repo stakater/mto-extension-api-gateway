@@ -37,14 +37,14 @@ Template Operator facts (T6, T8, T9):
 
 ## Decision
 
-- **A team sets its settings as four optional parameters of its gateway
+- **A team sets its settings as five optional parameters of its gateway
   request** (`TemplateInstance` of `api-gateway`), as it sets an API's
   parameters on its `api` request: one style for both requests. Beside them,
   the request has only the required `version` (ADR-0015); every other
   parameter of `api-gateway` stays a `disableOverride` default (ADR-0002).
 - **The parent checks them, and the tenant's child applies them.** The parent
   already lists every request and picks the tenant's owner request
-  (ADR-0013). It reads the four values from that request's `spec.parameters`,
+  (ADR-0013). It reads the five values from that request's `spec.parameters`,
   checks each one, and gives the tenant's child only the valid values, with
   the refused ones and the reasons. The child applies the valid values and
   lists each refused one, with the reason, in the tenant's status ConfigMap
@@ -62,11 +62,17 @@ Template Operator facts (T6, T8, T9):
 |---|---|---|---|
 | `claimHeaders` | `claim=header,…`, at most 5 | none | header names lowercase letters, digits and `-`, each once; not a name in the platform's `headers.refusedTargets` (default `authorization`, `host`, `cookie`, `x-request-id`, `x-forwarded-*`, `x-envoy-*`, tracing headers, `content-*` and more), not the caller and roles headers (`x-sub`, `x-roles`), not the correlation header; claim names letters, digits, `_`, `.`, `-` |
 | `correlationId` | `on` or `off` | `off` | the header name is a platform value; the gateway sets it from its request id when the caller sent none, and keeps the caller's value |
-| `accessLog` | a provider name, or `off` | `off` | the name is in the platform's list of access log providers |
+| `accessLog` | a provider name, or `off` | none; from `1.4.0`, the platform's default access log (`telemetry.defaultAccessLog`, empty means none) | the name is in the platform's list of access log providers; a refused value gets the default |
 | `traceHeaders` | `header,…`, at most 5 | none | header names as above; only when the platform configures tracing |
+| `callerHeaders` | `on` or `off` | `on` | `off` needs template version `1.4.0` or later; on an older version it is refused and the headers stay on |
 
-- **Claim headers are added, never replaced.** `x-sub` and `x-roles` always
-  stay. A mapped claim is optional, as today: when a token lacks it, the
+- **Claim headers are added, never replaced.** `x-sub` and `x-roles` stay on
+  unless the team turns them off with `callerHeaders: "off"` (from version
+  `1.4.0`; the gateway then sets neither). The two names stay reserved with
+  the headers off: a `claimHeaders` pair can't target them, and the header
+  filter (ADR-0003) still removes the caller's copies of both. The API rule
+  still requires `azp`, and the rate limit reads the roles from the token.
+  A mapped claim is optional, as today: when a token lacks it, the
   header is not set, and the caller's copy is still removed by the header
   filter (ADR-0003), so it can never be forged. Only `azp` is required in the
   API rule. (Decided on 2026-11-26: an earlier version required every mapped
@@ -76,7 +82,8 @@ Template Operator facts (T6, T8, T9):
   automatically; `traceHeaders` adds the team's other headers.
 - **The trace sampling rate is a platform value, not a setting.** When the
   platform configures tracing (`telemetry.tracing.enabled`) and a team sets
-  `accessLog` or `traceHeaders`, the gateway's `Telemetry` samples
+  `accessLog` or `traceHeaders` (or the platform's default access log
+  applies), the gateway's `Telemetry` samples
   `telemetry.tracing.samplingPercentage` of its requests (default 100 %, as
   today's chart does for each gateway with its telemetry on). A gateway
   without these settings follows the mesh's own rate.

@@ -130,7 +130,7 @@ three pods.
 **New design.** A team asks once for its tenant's gateway, with one
 `TemplateInstance` of `api-gateway` in the tenant namespace where the gateway
 must run. The request has one required parameter, `version` (UC-63), and
-four optional, non-security ones (UC-23, UC-35 to UC-37). Template Operator renders the
+five optional, non-security ones (UC-22, UC-23, UC-35 to UC-37). Template Operator renders the
 `Gateway` `mto-api-gateway` there, and Istio deploys `mto-api-gateway-istio`.
 The listener accepts routes from every namespace of the tenant. Each API is
 then one `api` instance (UC-13 to UC-15). Sources:
@@ -863,19 +863,24 @@ from `allowed_apis`) apply to every tenant gateway. The platform filter
 `mto-api-gateway-strip-headers` removes the caller's copies of every claim
 header, their underscore variants, and the names in `headers.removed`,
 before the token filter. It never removes `authorization` or `host`. Other
-headers pass through. Sources: [design §3.3 and §4](design.md),
+headers pass through. From version `1.4.0`, a team's `callerHeaders: "off"`
+on its gateway request sets neither header, for every API of the tenant
+(G.34, ADR-0012); the filter still removes the caller's copies. Sources:
+[design §3.3 and §4](design.md),
 [ADR-0003](adr/0003-istio-native-policies-and-platform-owned-envoyfilters.md),
 [ADR-0004](adr/0004-security-baseline-is-a-gateway-override.md), AC-AUTH-4.
 
 **What changes.** Callers: nothing. Backends: the same `x-sub` and `x-roles`
 values; `x-roles` carries the list claim base64-encoded, as today
-([design §12](design.md)). API team: nothing to set. Platform team: the
-header names are platform values, the same for every tenant.
+([design §12](design.md)). API team: nothing to set, or `callerHeaders: "off"`
+when today's chart did not forward the claims. Platform team: the header
+names are platform values, the same for every tenant.
 
 ### UC-23 A team claim header
 
 **Status:** Changed. The setting applies to the whole tenant gateway, and
-`x-sub` and `x-roles` are always added too.
+`x-sub` and `x-roles` are added too, unless the team turns them off
+(`callerHeaders: "off"`, `1.4.0`, UC-22).
 
 **Today.** One API maps its own claim to its own header: `client_id` to a
 header with a name that the backend chooses. It maps no

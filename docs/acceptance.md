@@ -128,7 +128,7 @@ fails the check.
 **AC-ISO-9 — A request can't choose its tenant.** *(R+L)* A request in
 `team-a-test` whose own labels say `stakater.com/tenant: team-b` gets a
 listener for `team-a`'s namespaces and `*.team-a.apis.example.com`, never
-team-b's. A request can set only its version and its four settings: every other parameter of
+team-b's. A request can set only its version and its five settings: every other parameter of
 `api-gateway` is `disableOverride`, and an instance that sets one, such as
 `tenantOf`, fails (`OverrideNotAllowed`).
 
@@ -269,7 +269,10 @@ match `api.team-a.orders`); `shop` gets `200`.
 `x-sub: admin`, `x_sub: admin` and `x-roles: api.team-b.billing`; the echo
 backend reports `x-sub` = `shop`, `x-roles` = `shop`'s `allowed_apis` as
 Istio encodes a list claim, and no `x_sub`. A request without the headers
-reports the same values.
+reports the same values. With the team's `callerHeaders` set to `"off"`
+(version `1.4.0`), the echo backend reports neither `x-sub` nor `x-roles` and
+no `x_sub`, with the forged headers sent or not, and a claim header that the
+team mapped is still set from the token.
 
 **AC-AUTH-5 — A route without the annotation serves nothing.** *(L)* Every
 fixture caller is refused on `plain` (`403`); `plain` is listed as "not an
@@ -412,7 +415,19 @@ removed, the request is ready again.
 **AC-KNOB-3 — A setting can't touch the platform's headers.** *(R+L)* After
 any change to `team-a`'s `claimHeaders`, `x-sub` and `x-roles` are still set
 from the token and a caller's copy never reaches the backend; a mapping to
-`x-sub` is refused.
+`x-sub` is refused. With `callerHeaders` set to `"off"` (version `1.4.0`), the
+two headers are not set, a caller's copy still never reaches the backend, and a
+mapping to `x-sub` or `x-roles` is still refused. On version `1.3.0`, `"off"`
+is refused with the reason, and both headers stay set.
+
+**AC-KNOB-4 — The platform's default access log applies, and a team can change
+it.** *(R+L)* With `telemetry.defaultAccessLog` set to `envoy`, a gateway
+request on `1.4.0` with no `accessLog` gets a `Telemetry` with `envoy`, the
+status says `accessLog: envoy (platform default)`, and a call is a line in the
+gateway pod's log. With `accessLog: "off"`, the gateway has no `accessLogging`
+and a call is not in the log; with another provider of the list, the gateway
+uses that one. A refused `accessLog` gets the default, with the refusal
+listed. On `1.3.0`, or with the value empty, nothing changes: no default.
 
 ## Render
 
@@ -433,7 +448,7 @@ test).
 **AC-R-3 — No security knob on the gateway request.** *(R)* The `api-gateway`
 Template declares no team parameter that names the issuer, the audience, the
 allowed-APIs claim, the tiers, the rate limit or the backend lock: its only
-parameters without `disableOverride` are `version` (ADR-0015) and the four
+parameters without `disableOverride` are `version` (ADR-0015) and the five
 settings of ADR-0012. The
 team switches are an API's own rate limit (AC-RL-7) and backend lock
 (AC-ISO-11), set on its `api` instance; no gateway parameter names either.

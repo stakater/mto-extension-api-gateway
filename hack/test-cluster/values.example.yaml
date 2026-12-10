@@ -93,6 +93,10 @@ entryPoint:
 telemetry:
   accessLogProviders: []
   #  - envoy
+  # The access log of a gateway request on 1.4.0 that sets no accessLog: one
+  # of accessLogProviders, as today's per-API charts log by default. Empty:
+  # none.
+  defaultAccessLog: ""
   tracing:
     enabled: false
     samplingPercentage: 100

@@ -34,7 +34,7 @@
 #     products that share Template Operator are not affected.
 #   - mto-api-gateway-requests: a team's request names a version the platform
 #     allows, sets only the parameters its Template offers to teams (a
-#     gateway request: version and the four team settings), each with a value
+#     gateway request: version and the five team settings), each with a value
 #     of 1 to 4096 characters, and never with valueFrom, which would read
 #     objects with Template Operator's rights (T9). Its name is a DNS label.
 #     Checked when the request is made or its spec changes, never when only
@@ -110,8 +110,8 @@ spec:
       message: "a gateway or api request sets every parameter with value; valueFrom is not allowed"
     - expression: "!has(object.spec.parameters) || object.spec.parameters.all(p, has(p.value) && size(p.value) >= 1 && size(p.value) <= 4096)"
       message: "every parameter of a gateway or api request has a value of 1 to 4096 characters; leave out a parameter you don't set"
-    - expression: "object.spec.templateRef.name != 'api-gateway' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in ['version', 'claimHeaders', 'correlationId', 'accessLog', 'traceHeaders'])"
-      message: "a gateway request sets only these parameters: version, claimHeaders, correlationId, accessLog, traceHeaders"
+    - expression: "object.spec.templateRef.name != 'api-gateway' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in ['version', 'claimHeaders', 'correlationId', 'accessLog', 'traceHeaders', 'callerHeaders'])"
+      message: "a gateway request sets only these parameters: version, claimHeaders, correlationId, accessLog, traceHeaders, callerHeaders"
     - expression: "object.spec.templateRef.name != 'api' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in [{{ range $i, $k := $apiParams }}{{ if $i }}, {{ end }}'{{ $k }}'{{ end }}])"
       message: "an api request sets only these parameters: {{ join ", " $apiParams }}"
     - expression: "object.metadata.name.matches('{{ $label }}') && size(object.metadata.name) <= (object.spec.templateRef.name == 'api' ? 46 : 63)"
