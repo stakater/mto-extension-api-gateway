@@ -23,7 +23,8 @@ ISTIO_VERSION=${ISTIO_VERSION:-1.30.8}
 NODE_IMAGE=${NODE_IMAGE:-kindest/node:v1.33.12}
 GATEWAY_API_VERSION=v1.5.1
 CERT_MANAGER_VERSION=v1.20.0
-ISTIO_CHARTS=https://istio-release.storage.googleapis.com/charts
+# Istio moved its charts here; the old storage.googleapis.com bucket refuses anonymous reads (403).
+ISTIO_CHARTS=https://blob.istio.io/istio-release/charts
 TO_IMAGE=${TO_IMAGE:-local/template-operator-v2:lab}
 # One kubeconfig per cluster: a run on another cluster (make live) never repoints the default lab's.
 if [ "$CLUSTER" = api-gw-lab ]; then export KUBECONFIG=$STATE/kubeconfig; else export KUBECONFIG=$STATE/kubeconfig-$CLUSTER; fi
