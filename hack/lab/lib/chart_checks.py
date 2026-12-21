@@ -1121,9 +1121,11 @@ def check_routes():
     instance made holds back the API whose host and path it shares; a missing Service; an ExternalName backend; the
     PodMonitor."""
     apis_cm = lambda key: cm(GW_NS, "mto-api-gateway-apis", key)  # noqa: E731
-    ready = c.kc("get", TI, "api-gateway-policy-team-y", "-n", "mto-api-gateways", "-o",
-                 "jsonpath={.status.conditions[?(@.type=='Ready')].status}", check=False).strip()
-    c.expect("G.3", "the child, which reads the tenant's routes and Services by a namespaceSelector, is Ready", ready, "True")
+    # The check before this one installs the chart again, so the child renders again: wait for Ready, never read once.
+    ready = lambda: c.kc("get", TI, "api-gateway-policy-team-y", "-n", "mto-api-gateways", "-o",  # noqa: E731
+                         "jsonpath={.status.conditions[?(@.type=='Ready')].status}", check=False).strip()
+    c.expect("G.3", "the child, which reads the tenant's routes and Services by a namespaceSelector, is Ready",
+             until(ready, "True"), "True")
     c.expect("G.6", "the gateway's PodMonitor scrapes the metrics port",
              c.kc("get", "podmonitor", "mto-api-gateway", "-n", GW_NS, "-o", "jsonpath={.spec.podMetricsEndpoints[0].port}", check=False).strip(),
              "metrics")
