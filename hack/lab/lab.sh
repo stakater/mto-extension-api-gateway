@@ -3,14 +3,17 @@
 #
 #   lab.sh up      kind cluster, Gateway API, Istio (ambient), the fixture; with TO_SRC, Template Operator
 #   lab.sh test    every check; results in hack/lab/.state/results-<ISTIO_VERSION>.md
+#   lab.sh mto     the Multi-Tenant Operator (Basic edition) with the Template Operator it ships, and the
+#                  fixture's two tenants (mto.sh)
 #   lab.sh chart   install the bootstrap chart and the drop-1 fixture (tenant team-y); needs Template
 #                  Operator and the Multi-Tenant Operator in the cluster
 #   lab.sh chart-test   the drop-1 checks; results in hack/lab/.state/results-<ISTIO_VERSION>-drop1.md
+#   lab.sh dump    the cluster state, to read after a failed run
 #   lab.sh down    delete the cluster
 #
 # Settings (environment): ISTIO_VERSION (1.30.8), CLUSTER (api-gw-lab), TO_SRC (a Template Operator source
 # tree; builds TO_IMAGE from it when the image is missing), TO_IMAGE (local/template-operator-v2:lab),
-# LAB_OFFLINE (set: skip the check that needs internet).
+# MTO_VERSION (1.11.1), LAB_OFFLINE (set: skip the check that needs internet).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -22,7 +25,11 @@ GATEWAY_API_VERSION=v1.5.1
 CERT_MANAGER_VERSION=v1.20.0
 ISTIO_CHARTS=https://istio-release.storage.googleapis.com/charts
 TO_IMAGE=${TO_IMAGE:-local/template-operator-v2:lab}
-export KUBECONFIG=$STATE/kubeconfig
+# One kubeconfig per cluster: a run on another cluster (make live) never repoints the default lab's.
+if [ "$CLUSTER" = api-gw-lab ]; then export KUBECONFIG=$STATE/kubeconfig; else export KUBECONFIG=$STATE/kubeconfig-$CLUSTER; fi
+
+# shellcheck source=mto.sh
+. "$HERE/mto.sh"
 
 say() { printf '\n== %s\n' "$*"; }
 
@@ -75,9 +82,8 @@ load_image() {
 
 template_operator() {
   [ -n "${TO_SRC:-}" ] || { say "Template Operator skipped (set TO_SRC to a Template Operator source tree)"; return; }
-  say "cert-manager $CERT_MANAGER_VERSION and Template Operator ($TO_IMAGE)"
-  kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_VERSION/cert-manager.yaml" >/dev/null
-  kubectl -n cert-manager wait deploy --all --for=condition=Available --timeout=300s >/dev/null
+  cert_manager
+  say "Template Operator ($TO_IMAGE)"
   docker image inspect "$TO_IMAGE" >/dev/null 2>&1 || docker build -q -t "$TO_IMAGE" "$TO_SRC" >/dev/null
   load_image "$TO_IMAGE"
   kubectl kustomize "$TO_SRC/config/default" \
@@ -87,9 +93,31 @@ template_operator() {
   kubectl apply -f "$HERE/to/rbac.yaml" >/dev/null
 }
 
+# The lab's Template Operator: the one the Multi-Tenant Operator ships (lab.sh mto) or the one built from TO_SRC
+# (lab.sh up). Prints "<namespace> <service account>"; fails unless there is exactly one.
+template_operator_sa() {
+  local found
+  found=$(kubectl get deploy -A --field-selector "metadata.name=$TO_DEPLOY" \
+    -o jsonpath='{range .items[*]}{.metadata.namespace} {.spec.template.spec.serviceAccountName}{"\n"}{end}')
+  [ "$(grep -c . <<<"$found")" = 1 ] \
+    || { echo "lab.sh: want one Template Operator, found: ${found:-none} (lab.sh mto, or TO_SRC with lab.sh up)" >&2; return 1; }
+  echo "$found"
+}
+
+# The chart's lab values, $STATE/chart-values.yaml: chart/values.yaml with the issuers' key sets and the lab's
+# Template Operator, which chart_checks.py also acts as (TO_SA).
+values() {
+  python3 "$HERE/lib/tokens.py" keys
+  local to
+  to=$(template_operator_sa)
+  sed -e "s|__JWKS_A__|$(python3 "$HERE/lib/tokens.py" jwks a)|" -e "s|__JWKS_B__|$(python3 "$HERE/lib/tokens.py" jwks b)|" \
+    -e "s|__TO_NAMESPACE__|${to% *}|" -e "s|__TO_SA__|${to#* }|" "$HERE/chart/values.yaml" > "$STATE/chart-values.yaml"
+  export TO_SA="system:serviceaccount:${to% *}:${to#* }"
+}
+
 chart() {
   say "the bootstrap chart and the drop-1 fixture"
-  python3 "$HERE/lib/tokens.py" keys
+  values
   local repo; repo=$(cd "$HERE/../.." && pwd)
   # The lab's hand-written copies of the chart's cluster-wide objects make way for the chart's.
   for o in "authorizationpolicy/mto-api-gateway-token-floor -n istio-system" \
@@ -103,8 +131,6 @@ chart() {
   done
   kubectl get crd podmonitors.monitoring.coreos.com >/dev/null 2>&1 \
     || kubectl apply -f "$HERE/manifests/podmonitor-crd.yaml" >/dev/null
-  sed -e "s|__JWKS_A__|$(python3 "$HERE/lib/tokens.py" jwks a)|" -e "s|__JWKS_B__|$(python3 "$HERE/lib/tokens.py" jwks b)|" \
-    "$HERE/chart/values.yaml" > "$STATE/chart-values.yaml"
   # AC-OPS-4 compares team-y's objects before and after an upgrade from a
   # release without 1.1.0 (drop 2); any other install leaves no snapshot.
   rm -f "$STATE/drop3-before-install.json"
@@ -137,6 +163,20 @@ chart() {
   say "ready: hack/lab/lab.sh chart-test"
 }
 
+# What a failed run leaves to read before make live deletes the lab, as stakater/mto-docs' doc tests dump it.
+dump() {
+  say "the cluster state after a failure"
+  kubectl get pods -A -o wide || true
+  kubectl get tenants.tenantoperator.stakater.com || true
+  kubectl get templateinstances.templates.v2.stakater.com -A -o wide || true
+  kubectl get events -A --field-selector type=Warning --sort-by=.lastTimestamp 2>/dev/null | tail -n 40 || true
+  local ns
+  for ns in $(kubectl get deploy -A --field-selector "metadata.name=$TO_DEPLOY" -o jsonpath='{.items[*].metadata.namespace}' 2>/dev/null); do
+    say "Template Operator log ($ns)"
+    kubectl -n "$ns" logs "deploy/$TO_DEPLOY" --tail=200 || true
+  done
+}
+
 up() {
   mkdir -p "$STATE"
   if ! grep -qx "$CLUSTER" <<< "$(kind get clusters 2>/dev/null)"; then
@@ -155,8 +195,10 @@ up() {
 case "${1:-}" in
   up) up ;;
   test) python3 "$HERE/lib/checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  mto) mto ;;
   chart) chart ;;
-  chart-test) client_config; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  chart-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  dump) dump ;;
   down) kind delete cluster --name "$CLUSTER" ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

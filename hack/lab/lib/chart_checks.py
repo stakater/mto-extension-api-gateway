@@ -248,7 +248,9 @@ def check_second_request():
         delete(TI, API_NS, "extra")
 
 
-TO_SA = "system:serviceaccount:template-operator-v2-system:template-operator-v2-controller-manager"
+# The lab's Template Operator (lab.sh chart-test sets it): the one the Multi-Tenant Operator ships, or the one built
+# from TO_SRC, the default.
+TO_SA = os.environ.get("TO_SA") or "system:serviceaccount:template-operator-v2-system:template-operator-v2-controller-manager"
 
 
 def admission_as(user, manifest):
