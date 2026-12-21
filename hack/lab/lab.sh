@@ -25,6 +25,8 @@ GATEWAY_API_VERSION=v1.5.1
 CERT_MANAGER_VERSION=v1.20.0
 # Istio moved its charts here; the old storage.googleapis.com bucket refuses anonymous reads (403).
 ISTIO_CHARTS=https://blob.istio.io/istio-release/charts
+# Its charts default to registry.istio.io/release, which also refuses anonymous pulls (403); Docker Hub has the same images.
+ISTIO_HUB=${ISTIO_HUB:-docker.io/istio}
 TO_IMAGE=${TO_IMAGE:-local/template-operator-v2:lab}
 # One kubeconfig per cluster: a run on another cluster (make live) never repoints the default lab's.
 if [ "$CLUSTER" = api-gw-lab ]; then export KUBECONFIG=$STATE/kubeconfig; else export KUBECONFIG=$STATE/kubeconfig-$CLUSTER; fi
@@ -39,10 +41,11 @@ istio() {
   helm upgrade --install istio-base base --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" \
     -n istio-system --create-namespace --wait >/dev/null
   helm upgrade --install istiod istiod --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system \
-    --set profile=ambient --set pilot.env.PILOT_JWT_PUB_KEY_REFRESH_INTERVAL=3m --wait >/dev/null
+    --set profile=ambient --set global.hub="$ISTIO_HUB" --set pilot.env.PILOT_JWT_PUB_KEY_REFRESH_INTERVAL=3m --wait >/dev/null
   helm upgrade --install istio-cni cni --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system \
-    --set profile=ambient --wait >/dev/null
-  helm upgrade --install ztunnel ztunnel --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system --wait >/dev/null
+    --set profile=ambient --set global.hub="$ISTIO_HUB" --wait >/dev/null
+  helm upgrade --install ztunnel ztunnel --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system \
+    --set hub="$ISTIO_HUB" --wait >/dev/null
 }
 
 # The lab's client.py, in the ConfigMap the client pods mount; the kubelet
