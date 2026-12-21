@@ -36,16 +36,22 @@ if [ "$CLUSTER" = api-gw-lab ]; then export KUBECONFIG=$STATE/kubeconfig; else e
 
 say() { printf '\n== %s\n' "$*"; }
 
+# CPU requests sized for a small node: a GitHub runner has 4 CPUs, and the Multi-Tenant Operator and the
+# Kubernetes control plane already request about 2.7 of them. Istio's defaults (istiod 500m, each gateway and
+# waypoint pod 100m) left the gateways and waypoints Pending ("Insufficient cpu"). Requests only place pods;
+# no check reads them.
 istio() {
   say "Istio $ISTIO_VERSION, ambient, key reload 3 minutes"
   helm upgrade --install istio-base base --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" \
     -n istio-system --create-namespace --wait >/dev/null
   helm upgrade --install istiod istiod --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system \
-    --set profile=ambient --set global.hub="$ISTIO_HUB" --set pilot.env.PILOT_JWT_PUB_KEY_REFRESH_INTERVAL=3m --wait >/dev/null
+    --set profile=ambient --set global.hub="$ISTIO_HUB" --set pilot.env.PILOT_JWT_PUB_KEY_REFRESH_INTERVAL=3m \
+    --set resources.requests.cpu=50m --set global.proxy.resources.requests.cpu=10m \
+    --set global.waypoint.resources.requests.cpu=10m --wait >/dev/null
   helm upgrade --install istio-cni cni --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system \
-    --set profile=ambient --set global.hub="$ISTIO_HUB" --wait >/dev/null
+    --set profile=ambient --set global.hub="$ISTIO_HUB" --set resources.requests.cpu=20m --wait >/dev/null
   helm upgrade --install ztunnel ztunnel --repo "$ISTIO_CHARTS" --version "$ISTIO_VERSION" -n istio-system \
-    --set hub="$ISTIO_HUB" --wait >/dev/null
+    --set hub="$ISTIO_HUB" --set resources.requests.cpu=50m --wait >/dev/null
 }
 
 # The lab's client.py, in the ConfigMap the client pods mount; the kubelet

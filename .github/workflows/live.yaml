@@ -86,3 +86,5 @@ jobs:
             hack/lab/.state/versions.md
             hack/lab/.state/live.log
           if-no-files-found: warn
+          # The results are under hack/lab/.state; upload-artifact v4 skips hidden folders unless told.
+          include-hidden-files: true
