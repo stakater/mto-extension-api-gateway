@@ -50,6 +50,7 @@ fix is only done when a regression test pins the behaviour it fixed.
 | Adversarial review | multi-agent verification | `/code-review`: independent finders → cross-verified findings | the review flow; a code owner's approval |
 | The checks check | mutation testing | every guard in `hack/check_method.py` has a test that fails without it | `make test`, in CI |
 | Public repo hygiene | — | no customer name, host, cluster or realm in any file | review; `CLAUDE.md` rule |
+| Tests run only approved images | supply-chain hygiene | every image the lab and the tests name is on Stakater's approved list by digest, on the platform list, or has a dated row in [`test-images.md`](test-images.md) | `make method`: `check_images.py` fails on any other image, on a row past its date or more than 90 days ahead, on a row no file needs, and on a scan that finds no image; the approved list is read at the commit `hack/hardened-images.env` pins |
 | Honesty | — | "not verified" beats a confident guess | review |
 
 ### Known enforcement gaps (tracked, not hidden)
@@ -116,6 +117,7 @@ regression tests rather than personas signing off.
 make verify   # lint + links + method + test (+ charts on the code branch, from G.1): the Definition of Done gate
 make method   # roadmap, planning docs and ADR rules only
 python3 hack/check_method.py adr-diff --base origin/main   # what CI runs on a PR
+python3 hack/check_images.py   # the images the tests name (test-images.md); make method runs it too
 ```
 
 ## When a product changes
