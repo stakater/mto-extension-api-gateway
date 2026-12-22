@@ -13,7 +13,7 @@ lint: ## markdownlint with .markdownlint.yaml
 links: ## every relative Markdown link resolves
 	$(PYTHON) hack/check_method.py links
 
-method: ## roadmap, planning-doc and ADR rules
+method: ## roadmap, planning-doc and ADR rules; a test or a dated exemption per scenario
 	$(PYTHON) hack/check_method.py repo
 
 test: ## tests for the method checks themselves

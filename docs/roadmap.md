@@ -824,9 +824,11 @@ forgotten.
 Done: `make method` fails when a scenario id in `acceptance.md` is cited by
 no render check, no lab check and no OpenShift check, and is not in
 `docs/test-exemptions.md` with a story and an expiry date at most 90 days
-ahead. The first list holds the scenarios with no live test today: AC-ISO-1,
-AC-ISO-3, AC-ISO-4, AC-ISO-8, AC-ISO-9, AC-ISO-14, AC-AUTH-12, AC-OPS-1,
-AC-OPS-3, AC-MIG-2, AC-MIG-3, AC-MIG-4.
+ahead. The first list holds the 20 scenarios that no test names today:
+AC-ISO-1, AC-ISO-3, AC-ISO-4, AC-ISO-8, AC-ISO-9, AC-ISO-14, AC-AUTH-12,
+AC-OPS-1, AC-OPS-3, AC-OPS-8, AC-MIG-2, AC-MIG-3, AC-MIG-4, AC-LIFE-1,
+AC-LIFE-5, AC-R-1, AC-R-2, AC-R-3, AC-R-4, AC-R-6. Planning:
+[`planning/DX4-test-citations.md`](planning/DX4-test-citations.md).
 
 **Story DX.5 — Tests run only pinned, hardened images** 📝 *Draft*
 

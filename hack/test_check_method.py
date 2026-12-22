@@ -4,10 +4,19 @@ import os
 import tempfile
 import textwrap
 import unittest
+from datetime import date, timedelta
 
 import check_method as cm
 
 ROADMAP_HEAD = "# Roadmap\n\n"
+TODAY = date(2026, 12, 22)
+ACCEPTANCE = (
+    "# Acceptance\n\n"
+    "**AC-X-1 — One.** *(L)* A caller is refused.\n\n"
+    "**AC-X-2 — Two.** *(R)* As AC-X-1, rendered.\n"
+)
+CITES_BOTH = 'expect("AC-X-1", "one")\nexpect("AC-X-2", "two")\n'
+CITES_ONE = 'expect("AC-X-1", "one")\n'
 
 
 def story(code, status, done=True, extra=""):
@@ -31,6 +40,20 @@ def adr_index(status):
 
 def plan(code):
     return f"# {code} — Title\n\nStory: `docs/roadmap.md` {code} (👍 Approved).\n"
+
+
+def row(scenario="AC-X-2", code="C.0", expires=TODAY + timedelta(days=30)):
+    return f"| {scenario} | {code} | {expires} | No test yet. |"
+
+
+def exemptions(*rows):
+    head = "# Test exemptions\n\n| Scenario | Story | Expires | Why |\n|---|---|---|---|\n"
+    return head + "".join(r + "\n" for r in rows)
+
+
+def cited_once(**more):
+    """AC-X-1 named by the lab checks, AC-X-2 by nothing yet; more files on top."""
+    return {"hack/lab/lib/checks.py": CITES_ONE, **more}
 
 
 class Repo:
@@ -57,6 +80,8 @@ def base_files(**override):
         "docs/adr/0001-title.md": adr("Proposed"),
         "docs/adr/README.md": adr_index("Proposed"),
         "docs/planning/TEMPLATE.md": "# {Story code} — {short title}\n",
+        "docs/acceptance.md": ACCEPTANCE,
+        "hack/lab/lib/checks.py": CITES_BOTH,
     }
     files.update(override)
     return files
@@ -168,12 +193,61 @@ class RepoChecks(unittest.TestCase):
             {"docs/adr/README.md": adr_index("Accepted")},
             "index",
         ),
+        # Every acceptance scenario names its test (DX.4).
+        ("a scenario no test names", cited_once(), "AC-X-2 is named by no test"),
+        ("named by a render check", cited_once(**{"hack/chart-render-tests.sh": "# 9. check — AC-X-2: rendered\n"}), None),
+        ("named by a render case", cited_once(**{"hack/render-fixtures/cases.yaml": "# AC-X-2\n- name: x\n"}), None),
+        ("named by another lab check file", cited_once(**{"hack/lab/lib/chart_checks.py": 'expect("AC-X-2", "two")\n'}), None),
+        ("named by an OpenShift check", cited_once(**{"test/openshift/gateway.bats": '@test "AC-X-2: refused" {\n}\n'}), None),
+        ("named only by the lab runner, not a test", cited_once(**{"hack/lab/lab.sh": "# AC-X-2\n"}), "AC-X-2 is named by no test"),
+        ("a longer id is not a citation", {"hack/lab/lib/checks.py": 'expect("AC-X-12")\nexpect("AC-X-2")\n'}, "AC-X-1 is named by no test"),
+        ("an id only in prose is not a scenario", {"docs/acceptance.md": ACCEPTANCE + "\nAC-X-3 comes later.\n"}, None),
+        ("acceptance.md defines no scenario", {"docs/acceptance.md": "# Acceptance\n\nAC-X-1 in prose only.\n"}, "no scenario"),
+        ("an exempted scenario", cited_once(**{"docs/test-exemptions.md": exemptions(row())}), None),
+        ("an exemption on its last day", cited_once(**{"docs/test-exemptions.md": exemptions(row(expires=TODAY))}), None),
+        (
+            "an expired exemption",
+            cited_once(**{"docs/test-exemptions.md": exemptions(row(expires=TODAY - timedelta(days=1)))}),
+            "AC-X-2 expired",
+        ),
+        (
+            "an exemption 90 days ahead",
+            cited_once(**{"docs/test-exemptions.md": exemptions(row(expires=TODAY + timedelta(days=90)))}),
+            None,
+        ),
+        (
+            "an exemption more than 90 days ahead",
+            cited_once(**{"docs/test-exemptions.md": exemptions(row(expires=TODAY + timedelta(days=91)))}),
+            "more than 90 days",
+        ),
+        (
+            "an exemption with an unknown story",
+            cited_once(**{"docs/test-exemptions.md": exemptions(row(code="C.9"))}),
+            "unknown story C.9",
+        ),
+        (
+            "an exemption for an id that is not a scenario",
+            cited_once(**{"docs/test-exemptions.md": exemptions(row(), row(scenario="AC-X-7"))}),
+            "AC-X-7 is not a scenario",
+        ),
+        ("a stale exemption", {"docs/test-exemptions.md": exemptions(row())}, "delete its row"),
+        (
+            "an exemption row not in the form",
+            cited_once(**{"docs/test-exemptions.md": exemptions("| AC-X-2 | C.0 | 19 March 2027 | No test yet. |")}),
+            "not in the form",
+        ),
+        (
+            "an exemption with a date that does not exist",
+            cited_once(**{"docs/test-exemptions.md": exemptions(row(expires="2027-02-30"))}),
+            "not a date",
+        ),
+        ("a scenario exempted twice", cited_once(**{"docs/test-exemptions.md": exemptions(row(), row())}), "more than one row"),
     ]
 
     def test_cases(self):
         for name, override, want in self.CASES:
             with self.subTest(name), Repo(base_files(**override)) as root:
-                errors = cm.check_repo(root)
+                errors = cm.check_repo(root, today=TODAY)
                 if want is None:
                     self.assertEqual(errors, [], name)
                 else:

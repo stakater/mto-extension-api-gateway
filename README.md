@@ -54,6 +54,7 @@ part that makes it safe,
 | [Team guide](docs/team-guide.md) | for an API team: ask for the gateway, publish and call an API, read the status, step by step with pictures |
 | [Roadmap](docs/roadmap.md) | phases and user stories |
 | [Acceptance](docs/acceptance.md) | the security contract as testable scenarios |
+| [Test exemptions](docs/test-exemptions.md) | the scenarios with no test yet, each with a story and a date |
 | [Design](docs/design.md) | what is rendered, the baseline, the allowed-API rule, limits |
 | [Ownership & RACI](docs/raci.md) | who owns what without the extension and with it; platform team vs API team |
 | [Gateway baseline](docs/gateway-baseline.md) | what Service Mesh, Istio, Gateway API, Kuadrant (the alternative) and Template Operator give, with sources |
