@@ -1,4 +1,7 @@
-# The rate limit service and its Redis (design §3.1). Lab rates per minute: gold 20, silver 10, any other tier 4.
+# The rate limit service and its Redis (design §3.1): Valkey, which speaks the Redis protocol, from the approved list
+# (docs/test-images.md). It has no configuration file, so protected mode would refuse the rate limit service in
+# another pod: --protected-mode no, as the Redis image does. The lab's counters need not survive a restart.
+# Lab rates per minute: gold 20, silver 10, any other tier 4.
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: redis, namespace: mto-api-gateways }
@@ -7,7 +10,13 @@ spec:
   template:
     metadata: { labels: { app: redis } }
     spec:
-      containers: [{ name: redis, image: "redis:7.4.1-alpine", ports: [{ containerPort: 6379 }] }]
+      containers:
+        - name: redis
+          image: ghcr.io/stakater/ubi/valkey:9.2.2-2@sha256:6f25be6f0782985237213d302bc8e54bc6cbfffc99987ffc9046c9248e2821fc
+          args: ["--protected-mode", "no", "--save", "", "--appendonly", "no"]
+          ports: [{ containerPort: 6379 }]
+          volumeMounts: [{ name: data, mountPath: /data }]  # its working directory
+      volumes: [{ name: data, emptyDir: {} }]
 ---
 apiVersion: v1
 kind: Service

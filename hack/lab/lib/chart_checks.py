@@ -19,6 +19,14 @@ GW = "https://mto-api-gateway-istio.team-y-gw.svc.cluster.local"
 HOST = "orders.team-y.apis.example.com"
 GW_NS, API_NS = "team-y-gw", "team-y-api"
 TI = "templateinstances.templates.v2.stakater.com"
+# The images the checks run (story DX.5): approved or exempt in docs/test-images.md, which hack/check_images.py checks.
+# go-httpbin echoes the request at /anything; the Python image runs lib/client.py and lib/ext_server.py, and has no
+# shell and no sleep, so its pods wait in Python (WAIT). Pods that admission refuses, and dry runs, name IDLE_IMAGE:
+# they never start, and a pod that a check does create only has to exist.
+ECHO_IMAGE = "ghcr.io/mccutchen/go-httpbin:2.15.0@sha256:24528cf5229d0b70065ac27e6c9e4d96f5452a84a3ce4433e56573c18d96827a"
+PYTHON_IMAGE = "registry.access.redhat.com/hi/python:3.12@sha256:8d57908dc9803b7de941083cbad2383f897edead5e301d5918395ffd3fba9b19"
+IDLE_IMAGE = "registry.access.redhat.com/ubi9/ubi-micro:9.9-1794478307@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"
+WAIT = ["python3", "-c", "import threading; threading.Event().wait()"]
 
 
 def req(path, token="", host=HOST, headers=()):
@@ -793,7 +801,7 @@ def ext_backend():
                  f"--serviceaccount={GW_NS}:mto-api-gateway-istio", "--dry-run=client", "-o", "yaml"))
     c.apply(json.dumps({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "echo", "namespace": EXT_NS},
                         "spec": {"selector": {"matchLabels": {"app": "echo"}}, "template": {"metadata": {"labels": {"app": "echo"}}, "spec": {
-                            "containers": [{"name": "echo", "image": "python:3.12.7-alpine", "command": ["python3", "/app/ext_server.py", "/certs"],
+                            "containers": [{"name": "echo", "image": PYTHON_IMAGE, "command": ["python3", "/app/ext_server.py", "/certs"],
                                             "volumeMounts": [{"name": "app", "mountPath": "/app"}, {"name": "certs", "mountPath": "/certs"}]}],
                             "volumes": [{"name": "app", "configMap": {"name": "ext-server"}}, {"name": "certs", "secret": {"secretName": "ext-certs"}}]}}}}))
     c.apply(json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "echo", "namespace": EXT_NS},
@@ -1000,7 +1008,7 @@ def check_ratelimit():
             {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "mto-api-gateway-istio", "namespace": IMPOSTOR[0]}},
             {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": IMPOSTOR[1], "namespace": IMPOSTOR[0]},
              "spec": {"serviceAccountName": "mto-api-gateway-istio",
-                      "containers": [{"name": "c", "image": "python:3.12.7-alpine", "command": ["sleep", "infinity"]}]}}]}
+                      "containers": [{"name": "c", "image": PYTHON_IMAGE, "command": WAIT}]}}]}
         try:
             platform_apply(json.dumps(impostor))  # G.8 refuses it to the tenant; here it was made before
             c.kc("wait", "--for=condition=Ready", "pod", IMPOSTOR[1], "-n", IMPOSTOR[0], "--timeout=120s")
@@ -1543,7 +1551,7 @@ def check_tenant_admission():
     obj = lambda api, kind, name, spec, ns=GW_NS, meta=None: {"apiVersion": api, "kind": kind, "spec": spec,
                                                              "metadata": dict({"name": name, "namespace": ns}, **(meta or {}))}
     gw_ref = [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "mto-api-gateway"}]
-    pod = lambda name, sa=None, labels=None, ns=GW_NS: obj("v1", "Pod", name, dict({"containers": [{"name": "c", "image": "busybox"}]},
+    pod = lambda name, sa=None, labels=None, ns=GW_NS: obj("v1", "Pod", name, dict({"containers": [{"name": "c", "image": IDLE_IMAGE}]},
                                                                                    **({"serviceAccountName": sa} if sa else {})), ns,
                                                             {"labels": labels} if labels else None)
     route = {"parentRefs": [{"name": "mto-api-gateway", "namespace": GW_NS}], "rules": [{"backendRefs": [{"name": "orders", "port": 80}]}]}
@@ -1561,7 +1569,7 @@ def check_tenant_admission():
         ("a Telemetry that targets the Gateway", obj("telemetry.istio.io/v1", "Telemetry", "own", {"targetRefs": gw_ref, "accessLogging": [{"disabled": True}]}), True, "it targets a Gateway"),
         ("a Telemetry that targets the gateway's Service (a waypoint may serve it)", obj("telemetry.istio.io/v1", "Telemetry", "gw-svc", {"targetRefs": [{"group": "", "kind": "Service", "name": "mto-api-gateway-istio"}], "accessLogging": [{"disabled": True}]}), True, "it targets a Service mto-api-*"),
         ("a pod as the gateway's service account", pod("impostor", "mto-api-gateway-istio"), True, "is the API gateway's"),
-        ("a Deployment as the waypoint's service account", obj("apps/v1", "Deployment", "impostor", {"selector": {"matchLabels": {"app": "i"}}, "template": {"metadata": {"labels": {"app": "i"}}, "spec": {"serviceAccountName": "mto-api-gateway-waypoint", "containers": [{"name": "c", "image": "busybox"}]}}}, API_NS), True, "is the API gateway's"),
+        ("a Deployment as the waypoint's service account", obj("apps/v1", "Deployment", "impostor", {"selector": {"matchLabels": {"app": "i"}}, "template": {"metadata": {"labels": {"app": "i"}}, "spec": {"serviceAccountName": "mto-api-gateway-waypoint", "containers": [{"name": "c", "image": IDLE_IMAGE}]}}}, API_NS), True, "is the API gateway's"),
         ("a pod labelled istio.io/dataplane-mode=none", pod("outside", labels={"istio.io/dataplane-mode": "none"}, ns=API_NS), True, "istio.io/dataplane-mode=none"),
         ("a Service labelled istio.io/use-waypoint=none", obj("v1", "Service", "skip", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS, {"labels": {"istio.io/use-waypoint": "none"}}), True, "istio.io/use-waypoint"),
         ("a pod labelled istio.io/use-waypoint-namespace", pod("elsewhere", labels={"istio.io/use-waypoint-namespace": "x"}, ns=API_NS), True, "istio.io/use-waypoint"),
@@ -1571,7 +1579,7 @@ def check_tenant_admission():
         ("a Service labelled istio.io/ingress-use-waypoint=false (an Istio ingress gateway would skip the waypoint)",
          obj("v1", "Service", "skip3", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS,
              {"labels": {"istio.io/ingress-use-waypoint": "false"}}), True, "only to true"),
-        ("a pod annotated istio.io/reroute-virtual-interfaces", obj("v1", "Pod", "reroute", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS,
+        ("a pod annotated istio.io/reroute-virtual-interfaces", obj("v1", "Pod", "reroute", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, API_NS,
                                                                     {"annotations": {"istio.io/reroute-virtual-interfaces": "eth0"}}),
          True, "istio.io/reroute-virtual-interfaces"),
         ("a token Secret for the gateway's service account", {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token", "metadata": {"name": "gw-token", "namespace": GW_NS, "annotations": {"kubernetes.io/service-account.name": "mto-api-gateway-istio"}}}, True, "may not get a token"),
@@ -1592,15 +1600,15 @@ def check_tenant_admission():
          obj("networking.k8s.io/v1", "Ingress", "own", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS),
          True, "may not use the class istio"),
         ("an Ingress with no class", obj("networking.k8s.io/v1", "Ingress", "own", {"rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS), False, ""),
-        ("a pod with ambient.istio.io/bypass-inbound-capture", obj("v1", "Pod", "bypass", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS, {"annotations": {"ambient.istio.io/bypass-inbound-capture": "true"}}), True, "bypass-inbound-capture"),
+        ("a pod with ambient.istio.io/bypass-inbound-capture", obj("v1", "Pod", "bypass", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, API_NS, {"annotations": {"ambient.istio.io/bypass-inbound-capture": "true"}}), True, "bypass-inbound-capture"),
         ("an allow-nothing policy for the gateway namespace", obj("security.istio.io/v1", "AuthorizationPolicy", "allow-nothing", {}), False, ""),
         ("a pod with the gateway's name label (it would join the gateway's Service)", pod("joiner", labels={"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}), True, "selects its pods by it"),
         ("a ProxyConfig for the whole gateway namespace", obj("networking.istio.io/v1beta1", "ProxyConfig", "own", {"concurrency": 1}), True, "a ProxyConfig may not apply to the API gateway"),
-        ("a pod with sidecar.istio.io/status", obj("v1", "Pod", "nosidecar", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS, {"annotations": {"sidecar.istio.io/status": "{}"}}), True, "sidecar.istio.io/status"),
-        ("a Deployment whose pods get a sidecar (sidecar.istio.io/inject=true)", obj("apps/v1", "Deployment", "sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}, API_NS), True, "sidecar.istio.io/inject=true"),
+        ("a pod with sidecar.istio.io/status", obj("v1", "Pod", "nosidecar", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, API_NS, {"annotations": {"sidecar.istio.io/status": "{}"}}), True, "sidecar.istio.io/status"),
+        ("a Deployment whose pods get a sidecar (sidecar.istio.io/inject=true)", obj("apps/v1", "Deployment", "sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}, API_NS), True, "sidecar.istio.io/inject=true"),
         ("the gateway's Service, made by hand", obj("v1", "Service", "mto-api-gateway-istio", {"selector": {"app": "mine"}, "ports": [{"port": 443}]}, API_NS), True, "may not create the Service"),
         ("a Deployment named mto-api-* (istiod would not take it over, so a waypoint of that name would never start)",
-         obj("apps/v1", "Deployment", "mto-api-squat", {"selector": {"matchLabels": {"app": "squat"}}, "template": {"metadata": {"labels": {"app": "squat"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}, API_NS),
+         obj("apps/v1", "Deployment", "mto-api-squat", {"selector": {"matchLabels": {"app": "squat"}}, "template": {"metadata": {"labels": {"app": "squat"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}, API_NS),
          True, "may not create the Deployment")]
     for what, m, want, msg in cases:
         if m["kind"] in ("ListenerSet", "TrafficExtension") and not c.kc("get", "crd", ("listenersets.gateway.networking.k8s.io" if m["kind"] == "ListenerSet" else "trafficextensions.extensions.istio.io"), "--ignore-not-found", "-o", "name", check=False).strip():
@@ -1619,7 +1627,7 @@ def check_tenant_admission():
     # Into the gateway's pods: exec, port-forward, a debug container; a token for its service account.
     got, err = as_alice("exec", "-n", GW_NS, gw_pod, "--", "pilot-agent", "version")
     c.expect("AC-ISO-6", "alice execs into a gateway pod: refused", (got, "may not exec" in err), ("refused", True), err[-160:])
-    got, err = as_alice("debug", "-n", GW_NS, gw_pod, "--image=busybox", "--", "true")
+    got, err = as_alice("debug", "-n", GW_NS, gw_pod, f"--image={IDLE_IMAGE}", "--", "true")
     c.expect("AC-ISO-6", "alice adds a debug container to a gateway pod: refused", (got, "add a debug container" in err), ("refused", True), err[-160:])
     pf = subprocess.Popen(["kubectl", "port-forward", "-n", GW_NS, gw_pod, "15998:15000", "--as", ALICE], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     time.sleep(4)
@@ -1638,7 +1646,7 @@ def check_tenant_admission():
     p = subprocess.run(["kubectl", "exec", "-n", GW_NS, gw_pod, "--", "pilot-agent", "version"], capture_output=True, text=True, timeout=120)
     c.expect("G.8", "a platform admin, who may change admission bindings, execs into a gateway pod: accepted", p.returncode, 0, p.stderr[-160:] or "accepted")
     # The gateway's own Deployment and pods: a rolling restart passes, an edit doesn't.
-    got, err = as_alice("set", "image", "deploy/mto-api-gateway-istio", "-n", GW_NS, "istio-proxy=busybox", "--dry-run=server")
+    got, err = as_alice("set", "image", "deploy/mto-api-gateway-istio", "-n", GW_NS, f"istio-proxy={IDLE_IMAGE}", "--dry-run=server")
     c.expect("AC-ISO-6", "alice changes the gateway Deployment's image: refused", (got, "change the pod template" in err), ("refused", True), err[-160:])
     got, err = as_alice("patch", "service", "mto-api-gateway-istio", "-n", GW_NS, "--type=merge", "-p", '{"spec":{"selector":{"app":"mine"}}}', "--dry-run=server")
     c.expect("AC-ISO-6", "alice points the gateway's Service at other pods: refused", (got, "or change its spec" in err), ("refused", True), err[-160:])
@@ -1943,7 +1951,7 @@ ENTRY_VALUES = """gateway:
 BILLING = {"apiVersion": "v1", "kind": "List", "items": [
     {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "billing", "namespace": ZNS},
      "spec": {"selector": {"matchLabels": {"app": "billing"}}, "template": {"metadata": {"labels": {"app": "billing"}}, "spec": {"containers": [
-         {"name": "httpbin", "image": "ghcr.io/mccutchen/go-httpbin:2.15.0", "ports": [{"containerPort": 8080}],
+         {"name": "httpbin", "image": ECHO_IMAGE, "ports": [{"containerPort": 8080}],
           "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}},
           "readinessProbe": {"httpGet": {"path": "/status/200", "port": 8080}, "periodSeconds": 5}}]}}}},
     {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "billing", "namespace": ZNS},
@@ -2243,7 +2251,7 @@ SCOPE_BINDINGS = {"apiVersion": "v1", "kind": "List", "items": [
 LEGACY = {"apiVersion": "v1", "kind": "List", "items": [
     {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
      "spec": {"selector": {"matchLabels": {"app": "legacy-orders"}}, "template": {"metadata": {"labels": {"app": "legacy-orders"}},
-              "spec": {"containers": [{"name": "httpbin", "image": "ghcr.io/mccutchen/go-httpbin:2.15.0", "ports": [{"containerPort": 8080}]}]}}}},
+              "spec": {"containers": [{"name": "httpbin", "image": ECHO_IMAGE, "ports": [{"containerPort": 8080}]}]}}}},
     {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
      "spec": {"selector": {"app": "legacy-orders"}, "ports": [{"port": 80, "targetPort": 8080}]}},
     {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
@@ -2310,8 +2318,8 @@ def scope_objects(ns):
         ("a VirtualService bound to that Istio Gateway", o("networking.istio.io/v1", "VirtualService", "own-vs", {"hosts": ["*"], "gateways": ["own-istio-gw"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}), "tenant-kinds"),
         ("an ALLOW for the whole namespace", o("security.istio.io/v1", "AuthorizationPolicy", "own-allow-all", {"rules": [{}]}), "tenant-policies"),
         ("a RequestAuthentication for the whole namespace", o("security.istio.io/v1", "RequestAuthentication", "own-jwt", {"jwtRules": [{"issuer": "https://idp.example"}]}), "tenant-policies"),
-        ("a Deployment whose pods get a sidecar", o("apps/v1", "Deployment", "own-sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
-        ("a pod outside the ambient mesh", o("v1", "Pod", "own-batch", {"containers": [{"name": "c", "image": "busybox"}]}, {"labels": {"istio.io/dataplane-mode": "none"}}), "tenant-workloads"),
+        ("a Deployment whose pods get a sidecar", o("apps/v1", "Deployment", "own-sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}), "tenant-workloads"),
+        ("a pod outside the ambient mesh", o("v1", "Pod", "own-batch", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, {"labels": {"istio.io/dataplane-mode": "none"}}), "tenant-workloads"),
         ("a Service labelled istio.io/use-waypoint", o("v1", "Service", "own-svc", {"ports": [{"port": 80}], "selector": {"app": "s"}}, {"labels": {"istio.io/use-waypoint": "own-waypoint"}}), "tenant-workloads"),
         ("an Ingress of the class istio", o("networking.k8s.io/v1", "Ingress", "own-ingress", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}), "tenant-kinds"),
     ]
@@ -2322,7 +2330,7 @@ def scope_reach(ns):
     o = lambda *a, **k: scope_obj(ns, *a, **k)
     return [
         ("a Deployment that runs as the gateway's service account mto-api-gateway-istio",
-         o("apps/v1", "Deployment", "proxy", {"selector": {"matchLabels": {"app": "proxy"}}, "template": {"metadata": {"labels": {"app": "proxy"}}, "spec": {"serviceAccountName": "mto-api-gateway-istio", "containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+         o("apps/v1", "Deployment", "proxy", {"selector": {"matchLabels": {"app": "proxy"}}, "template": {"metadata": {"labels": {"app": "proxy"}}, "spec": {"serviceAccountName": "mto-api-gateway-istio", "containers": [{"name": "c", "image": IDLE_IMAGE}]}}}), "tenant-workloads"),
         ("a Service named mto-api-gateway-istio", o("v1", "Service", "mto-api-gateway-istio", {"ports": [{"port": 443}], "selector": {"app": "proxy"}}), "tenant-workloads"),
         ("an Istio Gateway that selects the API gateway's pods (gateway-name mto-api-gateway)",
          o("networking.istio.io/v1", "Gateway", "grab", {"selector": {"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}, "servers": [{"port": {"number": 8081, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]}), "other-tenants"),
@@ -2331,7 +2339,7 @@ def scope_reach(ns):
         ("a Deployment whose pods carry the label gateway-name mto-api-gateway (made in advance, they would join the "
          "tenant's own gateway once it is listed)",
          o("apps/v1", "Deployment", "early", {"replicas": 0, "selector": {"matchLabels": {"app": "early"}}, "template": {"metadata": {"labels": {
-             "app": "early", "gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+             "app": "early", "gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}), "tenant-workloads"),
         ("an HTTPRoute whose parent is team-y's gateway Service (istiod would make a VirtualService for the mesh from it)",
          o("gateway.networking.k8s.io/v1", "HTTPRoute", "grab", {"parentRefs": [{"group": "", "kind": "Service", "name": "mto-api-gateway-istio", "namespace": GW_NS, "port": 443}],
                                                                "rules": [{"backendRefs": [{"name": "legacy-orders", "port": 80}]}]}), "other-tenants"),

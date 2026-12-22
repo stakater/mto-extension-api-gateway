@@ -836,10 +836,15 @@ refuses a pull, and does not run code we don't ship.
 
 Done: the lab and the OpenShift tests name images only as
 `ghcr.io/stakater/...@sha256:...` or an approved `registry.access.redhat.com`
-image by digest (today: python, redis and go-httpbin from Docker Hub or
-ghcr by tag, the smoke test's `ubi9/ubi` with no tag); a lint in
-`make verify` refuses any other image in `hack/lab/` and `test/`. The kind
-node image is the one exception.
+image by digest, on Stakater's approved list (`stakater/hardened-images`)
+(today: python, redis and go-httpbin from Docker Hub or ghcr by tag, the
+smoke test's `ubi9/ubi` with no tag); a lint in `make verify` refuses any
+other image named in `hack/lab/`, `hack/test-cluster/` and `test/`. The
+exceptions are a short platform list, each with its reason (the kind node,
+Istio's hub, the OpenShift router, a Template Operator built locally), and
+dated exemptions in `docs/test-images.md`, each with its follow-up, at most
+90 days ahead. Planning:
+[`planning/DX5-pinned-images.md`](planning/DX5-pinned-images.md).
 
 ---
 
