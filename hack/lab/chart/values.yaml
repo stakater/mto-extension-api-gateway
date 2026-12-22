@@ -1,8 +1,10 @@
 # The bootstrap chart's values in the kind lab (lab.sh chart). __JWKS_A__ and
-# __JWKS_B__ are replaced with the lab issuers' key sets at install time.
+# __JWKS_B__ are replaced with the lab issuers' key sets at install time, and
+# __TO_SA__ and __TO_NAMESPACE__ with the lab's Template Operator: the one the
+# Multi-Tenant Operator ships (lab.sh mto) or the one built from TO_SRC.
 templateOperator:
-  serviceAccountName: template-operator-v2-controller-manager
-  namespace: template-operator-v2-system
+  serviceAccountName: __TO_SA__
+  namespace: __TO_NAMESPACE__
 # The lab's tenant owner (dave) makes requests with the chart's role.
 teamAccess:
   templateInstances: true
