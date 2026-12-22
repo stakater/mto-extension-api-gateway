@@ -92,6 +92,47 @@ plane request most of them. So `lab.sh` installs Istio with small CPU
 requests (istiod 50m, each gateway and waypoint pod 10m). Requests only
 place pods; no check reads them.
 
+## The upgrade and the rollback (story G.10)
+
+`make live-upgrade` installs the chart of another git ref first, then
+upgrades it to the chart of this tree and rolls it back:
+
+```sh
+make live-upgrade FROM=<ref>   # its own lab: up, mto, chart-from, upgrade-test, chart, chart-test, then down
+```
+
+The same steps on a lab you keep, after `lab.sh up` and `lab.sh mto`:
+
+```sh
+FROM=<ref> hack/lab/lab.sh chart-from   # the chart and the lab folder (values, fixture) of <ref>
+hack/lab/lab.sh upgrade-test             # results: hack/lab/.state/results-1.30.8-drop1-only-upgrade.md
+```
+
+Nothing is released yet, so the chart to upgrade from is the chart at a git
+ref (`FROM`, default `origin/main`). `chart-from` copies the ref's chart and
+its `hack/lab/chart/` folder to `hack/lab/.state/from/` and installs them as
+`lab.sh chart` does. A ref with no chart fails: there is nothing to upgrade
+from.
+
+`upgrade-test` runs `check_upgrade`. It notes the release's revision, then,
+under a caller of `orders` once a second, runs `helm upgrade` to the chart of
+this tree, and then `helm rollback` to that revision. After each, it waits
+until Template Operator has rendered every request from the Templates now
+installed. Then it checks that none of team-y's objects changed, is new or
+is gone, that each keeps its `uid`, that the gateway pods did not restart,
+and that the caller saw no `5xx` and no `403` (AC-OPS-9). A published
+version never changes (ADR-0015), so any difference fails. After the
+rollback, `make live-upgrade` installs the chart of this tree again and runs
+the default checks on the upgraded lab.
+
+In CI, the workflow `live` runs it as the job `upgrade`, beside the job
+`live`, each on its own runner, on each pull request and on `main`. It
+starts from the first parent of the commit under test: on a pull request,
+the tip of the base branch; on `main`, the `main` before the merge. When
+the first parent has no chart (today's `main`), the job writes so in its
+summary and runs nothing. The artifact `upgrade-results` keeps the results
+of both runs, the versions (with the commit it upgraded from) and the log.
+
 ## Images (story DX.5)
 
 The lab runs images that Stakater ships or approves, pinned by digest, and
@@ -182,7 +223,7 @@ record a behaviour without judging it.
 
 | File | What it is |
 |---|---|
-| `lab.sh` | `up`, `test`, `mto`, `chart`, `chart-test`, `dump`, `down` |
+| `lab.sh` | `up`, `test`, `mto`, `chart`, `chart-test`, `chart-from`, `upgrade-test`, `dump`, `down` |
 | `mto.sh` | `lab.sh mto`: the Multi-Tenant Operator and the Template Operator it ships (story DX.3) |
 | `lib/tokens.py` | the issuers' keys, their JWKS, RS256 tokens |
 | `lib/client.py` | the HTTP client in `intruder` and `outsider` (from a ConfigMap) |

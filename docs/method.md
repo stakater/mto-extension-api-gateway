@@ -47,6 +47,7 @@ fix is only done when a regression test pins the behaviour it fixed.
 | Docs move with the code | docs as source of truth | a change that leaves `docs/` stale is unfinished | `make lint` (markdownlint) and `make links` (every relative link resolves); review |
 | Facts before design | evidence over inference | product behaviour cited to `gateway-baseline.md` rows; unknowns marked VERIFY | review; G.0 |
 | Live validation | acceptance testing | acceptance scenarios with real tokens through a real gateway | validation report per phase |
+| Upgrades prove themselves | upgrade testing | the chart of a pull request's base, upgraded to the branch's and rolled back under a caller; no tenant object changes or is replaced, then the live suite | the `upgrade` job of the `live` workflow, on each pull request (`make live-upgrade`, G.10) |
 | Adversarial review | multi-agent verification | `/code-review`: independent finders → cross-verified findings | the review flow; a code owner's approval |
 | The checks check | mutation testing | every guard in `hack/check_method.py` has a test that fails without it | `make test`, in CI |
 | Public repo hygiene | — | no customer name, host, cluster or realm in any file | review; `CLAUDE.md` rule |
@@ -125,5 +126,6 @@ python3 hack/check_images.py   # the images the tests name (test-images.md); mak
 Service Mesh (Istio), Gateway API or Template Operator:
 
 1. Update `gateway-baseline.md` (version, changed rows, new VERIFY items).
-1. Re-run the acceptance suite on the new version (G.10).
+1. Re-run the acceptance suite on the new version (a Service Mesh minor:
+   the upgrade suite of G.40).
 1. Supersede any ADR whose context changed.
