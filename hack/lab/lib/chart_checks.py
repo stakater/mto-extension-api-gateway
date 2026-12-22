@@ -1920,18 +1920,24 @@ def check_upgrade():
     c.record("INFO", "G.10", f"the release installed now: revision {rev}, {origin}")
     c.expect("AC-OPS-9", "before the upgrade: Template Operator has rendered every request", until(not_rendered, [], timeout=180), [])
     before, uids, pods = tenant_objects(), tenant_uids(), gw_pods()
+    # Never compare nothing with nothing: an empty list on both sides would pass every row below.
+    c.expect("AC-OPS-9", "... team-y has objects to compare, and a gateway pod", (len(before) > 5, bool(pods)), (True, True),
+             f"{len(before)} objects, pods {pods}")
     for row, step, run in (("AC-OPS-4 AC-OPS-9", "the upgrade to this tree's chart", helm_upgrade),
                            ("AC-OPS-9", f"the rollback to revision {rev}", lambda: helm_rollback(rev))):
         with Steady() as caller:
             p = run()
-            done = c.expect(row, f"{step}: helm passes", p.returncode, 0, p.stderr.strip()[-200:] or "passed")
+            done = c.expect(row, f"{step}: helm passes", p.returncode, 0, p.stderr.strip()[-200:] if p.returncode else "passed")
             if done:
                 c.expect(row, "... Template Operator renders every request from the Templates now installed",
                          until(not_rendered, [], timeout=300), [])
                 c.expect(row, "... none of team-y's objects changed, is new or is gone", diff_objects(before, tenant_objects()), [])
                 now = tenant_uids()
                 c.expect(row, "... none was replaced: each keeps its uid", sorted(k for k in uids if now.get(k) != uids[k]), [])
-                c.expect(row, "... team-y's gateway pods are the same: none restarted", gw_pods(), pods)
+                # A pod gone means a restart; a new one may be the autoscaler reaching its minimum after the install.
+                now_pods = gw_pods()
+                c.expect(row, "... every gateway pod of team-y from before still runs: none restarted",
+                         sorted(set(pods) - set(now_pods)), [], f"before {pods}, now {now_pods}")
             time.sleep(5)
         failed, note = caller.summary()
         c.expect(row, f"... a caller of orders through {step}: no 5xx and no 403", failed, [], note)
