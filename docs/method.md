@@ -41,6 +41,7 @@ fix is only done when a regression test pins the behaviour it fixed.
 | One story at a time | WIP limit (kanban) | end to end, walking skeleton first | `make method`: more than one 🔨 In progress fails |
 | Approval gate | human in the loop | 📝 Draft → 👍 Approved only by a human | `.github/CODEOWNERS` owns `docs/roadmap.md` and `docs/adr/`; branch protection requires a code owner's review |
 | PRs trace to a story | traceability | every PR cites its story code | PR workflow: `check_method.py pr-body` fails without a known code or `No story: <reason>` |
+| Every scenario has a test | traceability | each scenario in `acceptance.md` is named by a test, or has a dated row in [`test-exemptions.md`](test-exemptions.md) | `make method`: a scenario id that no render check, render case, lab check or OpenShift check names, and that has no row, fails; so does a row past its date or more than 90 days ahead, a row with an unknown story or id, and a row whose scenario a test now names. The check reads today's date, so an expired row turns CI red on its own |
 | Immutable decisions | ADRs (Nygard) | `docs/adr/`, superseded never edited | PR workflow: `check_method.py adr-diff` fails if an Accepted ADR changes beyond `Superseded by ADR-NNNN`; `make method` checks status values and the index |
 | Test first | TDD (Beck) | a failing render test (golden, schema, security-baseline check) or acceptance check before the change | `make charts` in `make verify` (on the code branch, from G.1): the render harness (golden, emission, listener, CRD validation, …) with its guards mutation-tested; review for test-first order |
 | Green before done | Definition of Done | `make verify` green, output seen | `make verify` locally; the same target in CI on every PR |
@@ -59,7 +60,6 @@ fix is only done when a regression test pins the behaviour it fixed.
 | The `verify` check is not yet a required status check, so a red PR can still be merged | reviewers don't merge red | DX.1 |
 | Nothing runs on each local edit (kube-ward has a PostToolUse hook) | `make verify` before pushing; CI is the backstop | DX.2 |
 | The live checks run by hand, once per phase, so a pull request can break the security contract and still be green | live validation before each drop | DX.3 |
-| Nothing checks that every acceptance scenario has a test | review | DX.4 |
 
 ## Story lifecycle
 
@@ -115,7 +115,7 @@ regression tests rather than personas signing off.
 
 ```sh
 make verify   # lint + links + method + test (+ charts on the code branch, from G.1): the Definition of Done gate
-make method   # roadmap, planning docs and ADR rules only
+make method   # roadmap, planning docs, ADRs, and a test or exemption per scenario
 python3 hack/check_method.py adr-diff --base origin/main   # what CI runs on a PR
 ```
 

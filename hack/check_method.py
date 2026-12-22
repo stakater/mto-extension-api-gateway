@@ -4,17 +4,19 @@
 Deterministic, stdlib only. Each check returns a list of error strings; an
 empty list means the rule holds.
 
-    check_method.py repo [--root .]
+    check_method.py repo [--root .]       (roadmap, planning docs, ADRs, scenario tests)
     check_method.py links [--root .]
     check_method.py adr-diff --base <git ref> [--root .]
     check_method.py pr-body --body-file <file> [--root .]
 """
 
 import argparse
+import glob
 import os
 import re
 import subprocess
 import sys
+from datetime import date, timedelta
 
 STATUSES = {
     "Draft": "📝",
@@ -31,12 +33,29 @@ PLAN_STORY_RE = re.compile(r"^Story: `docs/roadmap\.md` (?P<code>[A-Z]+\.\d+)\b"
 ADR_STATUS_RE = re.compile(r"^- \*\*Status:\*\* (?P<status>.+?)\s*$", re.M)
 ADR_STATUS_OK = re.compile(r"^(Proposed|Accepted|Rejected|Deprecated|Superseded by ADR-(?P<by>\d{4}))$")
 ADR_INDEX_ROW = re.compile(r"^\| \[(?P<num>\d{4})\]\((?P<file>[^)]+)\) \|.*\| (?P<status>[^|]+?) \|\s*$", re.M)
+SCENARIO_RE = re.compile(r"^\*\*(AC-[A-Z]+-\d+) — ", re.M)
+SCENARIO_ID_RE = re.compile(r"AC-[A-Z]+-\d+")
+EXEMPTION_LINE_RE = re.compile(r"^\|\s*AC-")
+EXEMPTION_ROW_RE = re.compile(
+    r"^\|\s*(?P<id>AC-[A-Z]+-\d+)\s*\|\s*(?P<code>[A-Z]+\.\d+)\s*\|\s*(?P<date>\d{4}-\d{2}-\d{2})\s*\|\s*[^|\s][^|]*\|\s*$"
+)
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FROZEN = ("Accepted", "Superseded")
 
 ROADMAP = "docs/roadmap.md"
 ADR_DIR = "docs/adr"
 PLAN_DIR = "docs/planning"
+ACCEPTANCE = "docs/acceptance.md"
+EXEMPTIONS = "docs/test-exemptions.md"
+EXEMPTION_DAYS = 90
+# Where a scenario id counts as named by a test (DX.4). Setup (hack/lab/lab.sh, fixture data), the chart and docs/
+# don't count: they assert nothing.
+TEST_FILES = (
+    "hack/chart-render-tests.sh",
+    "hack/render-fixtures/*.yaml",
+    "hack/lab/lib/*checks.py",
+    "test/openshift/*.bats",
+)
 
 
 def read(root, rel):
@@ -158,9 +177,80 @@ def check_adrs(root):
     return errors
 
 
-def check_repo(root):
+def scenario_sort_key(sid):
+    area, num = sid.rsplit("-", 1)
+    return area, int(num)
+
+
+def citations(root):
+    """Return {scenario id: [test files that name it]}. An id inside a longer id (AC-X-1 in AC-X-12) is no citation."""
+    out = {}
+    for pattern in TEST_FILES:
+        for rel in sorted(glob.glob(pattern, root_dir=root)):
+            for sid in sorted(set(SCENARIO_ID_RE.findall(read(root, rel)))):
+                out.setdefault(sid, []).append(rel)
+    return out
+
+
+def check_exemptions(text, scenarios, cited, codes, today):
+    """Return (errors, exempted ids) for the rows of docs/test-exemptions.md."""
+    errors, exempted = [], set()
+    latest = today + timedelta(days=EXEMPTION_DAYS)
+    for n, line in enumerate(text.splitlines(), 1):
+        if not EXEMPTION_LINE_RE.match(line):
+            continue
+        where = f"{EXEMPTIONS}:{n}"
+        m = EXEMPTION_ROW_RE.match(line)
+        if not m:
+            errors.append(f"{where}: a row not in the form | AC-X-0 | G.0 | YYYY-MM-DD | why |: {line[:80]}")
+            continue
+        sid, code = m.group("id"), m.group("code")
+        try:
+            expires = date.fromisoformat(m.group("date"))
+        except ValueError:
+            errors.append(f"{where}: {sid}: {m.group('date')} is not a date (want YYYY-MM-DD)")
+            continue
+        if sid in exempted:
+            errors.append(f"{where}: {sid} has more than one row; keep one")
+        exempted.add(sid)
+        if sid not in scenarios:
+            errors.append(f"{where}: {sid} is not a scenario in {ACCEPTANCE}; delete its row")
+        elif sid in cited:
+            errors.append(f"{where}: {sid} is now named by {', '.join(cited[sid])}; delete its row")
+        if code not in codes:
+            errors.append(f"{where}: {sid} names unknown story {code}")
+        if expires < today:
+            errors.append(f"{where}: {sid} expired on {expires}; write its test, or renew the row with a story and a date at most {latest}")
+        elif expires > latest:
+            errors.append(f"{where}: {sid} expires on {expires}, more than {EXEMPTION_DAYS} days ahead (at most {latest})")
+    return errors, exempted
+
+
+def check_scenarios(root, codes, today):
+    """Every scenario of acceptance.md is named by a test, or has a dated exemption (DX.4)."""
+    scenarios = set(SCENARIO_RE.findall(read(root, ACCEPTANCE)))
+    if not scenarios:
+        return [f"{ACCEPTANCE}: no scenario found (want lines that start '**AC-<AREA>-<n> — <title>**')"]
+    cited = citations(root)
+    text = read(root, EXEMPTIONS) if os.path.exists(os.path.join(root, EXEMPTIONS)) else ""
+    errors, exempted = check_exemptions(text, scenarios, cited, codes, today)
+    for sid in sorted(scenarios - set(cited) - exempted, key=scenario_sort_key):
+        errors.append(
+            f"{ACCEPTANCE}: {sid} is named by no test; name it in a test ({', '.join(TEST_FILES)}), "
+            f"or add a row to {EXEMPTIONS} with a story and an expiry date at most {EXEMPTION_DAYS} days ahead"
+        )
+    return errors
+
+
+def check_repo(root, today=None):
     plans = plan_docs(root)
-    return check_roadmap(root, plans) + check_plans(plans, story_codes(root)) + check_adrs(root)
+    codes = story_codes(root)
+    return (
+        check_roadmap(root, plans)
+        + check_plans(plans, codes)
+        + check_adrs(root)
+        + check_scenarios(root, codes, today or date.today())
+    )
 
 
 def without_status(text):
