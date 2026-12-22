@@ -40,8 +40,8 @@
 #                test may start a short pod: with the API's backend lock on,
 #                the pod calls the backend Service directly (CALL_PATH) and
 #                must get 403 from the waypoint
-#   CURL_IMAGE   the image of that pod; it needs curl (default
-#                registry.access.redhat.com/ubi9/ubi)
+#   CURL_IMAGE   the image of that pod; it needs curl (default: the approved
+#                ubi9/ubi-minimal, by digest; docs/test-images.md)
 #
 # It prints PASS, WARN or FAIL per check and exits 1 when a check fails.
 set -uo pipefail
@@ -54,6 +54,7 @@ PLATFORM_NS="${PLATFORM_NS:-mto-api-gateways}"
 ROOT_NS="${ROOT_NS:-istio-system}"
 VIA="${VIA:-port-forward}"
 CALL_METHOD="${CALL_METHOD:-GET}"
+CURL_IMAGE="${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi-minimal:9.9-1796160797@sha256:8f9823218c47955ba8bb32eb9840a3c0ee5c95a026f301cc96d041afa9fec411}"
 OC="${OC:-$(command -v oc || command -v kubectl)}"
 [ -n "$OC" ] || { echo "FAIL setup: neither oc nor kubectl found"; exit 1; }
 command -v curl > /dev/null || { echo "FAIL setup: curl not found"; exit 1; }
@@ -406,8 +407,8 @@ case "$lock" in
         # restricted security settings. No runAsUser: OpenShift sets it.
         lock_pod="smoke-lock-$RANDOM"
         spec=$(printf '{"spec":{"securityContext":{"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"%s","image":"%s","command":["curl","-s","-w","\\n%%{http_code}","--max-time","10","%s"],"resources":{"requests":{"cpu":"10m","memory":"32Mi"},"limits":{"cpu":"100m","memory":"64Mi"}},"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' \
-          "$lock_pod" "${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi}" "$direct")
-        out=$("$OC" run "$lock_pod" -n "$LOCK_FROM" --image="${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi}" \
+          "$lock_pod" "$CURL_IMAGE" "$direct")
+        out=$("$OC" run "$lock_pod" -n "$LOCK_FROM" --image="$CURL_IMAGE" \
           --restart=Never --rm -i --quiet --overrides="$spec" 2>&1)
         lock_pod=""
         code=$(printf '%s' "$out" | tail -c 3)

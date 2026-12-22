@@ -521,7 +521,8 @@ Optional values; without one, the script gives a `WARN`:
 - `LOCK_FROM=<namespace>`, a namespace in the ambient mesh, not the
   gateway's: the script starts a short pod there that calls the backend's
   Service directly. With the lock on, it must get 403. The pod's image needs
-  `curl` (`CURL_IMAGE`, default `registry.access.redhat.com/ubi9/ubi`).
+  `curl` (`CURL_IMAGE`, default the approved `ubi9/ubi-minimal` from
+  `registry.access.redhat.com`, by digest: [test-images.md](test-images.md)).
 
 Set `CALL_PATH` to a path the backend serves: a 404 with a valid token gives
 a `WARN`. For an API with `operations`, set `CALL_METHOD` and `CALL_PATH` to
