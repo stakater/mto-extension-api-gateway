@@ -105,6 +105,12 @@ class Scan(unittest.TestCase):
                          ["python:3.12.7-alpine"])
         self.assertEqual(self.one("containers: [{ name: h, image: ghcr.io/a/b:2, ports: [] }]\n"), ["ghcr.io/a/b:2"])
 
+    def test_yaml_list_item(self):
+        self.assertEqual(self.one("containers:\n- image: ghcr.io/a/b:3\n  name: c\n"), ["ghcr.io/a/b:3"])
+
+    def test_prose_is_not_yaml(self):
+        self.assertEqual(self.one('c.expect("AC-1", "alice changes the image: refused", got)\n', "hack/lab/lib/x.py"), [])
+
     def test_a_comment_after_the_image_and_one_line_per_reference(self):
         self.assertEqual(self.one(f"image: quay.io/k/k:1@{D1}  # multi-arch index\n"), [f"quay.io/k/k:1@{D1}"])
 
@@ -127,6 +133,9 @@ class Scan(unittest.TestCase):
         self.assertEqual(self.one('oc run p --image="${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi}"\n',
                                   "hack/test-cluster/x.sh"), ["registry.access.redhat.com/ubi9/ubi"])
 
+    def test_the_default_of_any_variable_in_an_image_field(self):
+        self.assertEqual(self.one('oc run p --image="${POD:-ghcr.io/a/b:1}"\n', "hack/test-cluster/x.sh"), ["ghcr.io/a/b:1"])
+
     def test_a_reference_pinned_by_digest_anywhere(self):
         self.assertEqual(self.one(f'args: [--from, "quay.io/a/b@{D1}"]\n'), [f"quay.io/a/b@{D1}"])
 
@@ -136,6 +145,8 @@ class Scan(unittest.TestCase):
         self.assertEqual(self.one("image: {{ .Values.image | quote }}\n"), [])
         self.assertEqual(self.one('run(f"--image={IDLE_IMAGE}")\n', "hack/lab/lib/x.py"), [])
         self.assertEqual(self.one('{"name": "c", "image": ECHO_IMAGE}\n', "hack/lab/lib/x.py"), [])
+        self.assertEqual(self.one("image: *backend-image\n"), [])
+        self.assertEqual(self.one('oc run p --image="$(cat image.txt)"\n', "hack/test-cluster/x.sh"), [])
 
     def test_reads_only_the_scope(self):
         self.assertEqual(self.refs({"hack/lab/README.md": "image: busybox\n",
@@ -202,6 +213,10 @@ class Check(unittest.TestCase):
     def test_a_row_with_no_date(self):
         errors, _ = self.check(rows=HTTPBIN_ROW.replace("2027-03-22", "soon"))
         self.assertOneError(errors, HTTPBIN, "YYYY-MM-DD")
+
+    def test_a_row_with_a_missing_cell(self):
+        errors, _ = self.check(rows=f"| `{HTTPBIN}` | No build. | 2027-03-22 |")
+        self.assertTrue(any("four cells" in e for e in errors), errors)
 
     def test_a_row_with_no_follow_up(self):
         errors, _ = self.check(rows=HTTPBIN_ROW.replace("Ask for a factory build.", " "))
