@@ -51,8 +51,9 @@ passes.
 
 The job `upgrade` of the workflow `live` installs the chart of a pull
 request's base on the kind lab, upgrades it to the branch's chart and rolls
-it back, under a caller (AC-OPS-9), then runs the default checks. It ran
-with:
+it back, under a caller (AC-OPS-9), then runs the default checks. It
+passed on pull request #27 (2026-12-22): 17 upgrade and rollback results,
+then 405 results of the default checks, none failed. It ran with:
 
 | Component | Version |
 |---|---|

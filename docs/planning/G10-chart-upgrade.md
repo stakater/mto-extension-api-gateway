@@ -77,10 +77,17 @@ make live-upgrade FROM=<ref>   # up, mto, chart-from, upgrade-test, chart, chart
 
 ### `check_upgrade` (`hack/lab/lib/chart_checks.py`, run only when named)
 
+1. Settle first. Right after an install, the gateway and the waypoint run
+   one pod each, and their autoscalers add the others (the lab's minimums:
+   2 and 3). A pod that joins while the caller runs would be measured as
+   the upgrade's: the first runs on pull request #27 saw it, once as a
+   `503`. So the check waits until both run their autoscaler's minimum,
+   every pod ready, and `orders` answers `200` five times in a row.
 1. Before: team-y's objects (`tenant_objects()`, as G.28's checks compare
    them), their `uid`s and those of every `TemplateInstance` in
    `mto-api-gateways` (the parent and the children), the gateway pods, and
-   the release's revision `N`.
+   the release's revision `N`. Fewer than six objects, or no gateway pod,
+   fails: two empty lists would pass every compare.
 1. Under a caller of `orders` once a second (`Steady`): `helm upgrade` to
    this tree's chart with this tree's lab values.
 1. Wait until Template Operator has rendered every `TemplateInstance` of
@@ -94,8 +101,8 @@ make live-upgrade FROM=<ref>   # up, mto, chart-from, upgrade-test, chart, chart
    right after the upgrade would pass before Template Operator applied a
    change.
 1. Then compare: no object changed, is new or is gone; each keeps its
-   `uid`; the gateway pods are the same; the caller saw no `5xx` and no
-   `403`.
+   `uid`; every gateway pod from before still runs; the caller saw no `5xx`
+   and no `403`.
 1. `helm rollback` to revision `N` under a new caller, and the same checks
    against the state before the upgrade.
 
@@ -114,9 +121,10 @@ never cancels the other. Each keeps its own artifact (`live-results`,
 **Each pull request, not a schedule.** The base is what a pull request
 changes, so only a pull request has a meaningful "before". A schedule on
 `main` would upgrade `main` to itself. The two jobs run in parallel, on two
-runners, so the wall time stays about one suite (14 minutes 41 seconds for
-`live`, measured on pull request #24). The run time of `upgrade` is measured
-on this pull request and written into `hack/lab/README.md`.
+runners, so the wall time stays about one suite. Measured on pull
+request #27: `upgrade` 15 minutes 57 seconds, `live` 13 minutes 41 seconds,
+at the same time on two runners. So a pull request waits about 2 minutes
+more.
 
 ### Files
 

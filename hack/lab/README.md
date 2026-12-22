@@ -114,13 +114,17 @@ its `hack/lab/chart/` folder to `hack/lab/.state/from/` and installs them as
 `lab.sh chart` does. A ref with no chart fails: there is nothing to upgrade
 from.
 
-`upgrade-test` runs `check_upgrade`. It notes the release's revision, then,
-under a caller of `orders` once a second, runs `helm upgrade` to the chart of
-this tree, and then `helm rollback` to that revision. After each, it waits
-until Template Operator has rendered every request from the Templates now
-installed. Then it checks that none of team-y's objects changed, is new or
-is gone, that each keeps its `uid`, that the gateway pods did not restart,
-and that the caller saw no `5xx` and no `403` (AC-OPS-9). A published
+`upgrade-test` runs `check_upgrade`. It first waits until the gateway and
+the waypoint run their autoscaler's minimum replicas, every pod ready, and
+`orders` answers `200` five times in a row: right after an install each runs
+one pod, and a pod that joins later would be measured as the upgrade's.
+Then it notes the release's revision and, under a caller of `orders` once a
+second, runs `helm upgrade` to the chart of this tree, and then `helm
+rollback` to that revision. After each, it waits until Template Operator
+has rendered every request from the Templates now installed. Then it checks
+that none of team-y's objects changed, is new or is gone, that each keeps
+its `uid`, that every gateway pod from before still runs, and that the
+caller saw no `5xx` and no `403` (AC-OPS-9). A published
 version never changes (ADR-0015), so any difference fails. After the
 rollback, `make live-upgrade` installs the chart of this tree again and runs
 the default checks on the upgraded lab.
@@ -132,6 +136,11 @@ the tip of the base branch; on `main`, the `main` before the merge. When
 the first parent has no chart (today's `main`), the job writes so in its
 summary and runs nothing. The artifact `upgrade-results` keeps the results
 of both runs, the versions (with the commit it upgraded from) and the log.
+
+One run of `upgrade` takes about 16 minutes on `ubuntu-latest`: 15 minutes
+57 seconds on pull request #27, where `live` took 13 minutes 41 seconds on
+the runner beside it. The two jobs run at the same time, so a pull request
+waits about 2 minutes more than before.
 
 ## Images (story DX.5)
 
