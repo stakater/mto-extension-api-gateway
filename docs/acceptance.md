@@ -574,6 +574,14 @@ pods and one selects each waypoint, on the port `metrics` and
 `/stats/prometheus`; Prometheus shows `istio_requests_total` for `orders`
 from both. With the value off, neither is rendered.
 
+**AC-OPS-9 — An upgrade and a rollback keep every tenant.** *(L)* From the
+previous chart, under a client calling `orders` once per second: an upgrade
+to the new chart, then a `helm rollback` to the previous one. After each,
+Template Operator renders every request from the Templates now installed;
+none of `team-a`'s objects changed, is new or is gone; each keeps its
+`uid`; its gateway pods did not restart; and the client saw no `5xx` and no
+`403`. After an upgrade, the whole suite is green.
+
 ## Migration
 
 Production gateways move one API at a time, on the test cluster first. The
