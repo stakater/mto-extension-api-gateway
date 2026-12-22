@@ -1911,6 +1911,20 @@ def not_rendered():
     return out
 
 
+def unsettled():
+    """team-y's gateway and waypoint Deployments that don't yet run the replicas they should, every one ready: their
+    autoscaler's minimum (Istio makes the autoscaler from the infrastructure ConfigMap), or else the Deployment's."""
+    out = []
+    for ns, name in ((GW_NS, "mto-api-gateway-istio"), (API_NS, "mto-api-gateway-waypoint")):
+        d = json.loads(c.kc("get", "deploy", name, "-n", ns, "-o", "json"))
+        hpa = c.kc("get", "hpa", name, "-n", ns, "--ignore-not-found", "-o", "jsonpath={.spec.minReplicas}").strip()
+        want = int(hpa) if hpa else d["spec"]["replicas"]
+        got = (d["status"].get("readyReplicas", 0), d["status"].get("replicas", 0))
+        if got != (want, want):
+            out.append(f"{ns}/{name}: {got[0]} ready of {got[1]}, want {want}")
+    return out
+
+
 def check_upgrade():
     """G.10, AC-OPS-9: from the release installed now (in make live-upgrade, the chart of FROM), an upgrade to this
     tree's chart and a helm rollback, each under a caller of orders: no object of team-y changes or is replaced, its
@@ -1919,6 +1933,12 @@ def check_upgrade():
     origin = open(FROM_REF).read().strip() if os.path.exists(FROM_REF) else "not lab.sh chart-from"
     c.record("INFO", "G.10", f"the release installed now: revision {rev}, {origin}")
     c.expect("AC-OPS-9", "before the upgrade: Template Operator has rendered every request", until(not_rendered, [], timeout=180), [])
+    # Right after an install the gateway and the waypoint run one pod each, and their autoscalers add the others: a pod
+    # that joins while the caller runs would be measured as the upgrade's. So the caller starts once both have settled.
+    c.expect("AC-OPS-9", "... team-y's gateway and waypoint run their minimum replicas, every one ready",
+             until(unsettled, [], timeout=300), [])
+    c.expect("AC-OPS-9", "... and orders serves: 200 five times in a row",
+             until(lambda: [status("/orders/v2/get", orders_token()) for _ in range(5)], [200] * 5, timeout=120), [200] * 5)
     before, uids, pods = tenant_objects(), tenant_uids(), gw_pods()
     # Never compare nothing with nothing: an empty list on both sides would pass every row below.
     c.expect("AC-OPS-9", "... team-y has objects to compare, and a gateway pod", (len(before) > 5, bool(pods)), (True, True),
