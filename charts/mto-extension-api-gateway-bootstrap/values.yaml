@@ -159,6 +159,16 @@ gateway:
   # The admission policy mto-api-gateway-auto-hosts refuses anyone else a
   # Route or an Ingress for the host of any API, a refused one's too.
   automaticInternalHosts: false
+  # The tenant gateway closes a connection to a backend that has been idle
+  # this long, before the backend closes it (story G.41, version 1.5.0 and
+  # later). Without it, the gateway keeps an idle connection for 1 hour
+  # (Istio's default), and a call that comes as the backend closes it gets
+  # 503. Keep it shorter than every backend's own keep-alive timeout (5 s in
+  # Node.js, uvicorn, Apache and go-httpbin). Whole seconds; "" turns it off.
+  # Applied by a DestinationRule per backend Service in the gateway's
+  # namespace, for the gateway only: it replaces a team's own DestinationRule
+  # for that Service, for the gateway's calls.
+  backendIdleTimeout: 4s
   # Istio applies these to the gateway Deployment it creates (parametersRef).
   # minReplicas is at least 2, so the disruption budget never blocks a drain.
   autoscaling:
@@ -192,13 +202,13 @@ preflight:
 
 # The versions of the extension's templates that teams may name in the
 # required `version` parameter of their gateway request (ADR-0015). This
-# release ships 1.0.0 to 1.4.0 (1.1.0 adds the label
+# release ships 1.0.0 to 1.5.0 (1.1.0 adds the label
 # api-gateway.stakater.com/version to every object a tenant's version
 # renders; 1.2.0 adds the entry point: shared-host prefixes and internal
 # hosts; 1.3.0 adds automatic internal hosts, with
 # gateway.automaticInternalHosts; 1.4.0 adds the team's callerHeaders and
-# telemetry.defaultAccessLog). Empty: every version the release ships. A
-# list allows only those.
+# telemetry.defaultAccessLog; 1.5.0 adds gateway.backendIdleTimeout).
+# Empty: every version the release ships. A list allows only those.
 # The preflight refuses an install that removes a version a gateway request
 # still names, and names the tenant.
 versions:

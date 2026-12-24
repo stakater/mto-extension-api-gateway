@@ -430,7 +430,7 @@ children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK
 # --- 1. structure -------------------------------------------------------------
 
 boot_kinds=$(per_doc 'select(.kind == "Template" or .kind == "TemplateInstance" or .kind == "AuthorizationPolicy") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
-want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$CHILD13,Template/$CHILD14,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
+want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$CHILD13,Template/$CHILD14,Template/$CHILD15,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
 "$YQ" e '.spec.gotemplate' "$WORK/parent.yaml.tpl" > "$WORK/embedded-parent.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "teamGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-team.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "apiGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-api.tpl"
@@ -615,7 +615,7 @@ while read -r ns name want; do
 done < "$FIXTURES/team-instances.txt"
 total_gw=$(count 'select(.kind == "Gateway")' "$WORK/team.yaml")
 [ "$total_gw" = "$n_ok" ] && [ "$n_ok" -gt 0 ] || { req_ok=1; req_msg="$req_msg gateways=$total_gw want $n_ok;"; }
-grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
+grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
 # No tenant gets a load balancer (M13): the annotation is on the Gateway itself.
 not_cip=$(per_doc 'select(.kind == "Gateway" and .metadata.annotations["networking.istio.io/service-type"] != "ClusterIP") | .metadata.namespace' "$WORK/team.yaml" "$WORK/team-certs.yaml" | csv)
 [ -z "$not_cip" ] || { req_ok=1; req_msg="$req_msg gateways without service-type ClusterIP: [$not_cip];"; }
@@ -1224,7 +1224,7 @@ fi
 adm=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
 adm_none=$(count 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding")' "$WORK/bootstrap-novap.yaml")
 deny=$(per_doc 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + "=" + (.spec.validationActions | join(";"))' "$WORK/bootstrap.yaml" | csv)
-pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0"\]' || true)
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0","1.5.0"\]' || true)
 pols="no-adoption not-root rendered-only request-finalizer requests reserved-names tenant-exec tenant-kinds tenant-policies tenant-routes tenant-tokens tenant-workloads"
 want_adm=$(for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do for p in $pols; do echo "$k/mto-api-gateway-$p"; done; done | csv)
 want_deny=$(for p in $pols; do echo "mto-api-gateway-$p=Deny"; done | csv)
@@ -1239,7 +1239,7 @@ ro_kinds=$(vap mto-api-gateway-rendered-only '.spec.matchConstraints.resourceRul
 sc=$(vap mto-api-gateway-requests '.spec.matchConditions[] | select(.name == "spec-changes") | .expression')
 adm_msg=""
 [ "$adm" = "$want_adm" ] && [ "$adm_none" = 0 ] && [ "$deny" = "$want_deny" ] || adm_msg="with the capability [$adm]; without it $adm_none objects; actions [$deny];"
-[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\",\"1.3.0\",\"1.4.0\"] (every shipped version, versions.allowed empty);"
+[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\",\"1.3.0\",\"1.4.0\",\"1.5.0\"] (every shipped version, versions.allowed empty);"
 [ "$(printf '%s\n' "$to_sa" | grep -c .)" = 1 ] || adm_msg="$adm_msg Template Operator bound as [$to_sa], want one;"
 [ "$ro" = "CREATE false request.userInfo.username == '$to_sa'" ] || adm_msg="$adm_msg rendered-only [$ro];"
 [ "$nr" = "istio-system" ] || adm_msg="$adm_msg not-root namespace [$nr];"
@@ -2089,7 +2089,7 @@ for f in "$WORK"/{team,team-certs}/team-b-dev.api-gateway.yaml "$WORK"/api/team-
 done
 [ "$nb" -ge 8 ] || ver_msg="$ver_msg only $nb team-b renders;"
 got=$(per_doc 'select(.kind == "ConfigMap" and .data.versionsAllowed) | .metadata.namespace + "=" + .data.versionsAllowed' "$WORK"/v11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
-[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0,1.3.0,1.4.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
+[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0,1.3.0,1.4.0,1.5.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
 # Every tenant on 1.1.0: every object carries the label, but the statuses of
 # the two requests that name no tenant's gateway; and so do the kinds the
 # fixture renders only for some tenants (certificates, Routes, Telemetry).
@@ -2136,7 +2136,7 @@ pick "$WORK/parent-rev.yaml" Template api-gateway > "$WORK/team-rev.tpl"
 got=$(for r in team-b-dev.api-gateway team-a-test.edge; do render "$WORK/team-rev.tpl" "$WORK/team/$r.ti" "$WORK/rev-$r.yaml"; "$YQ" e 'select(.kind == "Gateway") | .metadata.namespace + "=" + (.metadata.labels["istio.io/rev"] // "none")' "$WORK/rev-$r.yaml"; done | csv)
 [ "$got" = "team-b-dev=canary,team-a-test=stable" ] || ver_msg="$ver_msg mesh revisions [$got];"
 # Without versions.allowed every shipped version is allowed; a narrowed list keeps every child Template.
-[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 5 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
+[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 6 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
 # Mutations: a version gate that also opens on 1.0.0 must change team-a's
 # child; an owner election on the allowed list (not the shipped one) must drop
 # team-a's child when the list is narrowed.
@@ -2165,7 +2165,7 @@ got=$(per_doc 'select(.metadata.name == "mto-api-gateway-preflight") | .kind + "
 want="ClusterRole pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,ClusterRoleBinding pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,Job pre-install,pre-upgrade,pre-rollback 0 before-hook-creation,hook-succeeded,ServiceAccount pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded"
 [ "$got" = "$want" ] || pf_msg="$pf_msg hooks [$got];"
 allowed_env() { "$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec.containers[0].env[] | select(.name == "ALLOWED") | .value' "$1"; }
-[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0 1.3.0 1.4.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
+[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
 [ "$(allowed_env "$WORK/bootstrap-narrow.yaml")" = "1.1.0" ] || pf_msg="$pf_msg narrowed ALLOWED [$(allowed_env "$WORK/bootstrap-narrow.yaml")];"
 bootstrap "$WORK/bootstrap-nopf.yaml" --api-versions "$VAP" --set preflight.enabled=false
 [ "$(count 'select(.metadata.name == "mto-api-gateway-preflight")' "$WORK/bootstrap-nopf.yaml")" = 0 ] || pf_msg="$pf_msg renders with preflight.enabled=false;"

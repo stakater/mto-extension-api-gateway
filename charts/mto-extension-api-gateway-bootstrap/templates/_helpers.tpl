@@ -221,7 +221,7 @@ reason, before anything reaches a tenant.
      first. A version's templates never change once shipped: the render tests
      keep 1.0.0's output (hack/render-fixtures/golden-1.0.0.yaml). */}}
 {{- define "mto-extension-api-gateway-bootstrap.shippedVersions" -}}
-["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0"]
+["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0","1.5.0"]
 {{- end -}}
 
 {{/* The versions teams may name: versions.allowed, or every shipped one. */}}

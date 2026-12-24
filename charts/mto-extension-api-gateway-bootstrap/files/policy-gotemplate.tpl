@@ -31,6 +31,10 @@
            caller claim required, the API's issuers only;
          - per API with a backend outside the cluster (ADR-0014), the
            ServiceEntry and DestinationRule api.<api>.external;
+         - from 1.5.0, with gateway.backendIdleTimeout (story G.41), one
+           DestinationRule mto-api-backend-<hash> per backend Service of the
+           APIs, for the gateway only, that closes an idle connection to the
+           backend after that time; api.<api>.external gets the same;
          - with passthroughRoutes, one OpenShift passthrough Route per API host;
          - with monitoring.podMonitor, the PodMonitor mto-api-gateway: the
            gateway pods' metrics (story G.6);
@@ -61,6 +65,14 @@
        roles headers off. Before 1.4.0 the gateway always sets them, whatever
        the settings say. */ -}}
 {{- $v14 := and $v12 (semverCompare ">=1.4.0" $version) }}
+{{- /* Version 1.5.0 and later (story G.41): the gateway closes an idle
+       connection to a backend after the platform's backends.idleTimeout,
+       before the backend closes it. Before 1.5.0 the gateway keeps it for
+       Istio's default of 1 hour, and a call that comes as the backend closes
+       it gets 503. Empty: as 1.4.0. */ -}}
+{{- $v15 := and $v14 (semverCompare ">=1.5.0" $version) }}
+{{- $idle := "" }}
+{{- if $v15 }}{{ $idle = toString (dig "idleTimeout" "" $p.backends) }}{{ end }}
 {{- $label := $p.tenantLabelKey }}
 {{- $allowedClaim := $p.claims.allowedApis }}
 {{- $callerClaim := $p.claims.caller }}
@@ -748,6 +760,46 @@ spec:
       credentialName: {{ $a.tlsSecret | quote }}
       {{- end }}
       {{- end }}
+    {{- if $idle }}
+    connectionPool:
+      http:
+        idleTimeout: {{ $idle | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- /* From 1.5.0: one rule per backend Service in the cluster, which the APIs
+       on it share, named after the Service. Only for this namespace (exportTo
+       "."), so it reaches no other proxy. For the gateway's calls, it
+       replaces a rule the team has for the Service (Istio takes the rule in
+       the caller's namespace first); the team guide says so. */ -}}
+{{- if $idle }}
+{{- $backends := dict }}
+{{- range $a := $apis }}
+{{- if and $a.service (not $a.external) }}
+{{- $_ := set $backends (printf "%s/%s" $a.namespace $a.service) (dict "namespace" $a.namespace "service" $a.service) }}
+{{- end }}
+{{- end }}
+{{- range $sk := keys $backends | sortAlpha }}
+{{- $b := get $backends $sk }}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ printf "mto-api-backend-%s" (sha256sum $sk | trunc 10) | quote }}
+  namespace: {{ $gwNs | quote }}
+  labels:
+    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/version: {{ $version | quote }}
+    {{ $label }}: {{ $tenant | quote }}
+  annotations:
+    api-gateway.stakater.com/service: {{ $sk | quote }}
+spec:
+  host: {{ printf "%s.%s.svc.%s" $b.service $b.namespace $p.backends.clusterDomain | quote }}
+  exportTo: ["."]
+  trafficPolicy:
+    connectionPool:
+      http:
+        idleTimeout: {{ $idle | quote }}
 {{- end }}
 {{- end }}
 {{- if eq (toString $p.passthroughRoutes) "true" }}
