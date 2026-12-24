@@ -768,9 +768,9 @@ def orders_idle():
     return out
 
 
-def gateway_conns(t0, t1, pods):
+def gateway_conns(t0, pods):
     """How long, in ms, each connection from these gateway pods to orders lasted, from ztunnel's log: the connections
-    that started between t0 and t1 and have ended. ztunnel carries them (HBONE), so it sees who closes."""
+    that ended since t0. ztunnel carries them (HBONE), so it sees when they close."""
     out = []
     for pod in c.kc("get", "pod", "-n", "istio-system", "-l", "app=ztunnel", "-o", "jsonpath={.items[*].metadata.name}").split():
         log = c.kc("logs", "-n", "istio-system", pod, f"--since={int(time.time() - t0) + 60}s", check=False)
@@ -781,7 +781,7 @@ def gateway_conns(t0, t1, pods):
                 continue
             stamp, _, frac = m.group(1).partition(".")
             end = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S")) + float("0." + (frac or "0"))
-            if t0 <= end - int(m.group(3)) / 1000 <= t1:
+            if end >= t0:
                 out.append(int(m.group(3)))
     return sorted(out)
 
@@ -807,13 +807,12 @@ def check_idle():
             # the backend's idle timeout (go-httpbin: 5 s). The keep client also waits after its last call.
             pods, t0 = gw_pods(), time.time()
             out = c.client(c.OUTSIDER, "keep", GW + "/orders/v2/get", HOST, orders_token(), "12", "4.99-5.005")
-            t1 = time.time()
-            time.sleep(3)
+            time.sleep(3)  # the last connection ends 4 s (1.5.0) or 5 s (1.4.0) after the last answer
             try:
                 counts = json.loads(out.splitlines()[-1])["counts"]
             except (ValueError, IndexError, KeyError):
                 counts = {"ERR": out[-160:]}
-            conns = gateway_conns(t0, t1, pods)
+            conns = gateway_conns(t0, pods)
             if version == "1.4.0":
                 c.expect("AC-OPS-10", "on 1.4.0 (the control): the backend closes each idle connection, so every one lasted 5 s or more",
                          (len(conns) > 0, [d for d in conns if d < 5000]), (True, []), f"{len(conns)} connections, ms {conns[:12]}")
@@ -1803,12 +1802,23 @@ def snapshot():
         json.dump(tenant_objects(), f)
 
 
+# The gateway's idle timeout for orders, as version 1.5.0 renders it (story G.41), for the callers below. team-y is on
+# 1.0.0 or 1.1.0 there: those keep an idle connection for 1 hour, go-httpbin closes it after 5 s, and a call that comes
+# at that moment gets 503 with no move and no restart. Not mto-api-* and no managed label: admission, Template Operator
+# and tenant_objects() leave it alone.
+LAB_IDLE = {"apiVersion": "networking.istio.io/v1", "kind": "DestinationRule", "metadata": {"name": "lab-backend-idle", "namespace": GW_NS},
+            "spec": {"host": f"orders.{API_NS}.svc.cluster.local", "exportTo": ["."],
+                     "trafficPolicy": {"connectionPool": {"http": {"idleTimeout": "4s"}}}}}
+
+
 class Steady:
-    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6)."""
+    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6), with the gateway
+    closing an idle connection to orders first (LAB_IDLE)."""
     def __init__(self):
         self.codes, self.halt, self.token = [], threading.Event(), orders_token()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.t0 = self.t1 = 0.0
+        self.idle = []
 
     def run(self):
         while not self.halt.is_set():
@@ -1820,6 +1830,8 @@ class Steady:
             time.sleep(max(0.0, 1.0 - (time.time() - t0)))
 
     def __enter__(self):
+        c.apply(json.dumps(LAB_IDLE))
+        self.idle = until(lambda: sorted(set(orders_idle())), ["4s"], timeout=120)
         self.t0 = time.time()
         self.thread.start()
         return self
@@ -1828,6 +1840,7 @@ class Steady:
         self.halt.set()
         self.thread.join(timeout=60)
         self.t1 = time.time()
+        c.kc("delete", "destinationrule", LAB_IDLE["metadata"]["name"], "-n", GW_NS, "--ignore-not-found")
 
     def summary(self):
         """Every answer but 200 fails, a refused or reset connection too; a bare "ERR" (kubectl exec failed) is the
@@ -1839,6 +1852,8 @@ class Steady:
             failed.append(f"only {len(self.codes)} calls in {elapsed:.0f} s")
         if noise > len(self.codes) / 10:
             failed.append(f"{noise} of {len(self.codes)} calls lost to the lab (kubectl exec)")
+        if self.idle != ["4s"]:
+            failed.append(f"the gateway pods' idle timeouts for orders were {self.idle}, not 4s, when the caller started")
         return failed, f"{len(self.codes)} calls in {elapsed:.0f} s, {self.codes.count(200)} x 200, {noise} lab errors (kubectl exec), others {failed[:5]}"
 
 
