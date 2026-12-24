@@ -151,6 +151,7 @@ class Scan(unittest.TestCase):
     def test_reads_only_the_scope(self):
         self.assertEqual(self.refs({"hack/lab/README.md": "image: busybox\n",
                                     "hack/lab/.state/x.yaml": "image: busybox\n",
+                                    "test/openshift/.report/tap.txt": "image: busybox\n",
                                     "hack/render-fixtures/x.yaml": "image: busybox\n",
                                     "charts/c/values.yaml": "image: busybox\n"}), [])
 

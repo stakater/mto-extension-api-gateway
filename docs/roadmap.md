@@ -616,7 +616,7 @@ another owner that already has the host keeps it until it is deleted: the
 router does not admit the extension's `Route` (`HostAlreadyClaimed`), or
 admits the other one beside it on its path. When it is deleted, only a cluster
 admin can make it again, and the extension's `Route` takes the host. The
-smoke test names each such `Route`, with its namespace and path, and the router's reason, and
+smoke test (since G.38, the OpenShift suite) names each such `Route`, with its namespace and path, and the router's reason, and
 each `Route` that the extension did not make and that holds a host of the
 `ConfigMap`, with the API. Not in this story (G.36): refusing an automatic
 host that such a `Route` holds, and an age order that counts every live
@@ -695,8 +695,11 @@ host refused, a hand-written route refused, a version move with no restart.
 Each case waits for a condition, never a fixed time; a case that can't run
 calls `skip` with the reason. A workflow runs it nightly and on a release
 tag, and keeps the report. Satisfies **AC-AUTH-1**, **AC-AUTH-2**,
-**AC-AUTH-3**, **AC-AUTH-4**, **AC-RL-1**, **AC-ISO-3**, **AC-ISO-5**,
-**AC-ISO-6**, **AC-OPS-5** on OpenShift.
+**AC-AUTH-3**, **AC-AUTH-4**, **AC-RL-1**, **AC-ISO-2** (the other tenant's
+API on this tenant's host), **AC-ISO-5**, **AC-ISO-6**, **AC-OPS-5** on
+OpenShift. AC-ISO-3 waits for a caller with a role for another tenant's API
+in the tutorial's realm. Planning:
+[`planning/G38-openshift-suite.md`](planning/G38-openshift-suite.md).
 
 **Story G.39 — The rate limit service runs a hardened image** 📝 *Draft*
 
