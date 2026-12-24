@@ -24,8 +24,8 @@ An image passes when one of these is true:
    which the lab runs as customers do.
 1. The exact reference is in **Exemptions** below, until its date.
 
-The lint reads every file in those folders but Markdown and
-`hack/lab/.state/`. It finds a YAML `image:`, a JSON or Python
+The lint reads every file in those folders but Markdown,
+`hack/lab/.state/` and the suite's report, `test/openshift/.report/`. It finds a YAML `image:`, a JSON or Python
 `"image": "…"`, a `--image=…` flag, an assignment to a name that ends in
 `IMAGE` or `HUB` (or the default of such a variable, `${CURL_IMAGE:-…}`),
 and any reference pinned by digest. It does not see the images that the

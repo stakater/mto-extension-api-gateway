@@ -82,6 +82,7 @@ with the reason when it does not hold.
 | `Makefile` | Target `openshift`: runs the suite with bats at a pinned version, writes the TAP output and a JUnit report to `OPENSHIFT_REPORT` (default `test/openshift/.report`, ignored by git). |
 | `.github/workflows/openshift.yaml` | The workflow (below). |
 | `hack/test-cluster/smoke-test.sh` | Deleted: the suite replaces it. |
+| `hack/check_images.py` | Skips the generated `test/openshift/.report/`, as it skips `hack/lab/.state/`; a unit test pins it. `make lint` skips it too. |
 
 Docs: `docs/test-cluster.md` section 5 runs the suite instead of the smoke
 test; `CLAUDE.md` names the suite; `docs/test-images.md` names
