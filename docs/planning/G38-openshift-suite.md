@@ -72,7 +72,7 @@ with the reason when it does not hold.
 |---|---|
 | `test/openshift/setup_suite.bash` | Reads the settings, checks the tools and the login, writes the CA to a temporary file, starts the port-forward to the router, writes `versions.md`, and exports the run prefix. `teardown_suite` deletes every object with the run's label, waits until it and what it rendered are gone, lists them in `cleanup.txt`, and stops the port-forward. |
 | `test/openshift/helpers.bash` | Shared helpers: `oc_as` (act as a tenant owner, with the group the Multi-Tenant Operator generates), `token` (client credentials grant, into a variable), `http` (one call through the router), `expect_code` (call until the wanted status, waiting out a used-up rate limit window), `wait_for` (poll a command until it holds or a timeout), `refused` (a server dry run that admission must refuse with a given text). |
-| `test/openshift/01-platform.bats` | The parent and the Templates are ready, the admission policies exist, both tenants' gateways are `ok` and `Programmed` on ClusterIP Services, their pods run under `restricted-v2`, the router admits every `mto-api-*` `Route`, and no other `Route` holds their hosts. |
+| `test/openshift/01-platform.bats` | The parent and the Templates are ready, both tenants' gateways are `ok` and `Programmed` on ClusterIP Services, their pods run under `restricted-v2`, the router admits every `mto-api-*` `Route`, and no other `Route` holds their hosts or an automatic internal host. |
 | `test/openshift/02-tokens.bats` | Steps 6 and 7 of the tutorial on `orders`: the token checks and the forged headers. |
 | `test/openshift/03-requests.bats` | Steps 4 and 5 as the tenant owner: a gateway request (server dry run), and a new `api` request, called through the router, then deleted. |
 | `test/openshift/04-isolation.bats` | Steps 8 and 10: the backend lock, the other tenant's API on this tenant's host, the hand-written route, and the smoke test's admission probes. |
@@ -101,14 +101,18 @@ later.
 
 Every value has the tutorial's default and an environment variable:
 `TENANT`, `NS`, `OWNER` (team-a, team-a-dev, anna), `OTHER_TENANT`,
-`OTHER_NS`, `OTHER_OWNER` (team-b, team-b-dev, ben), `PLATFORM_NS`
-(mto-api-gateways), `GATEWAY_REQUEST` (api-gateway), `API`, `API_PATH`,
-`OPEN_PATH` (orders, /orders/v2, /healthz), `BASE_DOMAIN` (`apis.` and the
-cluster's apps domain), `KEYCLOAK_URL` (`https://keycloak.<apps domain>/realms/apis`),
+`OTHER_NS`, `OTHER_OWNER` (team-b, team-b-dev, ben), `OWNER_GROUP`,
+`OTHER_OWNER_GROUP` (found on the cluster, as the tutorial finds them),
+`PLATFORM_NS` (mto-api-gateways), `GATEWAY_REQUEST`,
+`OTHER_GATEWAY_REQUEST` (api-gateway), `API`, `OPEN_PATH` (orders,
+/healthz), `APPS_DOMAIN` (read from the cluster), `BASE_DOMAIN` (`apis.`
+and the apps domain), `KEYCLOAK_URL` (`https://keycloak.<apps domain>/realms/apis`),
 `KEYCLOAK_NS`, `CALLERS_SECRET`, `CALLER`, `BARE_CALLER` (keycloak,
 api-callers, shop, bare), `CA_SECRET`, `CA_NS` (tutorial-ca, cert-manager),
 `RL_LIMIT` (10, the tier `silver` per minute), `ROUTER` (port-forward),
-`CURL_IMAGE`, `MOVE_TO` (empty), `RUN_ID`.
+`ROUTER_SERVICE` (openshift-ingress/router-internal-default),
+`CURL_IMAGE`, `MOVE_TO` (empty), `RUN_ID`. The API's URL, host, path and
+backend come from its status ConfigMap, `api.<API>`.
 
 ### Cases
 
@@ -117,9 +121,9 @@ never a fixed time. A case that can't run calls `skip` with the reason.
 
 | File | Case | Ids | On the shared cluster |
 |---|---|---|---|
-| 01 | The parent, the Templates of each tenant's version, the admission policies | — | runs |
+| 01 | The parent, the Templates of each tenant's version, none stuck in deletion | — | runs |
 | 01 | Each tenant's gateway request is `ok`, its Gateway `Programmed`, its Service ClusterIP, its pods labelled and under `restricted-v2` | AC-LIFE-1 (in part) | runs |
-| 01 | The router admits each extension `Route`; no other `Route` holds its host | — | runs |
+| 01 | The router admits each extension `Route`; no other `Route` holds its host or an automatic internal host | — | runs |
 | 02 | No token, a token in the query string only: 403; `shop`: 200 | AC-AUTH-1 | runs |
 | 02 | Not a token, and `shop`'s claims signed by another key: 401; `shop`: 200 | AC-AUTH-2 (in part) | runs |
 | 02 | `bare`: 403; `shop`: 200 | AC-AUTH-3 | runs |
@@ -209,10 +213,12 @@ What is NOT changing: the chart, its values, the render tests, the lab,
 - Shared and internal hosts, backends outside the cluster, claim headers
   and caller headers off: the tutorial leaves them out. The kind lab covers
   them.
-- The smoke test's object checks that a call already proves (the token
-  check and the filters exist, the rate limit service runs, the backend
-  lock's policy), and its checks of entry `Route`s for shared and internal
-  hosts beyond "admitted, and no other `Route` holds the host".
+- The smoke test's object checks that a call or an admission case already
+  proves (the token check, the filters and the root policies exist, the
+  admission policies and their bindings exist, the rate limit service
+  runs, the backend lock's policy and its waypoint), and its checks of the
+  team settings the tutorial does not set (claim headers, caller headers
+  off, the access log's `Telemetry`) and of backends outside the cluster.
 - Adding the kubeconfig secret: a repository admin does it.
 
 ## Done means

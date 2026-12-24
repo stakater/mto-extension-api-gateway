@@ -1,7 +1,7 @@
 # The images the tests run
 
 Story DX.5. Every image that the kind lab (`hack/lab/`) and the OpenShift
-tests (`hack/test-cluster/`, and `test/` when it exists) name is an image
+tests (`hack/test-cluster/` and `test/openshift/`) name is an image
 that Stakater ships or approves, pinned by digest. Then a test does not
 break when a registry refuses a pull, and it runs no code that we did not
 choose.
