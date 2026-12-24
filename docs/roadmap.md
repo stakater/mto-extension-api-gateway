@@ -465,9 +465,9 @@ branch's; a rollback to the previous chart on a cluster that serves
 traffic; through both, no tenant object changed or replaced, and a caller
 sees no `5xx` and no `403`; the runs kept as evidence, and the tested
 versions written into [`support-matrix.md`](support-matrix.md) (#7). The
-Service Mesh minor upgrade is story G.40 (split on 2026-12-22). Satisfies
-**AC-OPS-1** (open question in the planning doc), **AC-OPS-4**,
-**AC-OPS-9**. Planning:
+Service Mesh minor upgrade is story G.40 (split on 2026-12-22), and so is
+AC-OPS-1 (moved on 2026-12-24). Satisfies **AC-OPS-4**, **AC-OPS-9**.
+Planning:
 [`planning/G10-chart-upgrade.md`](planning/G10-chart-upgrade.md).
 
 **Story G.28 — Teams choose their version** 📝 *Draft* — semantic versions;
@@ -735,8 +735,11 @@ upgrades istio-cni and ztunnel one node at a time, each node cordoned and
 drained first, then runs the default checks again. No failed request during
 the gateway's moves; the whole suite green before and after; the versions
 written into [`support-matrix.md`](support-matrix.md). One commit that breaks
-the move is seen to turn the job red. Satisfies **AC-OPS-3**, **AC-OPS-6**
-(the move to another revision).
+the move is seen to turn the job red. On the same two nodes, a load on
+team-y's gateway scales it up from its minimum and back down, and a node
+drain keeps one gateway pod (its `PodDisruptionBudget`). Satisfies
+**AC-OPS-1** (moved from G.10 on 2026-12-24: the drain needs the second
+node), **AC-OPS-3**, **AC-OPS-6** (the move to another revision).
 
 ---
 

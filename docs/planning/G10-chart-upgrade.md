@@ -168,8 +168,8 @@ Why it does not fit this pull request:
 - **CPU.** Not the limit: a second istiod requests 50m. A second kind node
   adds the kubelet and Istio's node agents to the same 4 CPUs.
 
-Story G.40 (📝 Draft, in `docs/roadmap.md`) holds it, with AC-OPS-3 and the
-revision move of AC-OPS-6.
+Story G.40 (📝 Draft, in `docs/roadmap.md`) holds it, with AC-OPS-3, the
+revision move of AC-OPS-6, and AC-OPS-1 (the load and the node drain).
 
 ## Tests (red first)
 
@@ -198,13 +198,11 @@ revision move of AC-OPS-6.
   (story G.38).
 - A rollback past a version that a tenant uses: the preflight runs before a
   rollback too, but no check makes that case.
-- AC-OPS-1 (the gateway follows the load). G.10 cites it, but it is not an
-  upgrade scenario: this pull request does not test it (open question 1).
+- AC-OPS-1 (the gateway follows the load). It is not an upgrade scenario,
+  and its node drain needs a second kind node: moved to G.40 (2026-12-24).
 
 ## Open questions (answer before 👍 Approved)
 
-1. **AC-OPS-1.** Keep it in G.10, which then needs a load and drain check
-   before it is done, or move it to a story of its own?
 1. **Istio 1.27.9.** The `upgrade` job runs on the lab's default, Istio
    1.30.8. A second matrix entry on 1.27.9 doubles the cost; this pull
    request does not add one.
