@@ -152,8 +152,7 @@ gateway's calls skip it, M4; other callers are out of scope).
   cluster for `orders` (its `config_dump`), one kept connection calls
   `orders` 12 times with a pause of 4.99 to 5.005 s after each answer
   (`client.py keep`). Then ztunnel's log gives each connection from a
-  gateway pod to `orders` that started and ended in that time, and how long
-  it lasted.
+  gateway pod to `orders` that ended in that time, and how long it lasted.
     - `1.4.0` (the control): at least one such connection, and every one
       lasted 5 s or more: go-httpbin closed it. The race's `503`s, if any,
       are an `INFO` row.
