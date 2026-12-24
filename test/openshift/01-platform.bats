@@ -22,9 +22,10 @@ setup() { load helpers; }
 }
 
 @test "each tenant's gateway is ok and Programmed behind a ClusterIP Service, and its pods run under restricted-v2" {
-  # AC-LIFE-1 (in part): the request made as the tenant's owner in the
-  # tutorial has its gateway; no security context constraint beyond
-  # OpenShift's default is needed.
+  # The requests the owners made in the tutorial have their gateways, and
+  # need no security context constraint beyond OpenShift's default. No
+  # acceptance id: the scenario of a new tenant's first request needs a
+  # tenant without a gateway.
   local ns req tenant pods
   for ns in "$NS" "$OTHER_NS"; do
     if [ "$ns" = "$NS" ]; then req=$GATEWAY_REQUEST tenant=$TENANT; else req=$OTHER_GATEWAY_REQUEST tenant=$OTHER_TENANT; fi

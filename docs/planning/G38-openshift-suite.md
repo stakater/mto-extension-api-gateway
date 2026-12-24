@@ -3,7 +3,7 @@
 Story: `docs/roadmap.md` G.38 (status must be 👍 Approved before this
 doc is implemented). Acceptance: AC-AUTH-1, AC-AUTH-2 (in part), AC-AUTH-3,
 AC-AUTH-4, AC-RL-1, AC-ISO-2, AC-ISO-5, AC-ISO-6, AC-OPS-5, and in part
-AC-LIFE-1, AC-LIFE-2, AC-LIFE-6, AC-LIFE-7, AC-KNOB-1. AC-ISO-3 is not
+AC-LIFE-2, AC-LIFE-6, AC-LIFE-7, AC-KNOB-1. AC-ISO-3 and AC-LIFE-1 are not
 proven here (see "Cases").
 
 ## Why (one paragraph)
@@ -123,14 +123,14 @@ never a fixed time. A case that can't run calls `skip` with the reason.
 | File | Case | Ids | On the shared cluster |
 |---|---|---|---|
 | 01 | The parent, the Templates of each tenant's version, none stuck in deletion | — | runs |
-| 01 | Each tenant's gateway request is `ok`, its Gateway `Programmed`, its Service ClusterIP, its pods labelled and under `restricted-v2` | AC-LIFE-1 (in part) | runs |
+| 01 | Each tenant's gateway request is `ok`, its Gateway `Programmed`, its Service ClusterIP, its pods labelled and under `restricted-v2` | — | runs |
 | 01 | The router admits each extension `Route`; no other `Route` holds its host or an automatic internal host | — | runs |
 | 02 | No token, a token in the query string only: 403; `shop`: 200 | AC-AUTH-1 | runs |
 | 02 | Not a token, and `shop`'s claims signed by another key: 401; `shop`: 200 | AC-AUTH-2 (in part) | runs |
 | 02 | `bare`: 403; `shop`: 200 | AC-AUTH-3 | runs |
 | 02 | Forged `x-sub`, `x_sub`, `x-roles` never reach the backend; the gateway sets them from the token | AC-AUTH-4 | runs |
 | 02 | The team's correlation ID: set when the caller sends none, kept when it sends one | AC-KNOB-1 (in part) | runs when the team turned it on |
-| 03 | The owner may make a gateway request (server dry run); the other tenant's owner may not | AC-LIFE-1 (in part) | runs |
+| 03 | The owner may make a gateway request (server dry run); the other tenant's owner may not | — | runs |
 | 03 | The owner publishes an API: status `ok`, route accepted, the router admits its `Route` | AC-ISO-6 | runs |
 | 03 | Through the router, the new host reaches the gateway; `shop` is refused there and served on `orders` | AC-AUTH-3 | runs |
 | 03 | Deleting the API removes its route, rule and `Route`; `orders` still serves | AC-LIFE-2 (in part) | runs |
@@ -142,6 +142,11 @@ never a fixed time. A case that can't run calls `skip` with the reason.
 | 05 | `shop` calls in one window: the tier's limit of 200s, then 429s | AC-RL-1 | runs |
 | 06 | A version the platform does not allow, and no version, are refused; `mto-api-gateway-versions` lists each tenant's version | AC-OPS-5 | runs |
 | 06 | The gateway moves to `MOVE_TO` and back with no pod restart, and a client sees no 5xx and no 403 | AC-OPS-5 | skip unless `MOVE_TO` is set: it changes the tenant's gateway request, which the run does not own |
+
+The two gateway cases name no id: AC-LIFE-1 (a new tenant's first
+request gets its gateway) needs a real request, which the shared cluster's
+rules leave out. DX.4 lists AC-LIFE-1 as untested; a case "in part" would
+take it off that list.
 
 The story's id list says AC-ISO-3 for the case "the other tenant's API on
 this tenant's host". That case is AC-ISO-2 (a host outside the tenant's

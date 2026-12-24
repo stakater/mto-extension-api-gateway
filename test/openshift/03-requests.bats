@@ -14,9 +14,10 @@ route_admitted() {
     jq -r --arg h "$1" '[.items[] | select(.spec.host == $h) | .status.ingress[]?.conditions[]? | select(.type == "Admitted") | .status] | join(",")'
 }
 
-@test "AC-LIFE-1: the tenant's owner may ask for a gateway; the other tenant's owner may not" {
-  # In part: a server dry run. The tenant has its gateway already, and a
-  # second request in the same tenant would risk it: a tenant has one gateway.
+@test "the tenant's owner may ask for a gateway; the other tenant's owner may not" {
+  # A server dry run: the tenant has its gateway already, and a second
+  # request in the same tenant would risk it. No acceptance id: the
+  # scenario of a new tenant's first request needs a real request.
   local version
   version=$(version_of "$NS" "$GATEWAY_REQUEST")
   run as_owner create --dry-run=server -f - < <(gateway_request "$RUN_ID-gw" "$NS" "{ name: version, value: \"$version\" }")
