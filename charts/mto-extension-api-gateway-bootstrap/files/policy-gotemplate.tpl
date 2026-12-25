@@ -768,10 +768,13 @@ spec:
 {{- end }}
 {{- end }}
 {{- /* From 1.5.0: one rule per backend Service in the cluster, which the APIs
-       on it share, named after the Service. Only for this namespace (exportTo
-       "."), so it reaches no other proxy. For the gateway's calls, it
-       replaces a rule the team has for the Service (Istio takes the rule in
-       the caller's namespace first); the team guide says so. */ -}}
+       on it share, named after the Service. Only for the gateway's pods: only
+       this namespace (exportTo "."), and there only the pods the
+       workloadSelector names, so a waypoint or a backend in this namespace
+       keeps the team's own rule. For the gateway's calls, it replaces a rule
+       the team has for the Service (Istio takes the rule in the caller's
+       namespace first, and one that selects the caller before one that does
+       not); the team guide says so. */ -}}
 {{- if $idle }}
 {{- $backends := dict }}
 {{- range $a := $apis }}
@@ -796,6 +799,9 @@ metadata:
 spec:
   host: {{ printf "%s.%s.svc.%s" $b.service $b.namespace $p.backends.clusterDomain | quote }}
   exportTo: ["."]
+  workloadSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: mto-api-gateway
   trafficPolicy:
     connectionPool:
       http:

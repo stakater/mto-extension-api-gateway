@@ -133,7 +133,10 @@ the pods to settle; this race explains it as well.
       api-gateway.stakater.com/service: team-a-test/orders
   spec:
     host: orders.team-a-test.svc.cluster.local
-    exportTo: ["."]                  # the gateway only
+    exportTo: ["."]                  # this namespace only
+    workloadSelector:                # and there the gateway's pods only
+      matchLabels:
+        gateway.networking.k8s.io/gateway-name: mto-api-gateway
     trafficPolicy:
       connectionPool:
         http:
@@ -160,8 +163,8 @@ gateway's calls skip it, M4; other callers are out of scope).
       the gateway closed it after 4 s idle. Every call got `200`.
   team-y goes back to `1.0.0` at the end.
 - `Steady` (the caller of AC-OPS-5, AC-OPS-6 and AC-OPS-9) applies a
-  `DestinationRule` `lab-backend-idle` in `team-y-gw`, the same as `1.5.0`
-  renders for `orders`, waits until every gateway pod has the 4 s idle
+  `DestinationRule` `lab-backend-idle` in `team-y-gw`, with the idle timeout
+  that `1.5.0` renders for `orders`, waits until every gateway pod has the 4 s idle
   timeout for `orders`, and removes the rule after. team-y is on `1.0.0`
   and `1.1.0` there, and those versions keep the race (ADR-0015). With the
   rule, the caller measures the move, the restarts and the upgrade, which
@@ -193,14 +196,18 @@ gateway's calls skip it, M4; other callers are out of scope).
    chart change (the release does not ship `1.5.0`). With team-a on `1.5.0`
    (one API on an external backend, the others in the cluster): its child
    has one `DestinationRule` per in-cluster backend Service of its APIs,
-   each with the Service's host, `exportTo: ["."]` and the value as its
-   idle timeout, in the gateway's namespace; its external `DestinationRule`
+   each with the Service's host, `exportTo: ["."]`, a `workloadSelector`
+   for the gateway's pods and the value as its idle timeout, in the
+   gateway's namespace; its external `DestinationRule`
    has the idle timeout; with the value empty, `1.5.0` renders as `1.4.0`
    but the version label; below `1.5.0` nothing changes (with check 29's
    frozen `1.0.0`); the objects validate against the CRDs; the install
    fails on `0s` and on `4`. Mutations, each caught: the version gate
-   opened on `1.4.0`, a constant timeout, `exportTo` dropped, the host in
-   the gateway's namespace, the external rule without the timeout.
+   opened on `1.4.0`, a constant timeout, `exportTo` dropped, the selector
+   for other pods, the host in the gateway's namespace, the external rule
+   without the timeout. The selector came from review: without it, a
+   waypoint or a backend in the gateway's namespace would use the rule too,
+   and it would merge with a team's own rule for a Service there.
 1. Live `check_idle`, red before the chart change (admission refuses
    `1.5.0`).
 1. The golden (`make golden`) changes: the bootstrap renders the child

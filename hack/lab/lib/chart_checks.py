@@ -800,7 +800,7 @@ def check_idle():
             child = "api-gateway-policy-v" + version.replace(".", "-")
             instance(GW_NS, "api-gateway", "api-gateway", {"version": version})
             if not c.expect("G.41", f"team-y on {version}: its policy renders from {child}", until(child_ref, child, timeout=180), child):
-                return
+                break  # and still wait below for team-y to be back on 1.0.0
             c.expect("AC-OPS-10", f"... every gateway pod's cluster for orders has the idle timeout [{idle or 'none: Envoy default, 1 h'}]",
                      until(lambda: sorted(set(orders_idle())), [idle], timeout=180), [idle])
             # drop 4's keep-alive probe: one kept connection to the gateway, and a pause of about 5 s after each answer,
@@ -1802,7 +1802,7 @@ def snapshot():
         json.dump(tenant_objects(), f)
 
 
-# The gateway's idle timeout for orders, as version 1.5.0 renders it (story G.41), for the callers below. team-y is on
+# The gateway's idle timeout for orders, as version 1.5.0 has it (story G.41), for the callers below. team-y is on
 # 1.0.0 or 1.1.0 there: those keep an idle connection for 1 hour, go-httpbin closes it after 5 s, and a call that comes
 # at that moment gets 503 with no move and no restart. Not mto-api-* and no managed label: admission, Template Operator
 # and tenant_objects() leave it alone.
@@ -1831,7 +1831,11 @@ class Steady:
 
     def __enter__(self):
         c.apply(json.dumps(LAB_IDLE))
-        self.idle = until(lambda: sorted(set(orders_idle())), ["4s"], timeout=120)
+        try:
+            self.idle = until(lambda: sorted(set(orders_idle())), ["4s"], timeout=120)
+        except Exception:  # with raises before the block, so __exit__ never runs: remove the rule here
+            self.drop_rule()
+            raise
         self.t0 = time.time()
         self.thread.start()
         return self
@@ -1840,6 +1844,10 @@ class Steady:
         self.halt.set()
         self.thread.join(timeout=60)
         self.t1 = time.time()
+        self.drop_rule()
+
+    @staticmethod
+    def drop_rule():
         c.kc("delete", "destinationrule", LAB_IDLE["metadata"]["name"], "-n", GW_NS, "--ignore-not-found")
 
     def summary(self):

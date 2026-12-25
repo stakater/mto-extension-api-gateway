@@ -3669,22 +3669,25 @@ else
   OBJECTS="$WORK/objects.yaml"
   D="$WORK/id/child"; D14="$WORK/id14/child"
   # Each DestinationRule: namespace, what it is for (the Service, or the
-  # external API), host, exportTo, idle timeout.
-  id_drs() { per_doc 'select(.kind == "DestinationRule") | .metadata.namespace + " " + (.metadata.annotations["api-gateway.stakater.com/service"] // ("api " + .metadata.annotations["api-gateway.stakater.com/api"])) + " " + .spec.host + " " + ((.spec.exportTo // []) | join(",")) + " " + (.spec.trafficPolicy.connectionPool.http.idleTimeout // "-")' "$@"; }
+  # external API), host, exportTo, the pods it selects, idle timeout.
+  id_drs() { per_doc 'select(.kind == "DestinationRule") | .metadata.namespace + " " + (.metadata.annotations["api-gateway.stakater.com/service"] // ("api " + .metadata.annotations["api-gateway.stakater.com/api"])) + " " + .spec.host + " " + ((.spec.exportTo // []) | join(",")) + " " + ((.spec.workloadSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(",") | sub("^$"; "-")) + " " + (.spec.trafficPolicy.connectionPool.http.idleTimeout // "-")' "$@"; }
   got=$(id_drs "$WORK/id/child.yaml" | csv)
-  want="team-a-test api team-a-dev/partner partner.example.net . 4s"
-  want="$want,team-a-test team-a-dev/e e.team-a-dev.svc.cluster.local . 4s"
-  want="$want,team-a-test team-a-dev/orders orders.team-a-dev.svc.cluster.local . 4s"
-  want="$want,team-a-test team-a-dev/rl rl.team-a-dev.svc.cluster.local . 4s"
-  want="$want,team-a-test team-a-dev/x x.team-a-dev.svc.cluster.local . 4s"
-  want="$want,team-a-test team-a-test/payments payments.team-a-test.svc.cluster.local . 4s"
-  want="$want,team-b-dev api team-b-dev/mtls mtls.example.net . 4s"
-  want="$want,team-b-dev api team-b-dev/plain plain.example.net . 4s"
-  want="$want,team-b-dev team-b-dev/catalog catalog.team-b-dev.svc.cluster.local . 4s"
-  want="$want,team-b-dev team-b-dev/rl rl.team-b-dev.svc.cluster.local . 4s"
-  want="$want,team-core api team-core/corea shared.example.net . -"
-  want="$want,team-core api team-core/coreb shared.example.net . -"
+  want="team-a-test api team-a-dev/partner partner.example.net . - 4s"
+  want="$want,team-a-test team-a-dev/e e.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-dev/orders orders.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-dev/rl rl.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-dev/x x.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-test/payments payments.team-a-test.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-b-dev api team-b-dev/mtls mtls.example.net . - 4s"
+  want="$want,team-b-dev api team-b-dev/plain plain.example.net . - 4s"
+  want="$want,team-b-dev team-b-dev/catalog catalog.team-b-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-b-dev team-b-dev/rl rl.team-b-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-core api team-core/corea shared.example.net . - -"
+  want="$want,team-core api team-core/coreb shared.example.net . - -"
   [ "$got" = "$want" ] || id_msg="$id_msg DestinationRules [$got], want [$want];"
+  # No Service rule below 1.5.0: team-a and team-b on 1.4.0 have in-cluster
+  # backends too.
+  [ "$(count 'select(.kind == "DestinationRule" and (.metadata.name | test("^mto-api-backend-")))' "$WORK/id14/child.yaml")" = 0 ] || id_msg="$id_msg a Service rule on 1.4.0;"
   # A Service's rule is named mto-api-backend-<the first 10 of sha256 of
   # <namespace>/<name>>, so a name never changes with the APIs on it, and
   # carries the extension's and the tenant's labels and the version.
@@ -3733,7 +3736,7 @@ else
   [ "$got" = "7s" ] || id_msg="$id_msg with 7s, team-a's idle timeouts [$got];"
   [ "$(count 'select(.kind == "DestinationRule")' "$WORK/id7-team-a.yaml")" = 6 ] || id_msg="$id_msg with 7s, not 6 rules for team-a;"
   got=$(id_drs "$WORK/idoff-team-a.yaml" | csv)
-  [ "$got" = "team-a-test api team-a-dev/partner partner.example.net . -" ] || id_msg="$id_msg with the value empty, team-a's rules [$got];"
+  [ "$got" = "team-a-test api team-a-dev/partner partner.example.net . - -" ] || id_msg="$id_msg with the value empty, team-a's rules [$got];"
   id_strip "$WORK/idoff-team-a-s.yaml" "$WORK/idoff-team-a.yaml"
   same "$WORK/idoff-team-a-s.yaml" "$WORK/id14-team-a.yaml" || id_msg="$id_msg with the value empty, 1.5.0 differs from 1.4.0 by more than the version;"
   # Below 1.5.0 the value changes nothing: team's 1.4.0 child is the same
@@ -3767,6 +3770,7 @@ else
   mut_id 's/idleTimeout: {{ $idle | quote }}/idleTimeout: "4s"/' "$WORK/child-v15-id7.tpl" "$D/api-gateway-policy-team-a.ti" "$WORK/id7-team-a.yaml"
   mut_id '/mto-api-backend-%s/,/exportTo:/s/exportTo: \["."\]/exportTo: ["*"]/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
   mut_id 's/\$b.service \$b.namespace/$b.service $gwNs/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
+  mut_id '/mto-api-backend-%s/,/idleTimeout/s/gateway-name: mto-api-gateway$/gateway-name: other/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
   mut_id '/api.%s.external/,/idleTimeout/s/{{- if \$idle }}/{{- if false }}/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
   OBJECTS="$WORK/objects.yaml"
 fi
