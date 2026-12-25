@@ -9,7 +9,7 @@ Tenant team-y asked for its gateway (team-y-gw) and published two APIs (team-y-a
 mesh, as the router) to the gateway's Service over HTTPS, with the API's host as SNI and Host. Each denial is paired
 with an allow. Results: hack/lab/.state/results-<istio>-drop1.md.
 """
-import base64, json, os, re, subprocess, sys, threading, time
+import base64, calendar, json, os, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -745,6 +745,89 @@ def check_default_log():
     back = until(lambda: (child_ref(), exists("telemetry.telemetry.istio.io", GW_NS, "mto-api-gateway-telemetry")),
                  ("api-gateway-policy-v1-0-0", False), timeout=180)
     c.expect("G.37", "team-y back on 1.0.0: no default log, no Telemetry", back, ("api-gateway-policy-v1-0-0", False))
+
+
+ORDERS_CLUSTER = f"outbound|80||orders.{API_NS}.svc.cluster.local"
+
+
+def orders_idle():
+    """Each gateway pod's idle timeout for orders, from its config_dump: "" for none (Envoy's default, 1 hour), "none"
+    for no cluster, "ERR" for no answer."""
+    out = []
+    for pod in gw_pods():
+        dump = c.kc("exec", "-n", GW_NS, pod, "-c", "istio-proxy", "--", "pilot-agent", "request", "GET",
+                    "config_dump?resource=dynamic_active_clusters", check=False)
+        try:
+            configs = json.loads(dump[dump.index("{"):])["configs"]
+        except (ValueError, KeyError):
+            out.append("ERR")
+            continue
+        cl = next((x["cluster"] for x in configs if x.get("cluster", {}).get("name") == ORDERS_CLUSTER), None)
+        opts = (cl or {}).get("typed_extension_protocol_options", {}).get("envoy.extensions.upstreams.http.v3.HttpProtocolOptions", {})
+        out.append(opts.get("common_http_protocol_options", {}).get("idle_timeout", "") if cl else "none")
+    return out
+
+
+def gateway_conns(t0, pods):
+    """How long, in ms, each connection from these gateway pods to orders lasted, from ztunnel's log: the connections
+    that ended since t0. ztunnel carries them (HBONE), so it sees when they close."""
+    out = []
+    for pod in c.kc("get", "pod", "-n", "istio-system", "-l", "app=ztunnel", "-o", "jsonpath={.items[*].metadata.name}").split():
+        log = c.kc("logs", "-n", "istio-system", pod, f"--since={int(time.time() - t0) + 60}s", check=False)
+        for line in log.splitlines():
+            m = re.search(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z\s+info\s+access\s+connection complete.*'
+                          r'src\.workload="([^"]*)".*dst\.service="orders\.' + API_NS + r'\.svc\.[^"]*".*duration="(\d+)ms"', line)
+            if not m or m.group(2) not in pods:
+                continue
+            stamp, _, frac = m.group(1).partition(".")
+            end = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S")) + float("0." + (frac or "0"))
+            if end >= t0:
+                out.append(int(m.group(3)))
+    return sorted(out)
+
+
+def check_idle():
+    """G.41 AC-OPS-10: on 1.4.0 the backend closes the gateway's idle connections to orders; on 1.5.0 the gateway closes
+    them after gateway.backendIdleTimeout (4 s), first, and a caller that pauses 5 s between calls gets only 200."""
+    probe = {"apiVersion": "templates.v2.stakater.com/v2alpha1", "kind": "TemplateInstance", "metadata": {"name": "probe", "namespace": API_NS},
+             "spec": {"templateRef": {"name": "api-gateway", "namespace": "mto-api-gateways"}, "parameters": [{"name": "version", "value": "1.5.0"}]}}
+    refused, err = admission_error(probe)
+    if not c.expect("AC-OPS-10", "admission allows a gateway request on 1.5.0: the release ships it", refused, False, err[-140:] or "accepted"):
+        return
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    try:
+        for version, idle in (("1.4.0", ""), ("1.5.0", "4s")):
+            child = "api-gateway-policy-v" + version.replace(".", "-")
+            instance(GW_NS, "api-gateway", "api-gateway", {"version": version})
+            if not c.expect("G.41", f"team-y on {version}: its policy renders from {child}", until(child_ref, child, timeout=180), child):
+                break  # and still wait below for team-y to be back on 1.0.0
+            c.expect("AC-OPS-10", f"... every gateway pod's cluster for orders has the idle timeout [{idle or 'none: Envoy default, 1 h'}]",
+                     until(lambda: sorted(set(orders_idle())), [idle], timeout=180), [idle])
+            # drop 4's keep-alive probe: one kept connection to the gateway, and a pause of about 5 s after each answer,
+            # the backend's idle timeout (go-httpbin: 5 s). The keep client also waits after its last call.
+            pods, t0 = gw_pods(), time.time()
+            out = c.client(c.OUTSIDER, "keep", GW + "/orders/v2/get", HOST, orders_token(), "12", "4.99-5.005")
+            time.sleep(3)  # the last connection ends 4 s (1.5.0) or 5 s (1.4.0) after the last answer
+            try:
+                counts = json.loads(out.splitlines()[-1])["counts"]
+            except (ValueError, IndexError, KeyError):
+                counts = {"ERR": out[-160:]}
+            conns = gateway_conns(t0, pods)
+            if version == "1.4.0":
+                c.expect("AC-OPS-10", "on 1.4.0 (the control): the backend closes each idle connection, so every one lasted 5 s or more",
+                         (len(conns) > 0, [d for d in conns if d < 5000]), (True, []), f"{len(conns)} connections, ms {conns[:12]}")
+                c.record("INFO", "AC-OPS-10", "on 1.4.0 the keep-alive probe got", json.dumps(counts))
+            else:
+                c.expect("AC-OPS-10", "on 1.5.0: the gateway closes each idle connection after 4 s, so every one lasted 4 to 5 s",
+                         (len(conns) >= 6, [d for d in conns if not 4000 <= d < 5000]), (True, []), f"{len(conns)} connections, ms {conns[:12]}")
+                c.expect("AC-OPS-10", "on 1.5.0: a caller that pauses about 5 s between calls gets only 200", counts, {"200": 12})
+    finally:
+        c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
+                            "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))
+    backend_rules = lambda: c.kc("get", "destinationrule", "-n", GW_NS, "-l", "api-gateway.stakater.com/managed=true",  # noqa: E731
+                                 "-o", "jsonpath={.items[*].metadata.name}").split()
+    back = until(lambda: (child_ref(), [n for n in backend_rules() if n.startswith("mto-api-backend-")]), ("api-gateway-policy-v1-0-0", []), timeout=180)
+    c.expect("G.41", "team-y back on 1.0.0: no DestinationRule for its backends", back, ("api-gateway-policy-v1-0-0", []))
 
 
 EXT_NS = "team-a-outside"  # not in the mesh (the Multi-Tenant Operator refuses a namespace without a tenant)
@@ -1719,12 +1802,23 @@ def snapshot():
         json.dump(tenant_objects(), f)
 
 
+# The gateway's idle timeout for orders, as version 1.5.0 has it (story G.41), for the callers below. team-y is on
+# 1.0.0 or 1.1.0 there: those keep an idle connection for 1 hour, go-httpbin closes it after 5 s, and a call that comes
+# at that moment gets 503 with no move and no restart. Not mto-api-* and no managed label: admission, Template Operator
+# and tenant_objects() leave it alone.
+LAB_IDLE = {"apiVersion": "networking.istio.io/v1", "kind": "DestinationRule", "metadata": {"name": "lab-backend-idle", "namespace": GW_NS},
+            "spec": {"host": f"orders.{API_NS}.svc.cluster.local", "exportTo": ["."],
+                     "trafficPolicy": {"connectionPool": {"http": {"idleTimeout": "4s"}}}}}
+
+
 class Steady:
-    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6)."""
+    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6), with the gateway
+    closing an idle connection to orders first (LAB_IDLE)."""
     def __init__(self):
         self.codes, self.halt, self.token = [], threading.Event(), orders_token()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.t0 = self.t1 = 0.0
+        self.idle = []
 
     def run(self):
         while not self.halt.is_set():
@@ -1736,6 +1830,12 @@ class Steady:
             time.sleep(max(0.0, 1.0 - (time.time() - t0)))
 
     def __enter__(self):
+        c.apply(json.dumps(LAB_IDLE))
+        try:
+            self.idle = until(lambda: sorted(set(orders_idle())), ["4s"], timeout=120)
+        except Exception:  # with raises before the block, so __exit__ never runs: remove the rule here
+            self.drop_rule()
+            raise
         self.t0 = time.time()
         self.thread.start()
         return self
@@ -1744,6 +1844,11 @@ class Steady:
         self.halt.set()
         self.thread.join(timeout=60)
         self.t1 = time.time()
+        self.drop_rule()
+
+    @staticmethod
+    def drop_rule():
+        c.kc("delete", "destinationrule", LAB_IDLE["metadata"]["name"], "-n", GW_NS, "--ignore-not-found")
 
     def summary(self):
         """Every answer but 200 fails, a refused or reset connection too; a bare "ERR" (kubectl exec failed) is the
@@ -1755,6 +1860,8 @@ class Steady:
             failed.append(f"only {len(self.codes)} calls in {elapsed:.0f} s")
         if noise > len(self.codes) / 10:
             failed.append(f"{noise} of {len(self.codes)} calls lost to the lab (kubectl exec)")
+        if self.idle != ["4s"]:
+            failed.append(f"the gateway pods' idle timeouts for orders were {self.idle}, not 4s, when the caller started")
         return failed, f"{len(self.codes)} calls in {elapsed:.0f} s, {self.codes.count(200)} x 200, {noise} lab errors (kubectl exec), others {failed[:5]}"
 
 
@@ -2710,7 +2817,7 @@ def check_scope():
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
-          check_caller_headers, check_default_log, check_external, check_ratelimit, check_routes,
+          check_caller_headers, check_default_log, check_idle, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
 EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
 

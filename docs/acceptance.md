@@ -582,6 +582,16 @@ none of `team-a`'s objects changed, is new or is gone; each keeps its
 `uid`; its gateway pods did not restart; and the client saw no `5xx` and no
 `403`. After an upgrade, the whole suite is green.
 
+**AC-OPS-10 — A backend that closes idle connections gets no `503`.** *(R+L)*
+On version `1.5.0`, the tenant gateway closes an idle connection to a
+backend after `gateway.backendIdleTimeout` (`4s` by default), before the
+backend closes it. Render: each in-cluster backend Service of `team-a`'s
+APIs, and each external backend, gets that idle timeout, for the gateway
+only; versions before `1.5.0` do not change. Live: a client that pauses 5 s
+between calls to `orders` (go-httpbin, which closes an idle connection
+after 5 s) gets only `200`, and the gateway, not the backend, closes each
+connection. On `1.4.0`, the backend closes them.
+
 ## Migration
 
 Production gateways move one API at a time, on the test cluster first. The

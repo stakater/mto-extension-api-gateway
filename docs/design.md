@@ -306,6 +306,7 @@ spec:
 | `EnvoyFilter` | `mto-api-gateway-ratelimit` | Envoy's rate limit filter before `router`, and virtual-host actions with no name (M14): one entry per API, matched on the API's host and path, with the descriptors `tenant`, `api`, `tier` (the caller's highest tier role for the API, by exact text; the lowest when none, ADR-0003, M20), `azp` (M18) |
 | `EnvoyFilter` | `mto-api-gateway-correlation-id` | only with the knob: the platform's correlation header from `x-request-id` when the caller sent none |
 | `Telemetry` | `mto-api-gateway-telemetry` | only with the knobs: an access log provider from the platform's list (from `1.4.0`, with no `accessLog` or a refused one, the platform's default, `telemetry.defaultAccessLog`; `"off"` gives none); trace tags for the correlation header and every claim header, as today, plus the team's extra trace headers; and, when the platform configures tracing, the platform's sampling rate (default 100 %, as today, ADR-0012) |
+| `DestinationRule` | `mto-api-backend-<hash>` | from `1.5.0`, with `gateway.backendIdleTimeout` (default `4s`): one per backend Service of the tenant's APIs, named after the Service, `exportTo: ["."]` and a `workloadSelector` for the gateway's pods, so only the gateway uses it, also when a waypoint or a backend shares its namespace. The gateway closes a connection to the backend that has been idle that long, before the backend does, so a call never meets the backend's close (a `503`, story G.41). For the gateway's calls it replaces a `DestinationRule` that the team has for its Service (Istio takes the rule in the caller's namespace first). An external backend's `api.<api>.external` gets the same idle timeout |
 | `PodMonitor` | `mto-api-gateway` | the gateway pods' metrics: the port `metrics`, `/stats/prometheus`, every `monitoring.podMonitor.interval` (M23); only when `monitoring.podMonitor.enabled`, as today |
 | `ConfigMap` | `mto-api-gateway-apis` | the tenant's APIs, routes that are not APIs, conflicts, refused knobs (§7) |
 
@@ -1120,13 +1121,16 @@ spec:
 | Next release | Stakater, then platform | a chart that drops `1.0.0` | the install is refused while a gateway request names `1.0.0`; the error names the tenant |
 | Narrow | platform | remove a version from `versions.allowed` | refused while a gateway request names it; the error names the tenant |
 
-The release ships `1.0.0`, `1.1.0`, `1.2.0`, `1.3.0` and `1.4.0` (child
-Template `api-gateway-policy-v1-4-0`). Version `1.4.0` adds the team setting
-`callerHeaders: "off"` (G.34) and the platform's default access log, the value
-`telemetry.defaultAccessLog` (G.37). With no `callerHeaders: "off"` in the
-request and no `telemetry.defaultAccessLog` in the platform values, `1.4.0`
-renders as `1.3.0`, but for the version label. Older versions render as
-before. A team moves when it sets `version: "1.4.0"`.
+The release ships `1.0.0`, `1.1.0`, `1.2.0`, `1.3.0`, `1.4.0` and `1.5.0`
+(child Template `api-gateway-policy-v1-5-0`). Version `1.4.0` adds the team
+setting `callerHeaders: "off"` (G.34) and the platform's default access log,
+the value `telemetry.defaultAccessLog` (G.37). With no `callerHeaders: "off"`
+in the request and no `telemetry.defaultAccessLog` in the platform values,
+`1.4.0` renders as `1.3.0`, but for the version label. Version `1.5.0` adds
+the `DestinationRule`s that close an idle connection to a backend after
+`gateway.backendIdleTimeout` (G.41); with no value, `1.5.0` renders as
+`1.4.0`, but for the version label. Older versions render as before. A team
+moves when it sets `version: "1.5.0"`.
 
 Admission refuses a gateway request with no `version`, or with a version not in
 `versions.allowed`, so a wrong version never reaches Template Operator and
