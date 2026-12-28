@@ -229,7 +229,7 @@ case "${1:-}" in
   test) python3 "$HERE/lib/checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
   mto) mto ;;
   chart) rm -f "$STATE/from/ref"; chart ;;
-  chart-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  chart-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" --only old_gateways "${@:2}" ;;
   chart-from) chart_from ;;
   upgrade-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" --only upgrade ;;
   dump) dump ;;

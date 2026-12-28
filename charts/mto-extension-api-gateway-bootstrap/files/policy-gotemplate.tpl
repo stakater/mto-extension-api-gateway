@@ -1006,7 +1006,7 @@ spec:
   rules:
     - from:
         - source:
-            notPrincipals: [{{ $gwPrincipal | quote }}{{ range $op := get $oldGateways $sk | default list }}, {{ $op | quote }}{{ end }}]
+            notPrincipals: [{{ $gwPrincipal | quote }}]
       {{- if $bl.publicPaths }}
       to:
         - operation:
