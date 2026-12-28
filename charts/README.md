@@ -19,7 +19,9 @@ path, and internal hosts on the cluster router (story G.18). Drop 6 adds,
 in version `1.3.0`, an automatic internal host for each API (story G.35, in
 progress). Drop 7 adds, in version `1.4.0`, the team setting `callerHeaders`
 to turn `x-sub` and `x-roles` off (story G.34) and the platform's default
-access log (story G.37). The roadmap (`../docs/roadmap.md`) lists what comes next.
+access log (story G.37). Version `1.5.0` closes an idle connection to a
+backend after `gateway.backendIdleTimeout`, before the backend does, so a
+call never gets `503` from that race (story G.41). The roadmap (`../docs/roadmap.md`) lists what comes next.
 
 ## Requirements
 
@@ -58,13 +60,14 @@ platform namespace mto-api-gateways
     ConfigMap mto-extension-api-gateway-skipped-tenants  what was skipped or refused, and why
     ConfigMap mto-api-gateway-auto-hosts  with gateway.automaticInternalHosts: host -> the API that holds it
   Template api-gateway-policy-v1-0-0      the tenant's token check and API rules, one per
-  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0 to 1.4.0)
+  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0 to 1.5.0)
   Template api-gateway-policy-v1-2-0
   Template api-gateway-policy-v1-3-0
   Template api-gateway-policy-v1-4-0
+  Template api-gateway-policy-v1-5-0
 
 the gateway namespace of a tenant, e.g. team-a-gw
-  TemplateInstance api-gateway            the team's request: version 1.0.0, 1.1.0, 1.2.0, 1.3.0 or 1.4.0
+  TemplateInstance api-gateway            the team's request: version 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0 or 1.5.0
     Gateway mto-api-gateway               listener "tenant": *.<tenant>.<baseDomain>
                                           listener "extra-<n>": each granted host name
                                           listener "entry" (1.2.0): no host name, for the router
@@ -81,6 +84,9 @@ the gateway namespace of a tenant, e.g. team-a-gw
                                                  (not with callerHeaders off, 1.4.0)
     EnvoyFilter mto-api-gateway-strip-headers    removes a caller's own x-sub and x-roles
     AuthorizationPolicy api.<api>                one ALLOW per API
+    DestinationRule mto-api-backend-<hash>       1.5.0: per backend Service, for the gateway
+                                                 only: closes an idle connection after
+                                                 gateway.backendIdleTimeout
     Route mto-api-route-<hash>                   one passthrough Route per API host (entryPoint)
     ConfigMap mto-api-gateway-apis               the tenant's APIs, and the refused ones
 
@@ -310,10 +316,11 @@ also lists:
 | `gateway.internalDomain` | `""` | OpenShift. The cluster router's domain, for internal hosts. Empty: every internal host is refused. |
 | `gateway.internalHosts` | `{}` | OpenShift. Internal hosts per tenant, `{team-a: [orders-team-a.apps.cluster.example.com]}`, each one DNS label under `internalDomain`, so the router's wildcard certificate covers it. Each gets a reencrypt Route with no path to its tenant's gateway (version `1.2.0` or later). Refused, and listed under `<tenant>.internalHosts`: one not one label under the domain, inside `baseDomain`, granted to two tenants (for both), also a shared host, or overlapping an extra host name. |
 | `gateway.automaticInternalHosts` | `false` | OpenShift. Each API of a tenant on version `1.3.0` or later gets the internal host `<api>-<namespace>.<internalDomain>`, with no grant, and a reencrypt Route to its tenant's gateway; `api.<api>` gives it as `automaticUrl`. Needs `internalDomain`, outside `baseDomain`. Refused, and listed under `<tenant>.internalHosts`: a label over 63 characters, a granted internal host, a shared host, a host that overlaps an extra host name, or a host an older API has. Adds the admission policy `mto-api-gateway-auto-hosts`, which keeps the host of every API, a refused one's too. |
+| `gateway.backendIdleTimeout` | `4s` | Version `1.5.0` or later: the gateway closes a connection to a backend that has been idle this long, before the backend closes it, so a call never meets the backend's close (a `503`). Keep it shorter than every backend's keep-alive timeout (5 s in Node.js, uvicorn, Apache and go-httpbin). Whole seconds; `""` turns it off. A `DestinationRule` `mto-api-backend-<hash>` per backend Service, in the gateway's namespace, for the gateway only: for the gateway's calls it replaces a team's own `DestinationRule` for that Service. An external backend's `api.<api>.external` gets the same. |
 | `gateway.autoscaling` | 3 to 5 replicas at 80 % CPU | Applied by Service Mesh to the gateway Deployment. `minReplicas` is at least 2. |
 | `gateway.podDisruptionBudget.minAvailable` | `1` | Must be below `minReplicas`, so a node drain can evict a gateway pod. |
 | `gateway.tls.certManager.issuerRef` | `ClusterIssuer`, no name | With a name, cert-manager issues one Certificate per listener. Without one, provide the Secrets `mto-api-gateway-tls` and `mto-api-gateway-tls-extra-<n>` (`<n>`: the host's place in `gateway.extraHostnames.<tenant>`, from 1). |
-| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0 and 1.4.0). The preflight refuses an install that removes a version a request still names. |
+| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0 and 1.5.0). The preflight refuses an install that removes a version a request still names. |
 | `preflight.enabled` / `.image` / `.runAsUser` | `true` / the cluster's `cli` image / empty | A hook `Job` before every install, upgrade and rollback (an Argo CD `PreSync` hook): it fails when a gateway request names a version this install does not allow, and names the tenant. The image needs `sh` and `kubectl`. `runAsUser` only for an image that runs as root outside OpenShift. |
 | `gateway.meshRevision.default` / `.tenants` | empty | The Istio revision of each tenant's gateway (the label `istio.io/rev`), to move the mesh one tenant at a time. Empty: the mesh's default revision. |
 | `istio.rootNamespace` | `istio-system` | Where the token floor and the default deny go. |
@@ -568,7 +575,8 @@ so `make golden` can't hide a change there:
   with no grant renders as 1.1.0, but the version. 1.3.0 with
   `gateway.automaticInternalHosts` off renders as 1.2.0, but the version.
   1.4.0 with no `callerHeaders: "off"` and no `telemetry.defaultAccessLog`
-  renders as 1.3.0, but the version.
+  renders as 1.3.0, but the version. 1.5.0 with no
+  `gateway.backendIdleTimeout` renders as 1.4.0, but the version.
 - Preflight: the hook's query runs on crafted requests (`hack/gotpl`, as
   kubectl runs it), and its script runs with the Job's own settings against
   a stub `kubectl`.

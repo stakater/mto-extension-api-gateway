@@ -13,6 +13,8 @@ check, the API rule and the header filter have no switch to get wrong. A team
 can turn off its API's rate limit and backend lock, and the platform can stop
 that. From `1.4.0` a team can also turn off the two caller headers
 (`callerHeaders: "off"`, ADR-0012); the filter still removes the caller's copies.
+From `1.5.0` the gateway closes an idle connection to a backend before the
+backend does, so a call never meets the backend's close (story G.41).
 
 > **Status: drops 1 to 4 for a pilot.** The requirements, ADRs and roadmap
 > are proposed. The drops in [docs/roadmap.md](docs/roadmap.md) (from the

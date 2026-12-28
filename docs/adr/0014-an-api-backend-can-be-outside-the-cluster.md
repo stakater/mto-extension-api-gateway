@@ -52,7 +52,9 @@ must move with nothing broken (docs/migration.md).
     1. by the tenant's child, in the gateway's namespace, where the gateway
        calls from: the `ServiceEntry` and the `DestinationRule`
        `api.<api>.external`, both with `exportTo: ["."]`, so no other proxy
-       of the mesh sees them.
+       of the mesh sees them. From version `1.5.0`, the `DestinationRule`
+       also closes an idle connection after `gateway.backendIdleTimeout`,
+       as for a backend in the cluster (story G.41).
 - **One TLS setting per external host in a gateway.** Istio uses one
   `DestinationRule` per host, so two APIs of a tenant with the same
   `externalHost` must have the same `tls`, `tlsSni` and `tlsSecret`. If they

@@ -327,6 +327,26 @@ access log. When your request has no `callerHeaders: "off"` and the platform
 sets no `telemetry.defaultAccessLog`, `1.4.0` works as `1.3.0`. A team moves
 when it sets the version, as in ADR-0015.
 
+### Version `1.5.0`
+
+Set `version: "1.5.0"` if your backend closes idle connections after a few
+seconds. Node.js, uvicorn and Apache do this after 5 s. On older versions, the
+gateway keeps an idle connection to your backend for up to 1 hour. When a call
+comes in the same moment as your backend closes that connection, the caller
+gets `503` (`upstream connect error or disconnect/reset before headers`). This
+does not occur often, but it can occur on any day.
+
+On `1.5.0`, the gateway closes an idle connection after the platform's
+`gateway.backendIdleTimeout` (`4s` by default), before your backend does.
+Keep your backend's keep-alive timeout longer than that value. Ask your
+platform team for the value.
+
+On `1.5.0`, the gateway has its own `DestinationRule` for each backend
+Service of your APIs, in the gateway's namespace. For the gateway's calls,
+Istio uses that rule, not a `DestinationRule` that you have for your Service.
+Your rule still applies to your other callers. If your rule sets something the
+gateway's calls need, ask your platform team before you move.
+
 ## 11. When a change is refused
 
 The gateway checks each change of an API before it uses it. Here, the team

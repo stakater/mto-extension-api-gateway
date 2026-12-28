@@ -484,19 +484,29 @@ every tenant uses; on 1.1.0 the render checks compare every object, and the
 live check calls one API), **AC-OPS-5**, **AC-OPS-6** (the rolling restarts;
 the move to another Istio revision is not run yet).
 
-**Story G.31 — No `503` when a backend closes an idle connection** 📝 *Draft*
-— the tenant gateway closes an idle connection to a backend before the
-backend does: a platform value for the gateway's idle timeout to its
-backends, shorter than the usual keep-alive timeouts of app servers (5 s in
-Node.js and in the lab's go-httpbin), from the tenant's child policy (a
-`DestinationRule` or an `EnvoyFilter`, chosen in the story's planning), and a
-lower value per tenant for a backend whose own timeout is shorter; the team
-guide says that a backend's keep-alive timeout must be longer than this
-value; live: the keep-alive probe (`client.py keep` with a pause range, as in
-[drop 4's validation](validation/drop-4.md#the-keep-alive-race)) gets no
-`503`, and `chart-test --only keys` passes in every run. Today's charts have
-the same race (Istio's default idle timeout: 1 hour). Kept in the backlog on
-2026-12-06: the first chart ships without it.
+**Story G.41 — The gateway closes an idle backend connection first** 📝 *Draft*
+
+As a team whose backend closes idle connections after a few seconds, I want
+the tenant gateway to close them first, so that no caller gets a `503` when
+a call comes in the same moment as the backend's close. Found on
+2026-12-24: the live suite's caller of `orders` failed in 17 of 150 runs of
+the version check, each with this `503` and with no pod change. It takes
+over G.31, the same race, kept in the backlog on 2026-12-06.
+
+Done: version `1.5.0` of the policy Template renders, in the gateway's
+namespace, one `DestinationRule` per in-cluster backend Service of the
+tenant's APIs, for the gateway only (`exportTo: "."`), with the platform
+value `gateway.backendIdleTimeout` (`4s` by default) as its idle timeout;
+an external backend's `DestinationRule` gets the same; versions before
+`1.5.0` do not change. The team guide says that a backend's keep-alive
+timeout must be longer than this value. Render: check `idle`,
+mutation-tested. Live: on `1.4.0` the backend closes the gateway's idle
+connections; on `1.5.0` the gateway closes them after 4 s, and a caller
+that pauses 5 s between calls gets no `503`. The lab's callers through a
+version move, the restarts and an upgrade (AC-OPS-5, AC-OPS-6, AC-OPS-9)
+run with the same idle timeout, since `1.0.0` and `1.1.0` keep the race
+(ADR-0015). Satisfies **AC-OPS-10** (new). Planning:
+[`planning/G41-idle-backend-connections.md`](planning/G41-idle-backend-connections.md).
 
 **Story G.32 — A chart for some tenants leaves the other tenants alone** 📝 *Draft*
 — with `tenants.mode: list`, a tenant that is not listed keeps its own

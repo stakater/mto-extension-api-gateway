@@ -292,8 +292,8 @@ spec:
       message: 'an api request sets only these parameters: host, path, rewrite, service, port, operations, issuers, internalHost, externalHost, tls, tlsSni, tlsSecret, rateLimit, backendLock'
     - expression: 'object.metadata.name.matches(''^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'') && size(object.metadata.name) <= (object.spec.templateRef.name == ''api'' ? 46 : 63)'
       message: 'the name of a gateway request is a DNS label of at most 63 characters, and of an api request (the API name) at most 46: lowercase letters, digits and hyphens'
-    - expression: object.spec.templateRef.name != 'api-gateway' || (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in ["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0"]))
-      message: 'the gateway request needs the parameter version, set to one of the versions the platform allows: 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0'
+    - expression: object.spec.templateRef.name != 'api-gateway' || (has(object.spec.parameters) && object.spec.parameters.exists(p, p.name == 'version' && has(p.value) && p.value in ["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0","1.5.0"]))
+      message: 'the gateway request needs the parameter version, set to one of the versions the platform allows: 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0'
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -4978,6 +4978,7 @@ spec:
         - 1.2.0
         - 1.3.0
         - 1.4.0
+        - 1.5.0
     - disableOverride: true
       name: versionsShipped
       type: array
@@ -4987,6 +4988,7 @@ spec:
         - 1.2.0
         - 1.3.0
         - 1.4.0
+        - 1.5.0
     - disableOverride: true
       name: meshRevisions
       type: object
@@ -5185,6 +5187,12 @@ spec:
       value:
         enabled: true
         interval: 30s
+    - disableOverride: true
+      name: backends
+      type: object
+      value:
+        clusterDomain: cluster.local
+        idleTimeout: 4s
   sync:
     mode: strict
   targetNamespaces:
@@ -5315,6 +5323,12 @@ spec:
       value:
         enabled: true
         interval: 30s
+    - disableOverride: true
+      name: backends
+      type: object
+      value:
+        clusterDomain: cluster.local
+        idleTimeout: 4s
   sync:
     mode: strict
   targetNamespaces:
@@ -5445,6 +5459,12 @@ spec:
       value:
         enabled: true
         interval: 30s
+    - disableOverride: true
+      name: backends
+      type: object
+      value:
+        clusterDomain: cluster.local
+        idleTimeout: 4s
   sync:
     mode: strict
   targetNamespaces:
@@ -5575,6 +5595,12 @@ spec:
       value:
         enabled: true
         interval: 30s
+    - disableOverride: true
+      name: backends
+      type: object
+      value:
+        clusterDomain: cluster.local
+        idleTimeout: 4s
   sync:
     mode: strict
   targetNamespaces:
@@ -5705,6 +5731,148 @@ spec:
       value:
         enabled: true
         interval: 30s
+    - disableOverride: true
+      name: backends
+      type: object
+      value:
+        clusterDomain: cluster.local
+        idleTimeout: 4s
+  sync:
+    mode: strict
+  targetNamespaces:
+    explicit:
+      allow:
+        literal:
+          - mto-api-gateways
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: Template
+metadata:
+  name: api-gateway-policy-v1-5-0
+  namespace: mto-api-gateways
+spec:
+  parameters:
+    - name: tenant
+      required: true
+    - name: gatewayNamespace
+      required: true
+    - disableOverride: true
+      name: templateVersion
+      value: 1.5.0
+    - name: issuers
+      value: '[]'
+    - name: issuerNames
+      value: '[]'
+    - name: apis
+      value: '[]'
+    - name: refused
+      value: '{}'
+    - name: settings
+      value: '{}'
+    - name: refusedSettings
+      value: '{}'
+    - name: namespaces
+      value: '[]'
+    - name: outsideMesh
+      value: '[]'
+    - name: meshLabels
+      value: '{}'
+    - name: lockOnly
+      value: '[]'
+    - name: routes
+      type: array
+      value: []
+    - name: services
+      type: array
+      value: []
+    - disableOverride: true
+      name: tenantLabelKey
+      value: stakater.com/tenant
+    - disableOverride: true
+      name: backendLock
+      type: object
+      value:
+        existingWaypoints: {}
+        publicPaths:
+          - /metrics
+          - /health
+          - /health/live
+          - /health/ready
+          - /healthz
+        strictMtlsTenants:
+          - team-s
+        trustDomain: cluster.local
+        waypoint:
+          autoscaling:
+            maxReplicas: 5
+            minReplicas: 3
+            targetCPUUtilizationPercentage: 80
+          podDisruptionBudget:
+            minAvailable: 1
+    - disableOverride: true
+      name: rulePrefix
+      value: api
+    - disableOverride: true
+      name: claims
+      type: object
+      value:
+        allowedApis: allowed_apis
+        caller: azp
+    - disableOverride: true
+      name: headers
+      type: object
+      value:
+        caller: x-sub
+        roles: x-roles
+    - disableOverride: true
+      name: tiers
+      type: array
+      value:
+        - gold
+        - silver
+        - bronze
+    - disableOverride: true
+      name: rateLimit
+      type: object
+      value:
+        cluster: outbound|8081||ratelimit.mto-api-gateways.svc.cluster.local
+        enabled: true
+        failureModeAllow: true
+        instance: mto-extension-api-gateway
+        namespace: mto-api-gateways
+        timeout: 0.25s
+    - disableOverride: true
+      name: removedHeaders
+      type: array
+      value:
+        - x-old-client
+    - disableOverride: true
+      name: correlationHeader
+      value: x-correlation-id
+    - disableOverride: true
+      name: tracing
+      type: object
+      value:
+        enabled: true
+        samplingPercentage: 50
+    - disableOverride: true
+      name: passthroughRoutes
+      value: "false"
+    - disableOverride: true
+      name: targetPort
+      value: "443"
+    - disableOverride: true
+      name: podMonitor
+      type: object
+      value:
+        enabled: true
+        interval: 30s
+    - disableOverride: true
+      name: backends
+      type: object
+      value:
+        clusterDomain: cluster.local
+        idleTimeout: 4s
   sync:
     mode: strict
   targetNamespaces:
@@ -5753,6 +5921,7 @@ spec:
         - 1.2.0
         - 1.3.0
         - 1.4.0
+        - 1.5.0
     - disableOverride: true
       name: versionsShipped
       type: array
@@ -5762,6 +5931,7 @@ spec:
         - 1.2.0
         - 1.3.0
         - 1.4.0
+        - 1.5.0
     - disableOverride: true
       name: meshRevisions
       type: object
@@ -5973,7 +6143,7 @@ data:
   request.1b6deea695c7: 'team-core/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.y: the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)'
   request.has-dot-ns.api-gateway: namespace has-dot-ns does not belong to a tenant that may request an API gateway
   request.n1234.b: tenant 1234 already has its API gateway, from TemplateInstance n1234/a; a tenant has one
-  request.n1234.c: version "9.9.9" is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0)
+  request.n1234.c: version "9.9.9" is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0)
   request.team-a-dev.api-gateway: tenant team-a already has its API gateway, from TemplateInstance team-a-test/edge; a tenant has one
   request.team-b-dev.bad.name: the TemplateInstance name must be a DNS label (lowercase letters, digits and hyphens)
   request.team-core.extraparam: tenant team already has its API gateway, from TemplateInstance team-core/gw; a tenant has one
@@ -6148,7 +6318,7 @@ metadata:
 ---
 apiVersion: v1
 data:
-  reason: the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0)
+  reason: the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0)
   status: refused
 kind: ConfigMap
 metadata:

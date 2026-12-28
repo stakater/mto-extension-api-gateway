@@ -41,12 +41,18 @@ spec:
 ```
 
 - **The versions of the release.** The release ships `1.0.0`, `1.1.0`,
-  `1.2.0`, `1.3.0` and `1.4.0` (child Template `api-gateway-policy-v1-4-0`).
-  Version `1.4.0` adds the team setting `callerHeaders: "off"` and the
-  platform's default access log (ADR-0012). With no `callerHeaders: "off"` in
-  the request and no `telemetry.defaultAccessLog` in the platform values,
-  `1.4.0` renders as `1.3.0`, but for the version label. Older versions
-  render as before. A team moves when it sets `version: "1.4.0"`.
+  `1.2.0`, `1.3.0`, `1.4.0` and `1.5.0` (child Template
+  `api-gateway-policy-v1-5-0`). Version `1.4.0` adds the team setting
+  `callerHeaders: "off"` and the platform's default access log (ADR-0012).
+  With no `callerHeaders: "off"` in the request and no
+  `telemetry.defaultAccessLog` in the platform values, `1.4.0` renders as
+  `1.3.0`, but for the version label. Version `1.5.0` closes an idle
+  connection to a backend after `gateway.backendIdleTimeout`, before the
+  backend does (story G.41); with no value it renders as `1.4.0`, but for the
+  version label. It is a minor version, not a patch: for the gateway's calls,
+  its rule replaces a team's own `DestinationRule` for the backend Service.
+  Older versions render as before. A team moves when it sets
+  `version: "1.5.0"`.
 - **One version per tenant.** The tenant's gateway, its policy and all its
   APIs use the version of the owner request. The parent passes it to the
   `api` Template and to the tenant's child as a `disableOverride` parameter.

@@ -129,6 +129,21 @@ version never changes (ADR-0015), so any difference fails. After the
 rollback, `make live-upgrade` installs the chart of this tree again and runs
 the default checks on the upgraded lab.
 
+**The caller and the backend's idle timeout.** The caller of `orders` in
+`check_versions` (AC-OPS-5, AC-OPS-6) and `check_upgrade` (AC-OPS-9) runs
+with a `DestinationRule` `lab-backend-idle` in `team-y-gw`: the gateway
+closes an idle connection to `orders` after 4 s, as version `1.5.0` does
+(story G.41). team-y is on `1.0.0` or `1.1.0` there, and those versions keep
+an idle connection for 1 hour. `orders` (go-httpbin) closes one after 5 s,
+so without the rule a call that comes at that moment gets `503` from the
+gateway, with no move and no restart. The rule is in place, on every
+gateway pod, before the caller starts, and goes when it stops. Its name is
+not `mto-api-*` and it has no managed label, so admission, Template
+Operator and the object comparisons leave it alone. `check_idle` tests the
+race itself: on `1.4.0` the backend closes the gateway's idle connections,
+and on `1.5.0` the gateway closes them first and a caller that pauses 5 s
+gets only `200`.
+
 In CI, the workflow `live` runs it as the job `upgrade`, beside the job
 `live`, each on its own runner, on each pull request and on `main`. It
 starts from the first parent of the commit under test: on a pull request,
