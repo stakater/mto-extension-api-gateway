@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -248,6 +249,15 @@ def parse_list(text, where):
     return obj
 
 
+def fetch(url, urlopen=urllib.request.urlopen, sleep=time.sleep):
+    """The text at url."""
+    try:
+        with urlopen(url, timeout=60) as r:
+            return r.read().decode("utf-8")
+    except (urllib.error.URLError, OSError) as e:
+        raise ListError(f"cannot fetch {url}: {e}") from e
+
+
 def load_approved(root, env):
     """The approved list: APPROVED_LIST, or approved/images.yaml at the pinned commit (kept in the temp dir)."""
     local = env.get("APPROVED_LIST")
@@ -263,12 +273,7 @@ def load_approved(root, env):
         with open(cache, encoding="utf-8") as f:
             return parse_list(f.read(), cache)
     url = LIST_URL.format(commit=commit)
-    try:
-        with urllib.request.urlopen(url, timeout=60) as r:
-            text = r.read().decode("utf-8")
-    except (urllib.error.URLError, OSError) as e:
-        raise ListError(f"cannot fetch {url}: {e}") from e
-    obj = parse_list(text, url)
+    obj = parse_list(fetch(url), url)
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     tmp = f"{cache}.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
