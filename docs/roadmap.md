@@ -678,6 +678,38 @@ request on `1.4.0` with no `accessLog` gets a `Telemetry` with `envoy`, and a
 call is a line in the gateway pod's log; with `accessLog: "off"` the call is
 not. Satisfies **AC-KNOB-4**.
 
+**Story G.38 — The acceptance suite runs on OpenShift** 📝 *Draft*
+
+As a platform team that runs the extension on OpenShift, I want the live
+acceptance checks to run on a real OpenShift cluster on a schedule and
+before each release, so that what only OpenShift has (the router, Service
+Mesh 3 from its operator, the Multi-Tenant Operator from OperatorHub,
+security context constraints) is tested as often as the kind lab.
+
+Done: `test/openshift/*.bats` replaces `hack/test-cluster/smoke-test.sh`
+and runs, on an OpenShift test cluster, the flow of the public tutorial with
+two tenants: a gateway request and an `api` request as the tenant owner,
+the token checks, the forged header, the rate limit, a caller in the other
+tenant refused by the backend lock, the other tenant's API on this tenant's
+host refused, a hand-written route refused, a version move with no restart.
+Each case waits for a condition, never a fixed time; a case that can't run
+calls `skip` with the reason. A workflow runs it nightly and on a release
+tag, and keeps the report. Satisfies **AC-AUTH-1**, **AC-AUTH-2**,
+**AC-AUTH-3**, **AC-AUTH-4**, **AC-RL-1**, **AC-ISO-3**, **AC-ISO-5**,
+**AC-ISO-6**, **AC-OPS-5** on OpenShift.
+
+**Story G.39 — The rate limit service runs a hardened image** 📝 *Draft*
+
+As a platform team whose cluster can't pull from Docker Hub, I want the
+chart's default rate limit image to be a hardened image from our registry,
+pinned by digest, so that the install works with no mirror.
+
+Done: `rateLimit.service.image` defaults to the hardened build of the same
+upstream commit, by digest; the render test checks that no default image
+comes from Docker Hub. Found in the public tutorial's validation run on
+OpenShift (2026-12-21): the pull from Docker Hub failed. Satisfies
+**AC-RL-1**.
+
 ---
 
 ## Phase 3 — Complete
@@ -766,6 +798,48 @@ that a broken rule shows up while I work rather than at the PR.
 Done: a Claude Code PostToolUse hook in `.claude/settings.json` runs
 `make method links` after each edit to a Markdown file; the hook is documented
 in `CLAUDE.md`.
+
+**Story DX.3 — The live suite runs on every pull request** 📝 *Draft*
+
+As a reviewer, I want the kind lab's live checks to run on every pull
+request, so that a change that breaks the security contract is red before
+the merge, not at the next validation by hand.
+
+Done: `make live` creates the kind lab, installs the Multi-Tenant Operator
+(Basic edition, the two fixture tenants) with the Template Operator it
+ships, installs the chart from the branch, runs `lab.sh chart-test` and
+deletes the lab, the same on a laptop and in CI. The Multi-Tenant Operator
+comes from its public chart, so the job needs no secret and runs for a pull
+request from a fork too. The workflow `live` runs it on each pull request
+and on `main`, keeps the results as an artifact, and fails on any failed
+check. One commit that breaks the backend lock is seen to turn the job red. Planning:
+[`planning/DX3-live-suite-in-ci.md`](planning/DX3-live-suite-in-ci.md).
+
+**Story DX.4 — Every acceptance scenario names its test** 📝 *Draft*
+
+As a reviewer, I want each scenario in `acceptance.md` to name the test that
+proves it, so that a scenario with no test is visible and can't be
+forgotten.
+
+Done: `make method` fails when a scenario id in `acceptance.md` is cited by
+no render check, no lab check and no OpenShift check, and is not in
+`docs/test-exemptions.md` with a story and an expiry date at most 90 days
+ahead. The first list holds the scenarios with no live test today: AC-ISO-1,
+AC-ISO-3, AC-ISO-4, AC-ISO-8, AC-ISO-9, AC-ISO-14, AC-AUTH-12, AC-OPS-1,
+AC-OPS-3, AC-MIG-2, AC-MIG-3, AC-MIG-4.
+
+**Story DX.5 — Tests run only pinned, hardened images** 📝 *Draft*
+
+As a reviewer, I want every image a test runs to be a hardened or Red Hat
+image pinned by digest, so that a test does not break when Docker Hub
+refuses a pull, and does not run code we don't ship.
+
+Done: the lab and the OpenShift tests name images only as
+`ghcr.io/stakater/...@sha256:...` or an approved `registry.access.redhat.com`
+image by digest (today: python, redis and go-httpbin from Docker Hub or
+ghcr by tag, the smoke test's `ubi9/ubi` with no tag); a lint in
+`make verify` refuses any other image in `hack/lab/` and `test/`. The kind
+node image is the one exception.
 
 ---
 

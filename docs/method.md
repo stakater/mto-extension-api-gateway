@@ -58,6 +58,8 @@ fix is only done when a regression test pins the behaviour it fixed.
 |---|---|---|
 | The `verify` check is not yet a required status check, so a red PR can still be merged | reviewers don't merge red | DX.1 |
 | Nothing runs on each local edit (kube-ward has a PostToolUse hook) | `make verify` before pushing; CI is the backstop | DX.2 |
+| The live checks run by hand, once per phase, so a pull request can break the security contract and still be green | live validation before each drop | DX.3 |
+| Nothing checks that every acceptance scenario has a test | review | DX.4 |
 
 ## Story lifecycle
 
