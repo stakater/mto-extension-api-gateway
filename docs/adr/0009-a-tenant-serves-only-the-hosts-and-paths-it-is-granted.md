@@ -5,7 +5,8 @@
   host to one tenant and rejected a shared host, see Alternatives; internal
   hosts added on 2026-11-26; the entry point's details, as built in story
   G.18, added on 2026-12-06; with `tenants.mode: list`, only the listed
-  tenants' gateway hosts, added on 2026-12-06, G.32)
+  tenants' gateway hosts, added on 2026-12-06, G.32; automatic internal
+  hosts, `gateway.automaticInternalHosts`, added on 2026-12-09, G.35)
 
 ## Context
 
@@ -119,6 +120,40 @@ limit entry name every host of the API, and the API's status gives
 (`entryPoint.passthroughRoutes`) is made only for a host that a listener
 with a hostname serves, never for a shared or internal host.
 
+- **Automatic internal hosts** (G.35, template version `1.3.0`): with
+  `gateway.automaticInternalHosts: true`, each `api` instance of a tenant on
+  `1.3.0` or later gets the internal host
+  `<api name>-<namespace>.<internalDomain>`, with no grant: the form of
+  today's per-API gateway charts. The install fails when the value is on and
+  `internalDomain` is empty, or is `baseDomain` or a domain under it. The
+  parent refuses an automatic host, for that API only, when its first label
+  is not a DNS label of at most 63 characters, when it is a granted internal
+  host or a shared host, or when it overlaps an extra hostname. When two
+  `api` instances get the same host (`a-b` in `c` and `a` in `b-c`), the
+  oldest instance keeps it (ties go to the first `<namespace>/<name>`), as
+  for an API name, and each newer one is refused. Every live instance holds
+  its host, a refused one too, so a host does not move from one API to
+  another while the API that holds it lives, with one exception: the age
+  order counts only the instances of served tenants on `1.3.0` or later
+  that have a gateway. When the tenant of an older instance moves to
+  `1.3.0` or makes its gateway later, the host moves to that instance. It
+  needs two names that give the same host, for example the API `zz-team-b`
+  in the namespace `dev` and the API `zz` in `team-b-dev`. Story G.36 will
+  count every live instance of a served tenant. Refusals are listed under
+  `<tenant>.internalHosts`, with the names. The API's status gives the
+  reason as `internalHostNote`, which names nothing of another tenant: "the
+  platform has given this host to another use", "another, older API already
+  has this automatic internal host", or the label's length. A tenant below
+  `1.3.0` that has an `api` instance gets none, and a line under
+  `<tenant>.automaticInternalHosts`. The tenant's gateway request renders one
+  reencrypt `Route` per automatic host of a served API, as for a granted one.
+  The API answers on it, after its granted internal host; with `host: "-"`,
+  it may answer on the automatic host alone. The API answers on its hosts
+  in this order: its host (none with `host: "-"`), its `internalHost`, its
+  automatic host. The API's status gives `url`, the first, `internalUrl`,
+  the second, when there is one, and from `1.3.0` `automaticUrl`, the
+  automatic host. Each URL ends with the API's path.
+
 - **Nobody else claims these hosts:** the admission policy
   `mto-api-gateway-tenant-routes` refuses, in every namespace (the router
   serves a `Route` of any namespace on a shared host), a `Route` or an
@@ -150,6 +185,22 @@ with a hostname serves, never for a shared or internal host.
   extra hostname is listed. The other tenants keep their `Route`s under the
   base domain. The granted hosts (extra, shared, internal) stay refused for
   everyone, whatever tenant they name.
+- **Nobody else claims an automatic host:** the automatic hosts come from
+  the teams' requests, not from the values, so `mto-api-gateway-tenant-routes`
+  can't list them. The parent keeps the host of every live `api` instance of
+  a tenant on `1.3.0` or later whose label is one DNS label of at most 63
+  characters, accepted or refused, served or not, in the `ConfigMap`
+  `mto-api-gateway-auto-hosts` (host to the `<namespace>/<api>` that holds
+  it), in the chart's namespace. So no other `Route` takes a host while its
+  API is refused, and the host is free again only when that `api` instance
+  is deleted. A second policy,
+  `mto-api-gateway-auto-hosts`, rendered only with the value on, reads it as
+  its parameter (`paramKind: ConfigMap`). In every namespace, it refuses a
+  `Route` or an `Ingress` for such a host, a wildcard on `internalDomain`
+  while an API has one, and a `Route` with no host whose generated host on
+  `internalDomain` is one. It lets through the same users and updates as
+  `mto-api-gateway-tenant-routes`. With no `ConfigMap` yet, it refuses
+  nothing (`parameterNotFoundAction: Allow`).
 - TLS for the tenant's own and extra hostnames: one certificate per listener
   with a hostname, from a platform-named issuer (Q10). Drop 1 reaches those
   listeners with one passthrough `Route` per API host; G.0 measures the other
@@ -196,10 +247,34 @@ with a hostname serves, never for a shared or internal host.
   kind lab, about 1 s later, with no `503` seen); that switch is a step of
   the migration runbook.
 - The `entry` listener exists when a tenant on version `1.2.0` or later has
-  a shared-host prefix or an internal host.
-- With `gateway.sharedHosts`, `gateway.internalHosts` or
-  `entryPoint.passthroughRoutes`, the chart needs the `Route` API; without
-  it, the install fails and names it.
+  a shared-host prefix or an internal host, granted or automatic.
+- An API keeps today's internal host with no grant when it keeps its name
+  and namespace, and the old per-API gateway had the API's name. Another
+  name needs a grant, as before.
+- Of two `api` instances that get the same automatic host, the older keeps
+  it. A new instance can't take the host from an API that has it; it is
+  refused, and the skipped-tenants `ConfigMap` names both instances. When
+  the older instance is deleted, the newer one gets the host. An older
+  instance whose tenant moves to `1.3.0` or makes its gateway later is the
+  exception: it takes the host (see above, G.36).
+- A `Route` of another owner that has an automatic host before the API gets
+  it keeps the host only until it is deleted: the router does not admit the
+  extension's `Route` (`HostAlreadyClaimed`) while that `Route` lives. The
+  parent reserves the host all the same, so the admission policy refuses to
+  make that `Route` again, and the extension's `Route` takes the host. For
+  example, the API `console-openshift` in the namespace `console` gets the
+  host of the OpenShift console. With a path, such a `Route` can also be
+  admitted beside the extension's, in the API's own namespace or when the
+  router lets namespaces share a host (`InterNamespaceAllowed`). The smoke
+  test names each such `Route`, with its namespace and path, and the
+  router's reason. It also names each `Route` that the extension did not
+  make and that holds a host of `mto-api-gateway-auto-hosts`, with the API
+  that has the host. Story G.36 will refuse such a host.
+- The `ConfigMap` holds one line of about 100 bytes per `api` instance, so
+  it reaches its 1 MiB limit at about 10,000 APIs.
+- With `gateway.sharedHosts`, `gateway.internalHosts`,
+  `gateway.automaticInternalHosts` or `entryPoint.passthroughRoutes`, the
+  chart needs the `Route` API; without it, the install fails and names it.
 
 ## Alternatives
 
@@ -213,9 +288,20 @@ with a hostname serves, never for a shared or internal host.
   path, while the router already splits by path today.
 - **Free hostnames, checked at admission.** Rejected: the platform, not the
   tenant, decides which host and path a tenant serves.
-- **An internal host derived from the API's name** (`<api>-<tenant>.<router
-  domain>`), with no grant. Not chosen: a moved API would change its internal
-  host, so its internal callers would have to change.
+- **An internal host derived from the API's name and tenant**
+  (`<api>-<tenant>.<router domain>`), with no grant. Not chosen: a moved API
+  would change its internal host, so its internal callers would have to
+  change. The automatic host (G.35) uses `<api>-<namespace>`, today's form,
+  and the platform turns it on.
+- **One automatic host per tenant** (`<tenant>-<suffix>.<router domain>`),
+  with the APIs split by path. The fixed suffix would reserve the names, so
+  admission would need no list. Open for review in G.35: today's callers use
+  one host per API.
+- **The automatic hosts as a parameter of `mto-api-gateway-tenant-routes`.**
+  Not chosen: with `parameterNotFoundAction: Allow`, a missing `ConfigMap`
+  would turn off that whole policy; with `Deny`, it would refuse every
+  `Route` in the cluster. A second policy limits either case to the
+  automatic hosts.
 - **A certificate from the platform's issuer for `entry`.** Not chosen: the
   router checks the name `<Service>.<namespace>.svc` (R3), which the service
   CA gives and rotates by itself.

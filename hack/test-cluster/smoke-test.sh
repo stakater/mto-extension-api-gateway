@@ -141,6 +141,79 @@ svc=$(get service mto-api-gateway-istio -n "$GW_NS" -o 'jsonpath={.spec.type}')
 labelled=$(get pods -n "$GW_NS" -l api-gateway.stakater.com/gateway=true -o name | wc -l | tr -d ' ')
 [ "$labelled" -gt 0 ] && pass "$labelled gateway pods carry the label the root policies select" \
   || fail "pods" "no pod in $GW_NS has api-gateway.stakater.com/gateway=true: oc get deployment mto-api-gateway-istio -n $GW_NS, and its events"
+# The entry Routes (OpenShift; stories G.18, G.35): one per shared-host prefix
+# and per internal host, granted or automatic. The router admits each, unless
+# an older Route of another namespace holds the host (HostAlreadyClaimed): then
+# the router sends the host's calls there, not to the gateway. Another Route
+# can also be admitted beside an entry Route: in the gateway's namespace, or
+# in any namespace when the router lets namespaces share a host
+# (InterNamespaceAllowed). With a path that the entry Route covers (all of
+# an internal host; the prefix, and the paths under it, on a shared host),
+# it takes those calls past the gateway.
+route_api=$("$OC" api-resources --api-group=route.openshift.io -o name 2> /dev/null || true)
+if printf '%s\n' "$route_api" | grep '^routes' > /dev/null; then
+  # Every Route of the cluster: namespace, name, host and path.
+  routes_listed=true
+  routes=$(get routes.route.openshift.io -A -o 'jsonpath={range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.host}{" "}{.spec.path}{"\n"}{end}') \
+    || { routes=""; routes_listed=false; }
+  entries=""
+  if ! gw_routes=$(get routes.route.openshift.io -n "$GW_NS" -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}'); then
+    fail "entry route" "can't list the Routes in $GW_NS, so its entry Routes were not checked: run the smoke test as a cluster admin"
+  elif ! entries=$(printf '%s\n' "$gw_routes" | grep '^mto-api-entry-'); then
+    pass "no entry Route in $GW_NS to check (no shared, internal or automatic internal host)"
+  elif [ "$routes_listed" = false ]; then
+    fail "entry route" "can't list the Routes of all namespaces, so other Routes for the entry hosts were not checked: run the smoke test as a cluster admin"
+  fi
+  for r in $entries; do
+    host=$(get routes.route.openshift.io "$r" -n "$GW_NS" -o 'jsonpath={.spec.host}')
+    path=$(get routes.route.openshift.io "$r" -n "$GW_NS" -o 'jsonpath={.spec.path}')
+    adm=$(get routes.route.openshift.io "$r" -n "$GW_NS" -o 'jsonpath={.status.ingress[*].conditions[?(@.type=="Admitted")].status}')
+    case " $adm " in
+      *" False "*) reason=$(get routes.route.openshift.io "$r" -n "$GW_NS" -o 'jsonpath={.status.ingress[*].conditions[?(@.type=="Admitted")].reason}: {.status.ingress[*].conditions[?(@.type=="Admitted")].message}')
+        fail "entry route" "Route $GW_NS/$r for $host is not Admitted ($reason). With HostAlreadyClaimed, another Route holds the host: find it with oc get routes -A | grep -F $host" ;;
+      "  ") fail "entry route" "Route $GW_NS/$r for $host has no status from a router yet: wait a minute; when it stays so, no router shard selects the Route" ;;
+      *) pass "entry Route $r for $host is Admitted" ;;
+    esac
+    # Every other Route for the host on a path the entry Route covers, but the
+    # gateway's own entry Routes.
+    others=$(printf '%s\n' "$routes" | awk -v h="$host" -v p="$path" -v ns="$GW_NS" '
+      $3 == h && !($1 == ns && $2 ~ /^mto-api-entry-/) && (p == "" || p == "/" || $4 == p || index($4, p "/") == 1) {
+        printf "%s%s/%s (path %s)", (n++ ? ", " : ""), $1, $2, ($4 == "" ? "none" : $4) }')
+    if [ -n "$others" ]; then
+      fail "entry route" "other Routes take calls for $host${path} past the gateway: $others. Delete them, or move them to another host"
+    elif [ -n "$routes" ]; then
+      pass "no other Route takes calls for $host${path}"
+    fi
+  done
+  # The parent reserves the automatic internal host of every API in the
+  # ConfigMap mto-api-gateway-auto-hosts, also a host that a Route of another
+  # owner already holds (story G.36 will refuse it). The router keeps that
+  # Route; when it is deleted, admission refuses to make it again, and the
+  # entry Route takes the host. The ConfigMap's first line is its name, so
+  # one that is there and empty still gets checked.
+  if ! auto=$(get configmap mto-api-gateway-auto-hosts -n "$PLATFORM_NS" --ignore-not-found -o 'go-template={{.metadata.name}}{{"\n"}}{{range $h, $id := .data}}{{$h}} {{$id}}{{"\n"}}{{end}}'); then
+    fail "automatic host" "can't read the ConfigMap mto-api-gateway-auto-hosts in $PLATFORM_NS, so the automatic internal hosts were not checked against other Routes: run the smoke test as a cluster admin"
+  # A Route made with spec.subdomain has no spec.host; the router gives it
+  # one, so the hosts in its status count too.
+  elif [ -n "$auto" ] && ! held_by=$(get routes.route.openshift.io -A -o 'jsonpath={range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.host}{" "}{.status.ingress[*].host}{"\n"}{end}'); then
+    fail "automatic host" "can't list the Routes of all namespaces, so the automatic internal hosts were not checked against other Routes: run the smoke test as a cluster admin"
+  elif [ -n "$auto" ]; then
+    # One line per held host: the host, its API, and the other Routes. The
+    # extension's own Routes are named mto-api-*, a name only Template
+    # Operator may use in a tenant namespace.
+    held=$(printf '%s\n' "$held_by" | awk '
+      NR == FNR { if (FNR > 1 && NF == 2) api[$1] = $2; next }
+      $2 !~ /^mto-api-/ { for (i = 3; i <= NF; i++) if (($i in api) && !seen[$i, $1, $2]++) by[$i] = by[$i] (by[$i] == "" ? "" : ", ") $1 "/" $2 }
+      END { for (h in by) print h, api[h], by[h] }' <(printf '%s\n' "$auto") - | sort)
+    if [ -z "$held" ]; then
+      pass "no Route but the extension's holds an automatic internal host"
+    else
+      while read -r h id holders; do
+        fail "automatic host" "$h, the automatic internal host of the API $id, is also the host of Routes that the extension did not make: $holders. The router keeps such a Route; when it is deleted, only a cluster admin can make it again, and the API's entry Route takes the host. When it is the old gateway's Route of this API, delete it at the switch (docs/migration.md, 3.f); else rename the API, or move it to another namespace"
+      done <<< "$held"
+    fi
+  fi
+fi
 
 # --- the tenant's policy ------------------------------------------------------
 

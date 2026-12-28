@@ -181,7 +181,17 @@ server name on its reencrypted connection, so the call reaches the `entry`
 listener, which has no host name (R4, measured on the kind lab with the
 OpenShift 4.18 router and test backends). Render: one reencrypt `Route`
 with no path per granted internal host, to `team-a`'s gateway Service, and
-the `entry` listener.
+the `entry` listener. With `gateway.automaticInternalHosts` and `team-a` on
+version `1.3.0` (G.35), `orders` also gets
+`orders-team-a-dev.apps.cluster.example.com`, with no grant: through the
+cluster router, `shop` gets `200` there on `/orders/v2/x`, and as `alice`, a
+`Route` for that host is refused (`mto-api-gateway-auto-hosts`), with a path
+too. An automatic host that is a granted internal host or a shared host,
+that overlaps an extra hostname, or that an older `api` instance has, is
+refused, with a reason in the API's status that names no other tenant.
+Render: one reencrypt `Route` per automatic host of a served API, and the
+`ConfigMap` `mto-api-gateway-auto-hosts` lists the host of every `api`
+instance, a refused one's too.
 
 **AC-ISO-14 — A namespace keeps its own waypoint.** *(R+L)* With
 `team-a-test` in `backendLock.existingWaypoints` (naming a waypoint made by

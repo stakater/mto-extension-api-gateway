@@ -229,6 +229,9 @@
             }
           }
         },
+        "automaticInternalHosts": {
+          "type": "boolean"
+        },
         "autoscaling": {
           "type": "object",
           "additionalProperties": false,

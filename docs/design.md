@@ -35,7 +35,7 @@ One Helm chart, rendered once per cluster, and Template Operator v2 objects
 |---|---|---|
 | `mto-extension-api-gateway-bootstrap` | once per cluster, by Helm, in the platform's namespace `mto-api-gateways` | the parent `Template` and `TemplateInstance`, the child Template `api-gateway-policy` (one per version the release ships, `api-gateway-policy-v1-0-0`, ADR-0015), the token floor and default deny in the Istio root namespace (ADR-0004), the rate limit service (ADR-0003), the admission policies (ADR-0008) |
 | The parent `TemplateInstance` | by the chart | the team-facing **`api-gateway` and `api` Templates**, the skipped-tenants ConfigMap, and **one child `TemplateInstance` per tenant that has a gateway** (ADR-0013) |
-| A `TemplateInstance` of `api-gateway` | by the team, in the tenant namespace where its gateway should run; the required `version` (ADR-0015) and four optional team settings, none a security setting (ADR-0012) | **in its own namespace**: `Gateway` `mto-api-gateway`, its settings ConfigMap, its certificates, from version `1.2.0` the router's reencrypt `Route`s for the tenant's shared-host prefixes and internal hosts (ADR-0009), and the request's status ConfigMap |
+| A `TemplateInstance` of `api-gateway` | by the team, in the tenant namespace where its gateway should run; the required `version` (ADR-0015) and four optional team settings, none a security setting (ADR-0012) | **in its own namespace**: `Gateway` `mto-api-gateway`, its settings ConfigMap, its certificates, from version `1.2.0` the router's reencrypt `Route`s for the tenant's shared-host prefixes and internal hosts (ADR-0009; from `1.3.0` also the automatic internal hosts of its APIs, G.35), and the request's status ConfigMap |
 | A `TemplateInstance` of `api` | by the team, one per API, in the backend's namespace; checked parameters (ADR-0005) | **in its own namespace**: the API's `HTTPRoute` `api.<api>` and its status ConfigMap `api.<api>` |
 | A tenant's child `TemplateInstance` | by the parent, in `mto-api-gateways` | the tenant's gateway policy: `RequestAuthentication`, the platform's `EnvoyFilter`s, `Telemetry`; **per API route** the allowed-API rule (in the gateway's namespace) and the backend lock (in the route's namespace); the tenant's status ConfigMap `mto-api-gateway-apis` |
 
@@ -51,14 +51,17 @@ parameter of `api-gateway` is a `disableOverride` default that the parent sets a
   request renders only a status ConfigMap that says why;
 - `extraHostnames`, `sharedPathsOf` and `internalHostsOf` (each tenant's
   granted shared-host prefixes and internal hosts, after the parent's
-  checks, ADR-0009), and the platform's gateway settings.
+  checks, ADR-0009; from version `1.3.0`, `internalHostsOf` also holds the
+  automatic internal hosts of the tenant's served APIs, G.35), and the
+  platform's gateway settings.
 
 The parent reads the four settings from the owner request's
 `spec.parameters` and checks them; the tenant's child gets the valid ones and
 the refused ones with the reason (ADR-0012, ADR-0013). The team render does
 not read them. The `api` Template gets the same platform
 parameters, plus each tenant's gateway, hostnames, shared-host prefixes and
-internal hosts, all `disableOverride`.
+granted internal hosts, and each `api` instance's automatic internal host or
+the reason it has none (`autoHostsOf`, G.35), all `disableOverride`.
 A team sets only an API's parameters, which the template checks;
 admission refuses `valueFrom` on both Templates' instances (ADR-0005, T9).
 `api-gateway`, `api` and `api-gateway-policy` sync `strict`: Template
@@ -101,6 +104,7 @@ platform may also trust several issuers, or give a tenant its own
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-exec` | no exec, attach, port-forward or debug container into a pod named `mto-api-*` in a tenant namespace, except for a user who may change admission policy bindings (G.8) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-tokens` | no token for a service account named `mto-api-*` in a tenant namespace, by a `TokenRequest` or a token `Secret`, except by a node's kubelet (G.8) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-tenant-routes` | in every namespace (the router serves a `Route` of any namespace on a shared host), nobody but Template Operator and a user who may update admission policy bindings (who could remove the binding anyway) creates or changes an OpenShift `Route` or an `Ingress` for a host the extension serves: a host of a tenant gateway (two labels or more under the base domain), an extra hostname (wildcards included), a shared host (any path) or an internal host. A wildcard `Route` (`wildcardPolicy: Subdomain`) whose domain covers such a host is refused, and so is a `Route` with no host whose generated host (its subdomain, or `<name>-<namespace>`, on the domain of a router that admits it) may be one: its label is the first label of an extra, shared or internal host, or, with `gateway.internalDomain`, the host it gets there is one, or its generated label has a dot (on a router whose domain is the base domain, `orders.team-a` would be a tenant gateway's host). A wildcard `Route` with no host is refused too. An update that keeps a `Route`'s host, path, subdomain and wildcard policy, or an `Ingress`'s rules, passes, so an existing `Route` keeps working until it is deleted; a change to the spec of the extension's own `Route`s (its label, or a name `mto-api-*`) does not. OpenShift serves `Route`s from its own API server; where admission policies do not apply to it, only `Ingress`es are stopped (§12, ADR-0009, G.18) |
+| `ValidatingAdmissionPolicy` + binding, only with `gateway.automaticInternalHosts` | `mto-api-gateway-auto-hosts` | in every namespace, nobody but Template Operator and a user who may update admission policy bindings creates or changes a `Route` or an `Ingress` for an automatic internal host, a wildcard on `gateway.internalDomain` while an API has one, or a `Route` with no host whose generated host there is one. It reads the hosts from its parameter, the `ConfigMap` `mto-api-gateway-auto-hosts` that the parent keeps (`paramKind: ConfigMap`); with no `ConfigMap`, it refuses nothing (`parameterNotFoundAction: Allow`). It lets through the same updates as `tenant-routes` (ADR-0009, G.35) |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-reserved-names` | in a tenant namespace, only Template Operator creates an object named `mto-api-*`, or one of the extension's kinds named `api.<api>` or `api.<api>.external`: an object made in advance is never taken over, so it would stay in the extension's place |
 | `ValidatingAdmissionPolicy` + binding | `mto-api-gateway-no-adoption` | refuses any update that adds the label `api-gateway.stakater.com/managed` to an object without it, so Template Operator never takes over a live object (ADR-0001, T10); applied before the parent `TemplateInstance` |
 
@@ -225,8 +229,8 @@ exempted API gets the full tier tree under its own entry (M18).
 | `Gateway` (class `istio`, ADR-0010) | `mto-api-gateway` (always; ADR-0002) | listener `tenant` for `*.team-a.apis.example.com` (and `extra-<n>` per granted host, `<n>` its place in the platform's list for the tenant, from 1; from version `1.2.0`, `entry` with no hostname when the tenant has granted shared-host prefixes or internal hosts, ADR-0009), routes only from `stakater.com/tenant=team-a` namespaces (A1, A3); `ClusterIP` Service and the gateway label (M13, ADR-0002); with `entry`, the infrastructure annotation `service.beta.openshift.io/serving-cert-secret-name: mto-api-gateway-entry-tls`, which Istio copies to the Service (R3); Service Mesh deploys `mto-api-gateway-istio` (M3) |
 | `ConfigMap` | `mto-api-gateway-infra` | `spec.infrastructure.parametersRef` target: autoscaler and disruption budget (M3) |
 | `Certificate` (or a platform-provided Secret) | `mto-api-gateway-tls`, `mto-api-gateway-tls-extra-<n>` | one per listener with a hostname (Q10). The `entry` listener's Secret `mto-api-gateway-entry-tls` comes from OpenShift's service CA, for `mto-api-gateway-istio.<namespace>.svc`, the name the router checks (R3); no `Certificate` is made for it |
-| OpenShift `Route` | `mto-api-entry-<hash>`: the first 10 hexadecimal characters of the SHA-256 of the host and the path | version `1.2.0` or later: one reencrypt `Route` per granted shared-host prefix (host and path) and one per granted internal host (no path, as today's internal host), to the Service `mto-api-gateway-istio`, port `entryPoint.targetPort`, `insecureEdgeTerminationPolicy: None`, `wildcardPolicy: None`, no destination CA (ADR-0009, R1, R3) |
-| `ConfigMap` | `mto-api-gateway-status.api-gateway` | `ok` with the tenant and host names, and `sharedHosts` (`<host><prefix>`, comma-separated) and `internalHosts` when the tenant has them; or `refused` with the reason |
+| OpenShift `Route` | `mto-api-entry-<hash>`: the first 10 hexadecimal characters of the SHA-256 of the host and the path | version `1.2.0` or later: one reencrypt `Route` per granted shared-host prefix (host and path) and one per granted internal host (no path, as today's internal host), and from `1.3.0` one per automatic internal host of a served API (G.35), to the Service `mto-api-gateway-istio`, port `entryPoint.targetPort`, `insecureEdgeTerminationPolicy: None`, `wildcardPolicy: None`, no destination CA (ADR-0009, R1, R3) |
+| `ConfigMap` | `mto-api-gateway-status.api-gateway` | `ok` with the tenant and host names, and `sharedHosts` (`<host><prefix>`, comma-separated) and `internalHosts` (granted, then automatic) when the tenant has them; or `refused` with the reason |
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -449,7 +453,7 @@ spec:
 
 | Parameter | Required | Checks |
 |---|---|---|
-| `host` | no | a lowercase host name, no wildcard, at most 253 characters; one of the tenant's hostnames. From version `1.2.0` (ADR-0009): also a shared host when `path` is under one of the tenant's prefixes there (equal to it, or the prefix and `/`), or `"-"` for no public host, with `internalHost` set (as an API with only an internal host today). A granted internal host is refused here, with a hint to name it in `internalHost` |
+| `host` | no | a lowercase host name, no wildcard, at most 253 characters; one of the tenant's hostnames. From version `1.2.0` (ADR-0009): also a shared host when `path` is under one of the tenant's prefixes there (equal to it, or the prefix and `/`), or `"-"` for no public host, with `internalHost` set (as an API with only an internal host today); from `1.3.0`, `"-"` with only an automatic internal host too (G.35). A granted internal host is refused here, with a hint to name it in `internalHost` |
 | `internalHost` | no | version `1.2.0` or later; refused before, as a setting this release does not support. One of the internal hosts the platform granted to the tenant; the API also answers there, on the same path (ADR-0009) |
 | `path` | yes | starts with `/`; segments of letters, digits, `-`, `.`, `_`, `~`; no empty, `.` or `..` segment; no trailing `/`, except `/` alone |
 | `rewrite` | no | as `path`; not with `operations` |
@@ -466,7 +470,16 @@ under `/orders-v2`, not under `/orders`.
 With `internalHost`, the route, the API rule and the rate limit entry name
 both hosts; the path checks of ADR-0005 apply on each host. The API's status
 then gives the internal URL as `internalUrl`, next to `url`; with `host: "-"`,
-`url` is the internal URL. A passthrough `Route` (`entryPoint.passthroughRoutes`)
+`url` is the internal URL. From version `1.3.0`, with
+`gateway.automaticInternalHosts`, an API also answers on its automatic
+internal host, `<api>-<namespace>.<gateway.internalDomain>`, after its granted
+one (G.35). The API answers on its hosts in this order: its host (none with
+`host: "-"`), its `internalHost`, its automatic host. The status gives
+`url`, the first, `internalUrl`, the second, when there is one, and
+`automaticUrl`, the automatic host, each with the API's path. When the
+parent refused the automatic host, the status gives the reason as
+`internalHostNote`, which names nothing of another tenant. A passthrough
+`Route` (`entryPoint.passthroughRoutes`)
 is made only for a host that a listener with a hostname serves, never for a
 shared or internal host: the router reaches those through the `entry`
 listener.
@@ -705,7 +718,8 @@ or "tenant team-a already has its API gateway, from TemplateInstance
 team-a-dev/api-gateway").
 
 Every `api` instance renders `api.<api>` in its namespace: `status: ok` with
-the URL and the rule, or `status: refused` with the reason (an invalid
+the URLs (`url`, and `internalUrl` and `automaticUrl` as above) and the rule,
+or `status: refused` with the reason (an invalid
 parameter, or no gateway in the tenant yet). `ok` says only that the request
 is valid: the tenant's child can still hold the API back (the `refused`,
 `outsideMesh` and `lockBypass` keys below). The tenant's status is the final
@@ -761,6 +775,26 @@ whose gateway request names a version before `1.2.0` gets the line
 `<tenant>.entry`: its gateway has no `entry` listener and no `Route`s, so the
 router does not reach it on them (ADR-0015).
 
+With `gateway.automaticInternalHosts` (G.35), each `api` instance of a
+tenant on version `1.3.0` or later gets `<name>-<namespace>.<internalDomain>`.
+The parent refuses it, for that API only, when its first label is not a DNS
+label of at most 63 characters, when it is a granted internal host or a
+shared host, or when it overlaps an extra hostname. Of two instances that
+get the same host, the oldest keeps it (by `creationTimestamp`, then by
+`<namespace>/<name>`, as for an API name), and each newer one is refused; a
+refused instance counts too. Refusals are listed under
+`<tenant>.internalHosts`, with the names; the API's status gives a reason
+that names no other tenant. A tenant below `1.3.0` with an `api` instance
+gets the line `<tenant>.automaticInternalHosts`. The parent writes the host
+of every instance whose label is valid, accepted or refused, served or not,
+to the `ConfigMap` `mto-api-gateway-auto-hosts` (host to the
+`<namespace>/<api>` that holds it), the parameter of the admission policy of
+the same name: no other `Route` takes a host while the instance that holds it
+lives. Two limits (ADR-0009, story G.36): a `Route` that held the host before
+the instance keeps it until it is deleted, and the age order counts only
+instances of served tenants on `1.3.0` or later with a gateway. The install fails when `gateway.internalDomain` is
+`gateway.baseDomain` or under it.
+
 ## 8. Team settings (ADR-0012)
 
 A team sets these as optional parameters of its gateway request, in the same
@@ -802,7 +836,8 @@ spec:
        fill from the cluster (H2): the Gateway API; Istio's security,
        networking and telemetry APIs; Template Operator v2; OpenShift's
        `Route` (`route.openshift.io/v1`) when `gateway.sharedHosts`,
-       `gateway.internalHosts` or `entryPoint.passthroughRoutes` is set;
+       `gateway.internalHosts`, `gateway.automaticInternalHosts` or
+       `entryPoint.passthroughRoutes` is set;
        `monitoring.coreos.com/v1` `PodMonitor` when monitoring is on;
        cert-manager when `gateway.tls.certManager` is set. A missing API
        fails the render, and the error names it. A plain `helm template`
@@ -1012,6 +1047,10 @@ request.
   or two per locked Service and three per backend namespace, so a tenant has
   a few hundred APIs. Over the limit, the render fails, and the new tenant or
   API is not served. Splitting the parent or the child is a later story.
+- **The automatic internal hosts are one list for the cluster** (G.35): the
+  `ConfigMap` `mto-api-gateway-auto-hosts` and the `api` Template's
+  `autoHostsOf` hold one entry of about 100 bytes per `api` instance. A
+  `ConfigMap` holds at most 1 MiB, so about 10,000 APIs.
 - **A change of the rate limits restarts the rate limit service,** one pod at
   a time, as today, so the change applies at once (S1). With
   `failureModeAllow: false`, a few calls can still get `500` during the
@@ -1019,7 +1058,8 @@ request.
   cause is not found yet). With the default, `true`, such a call passes
   without a limit. The service exports
   no metrics, as today; observability is G.14.
-- **An internal host is a platform grant per tenant** (ADR-0009). A moved API
+- **An internal host is a platform grant per tenant** (ADR-0009), or, with
+  `gateway.automaticInternalHosts`, automatic per API (G.35). A moved API
   keeps its internal host only after the old gateway's `Route` for it is
   deleted (R5: on the kind lab, the router admitted the waiting `Route` and
   moved the traffic within about 1 s, with one router replica; not measured

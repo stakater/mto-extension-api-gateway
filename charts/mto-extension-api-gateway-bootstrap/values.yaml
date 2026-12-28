@@ -147,6 +147,18 @@ gateway:
   #     team-a: [orders-team-a.apps.cluster.example.com]
   internalDomain: ""
   internalHosts: {}
+  # OpenShift only (story G.35, ADR-0009): true gives each API of a tenant on
+  # version 1.3.0 or later the internal host <api name>-<namespace>.
+  # <internalDomain>, with one reencrypt Route to its tenant's gateway, and no
+  # grant. The API answers on it too; with host "-", only on it; its status
+  # gives it as automaticUrl. Needs internalDomain, outside baseDomain.
+  # Refused, and listed in the skipped-tenants ConfigMap: a host whose first
+  # label is over 63 characters, a granted internal host, a shared host, one
+  # that overlaps an extra host name, and one that an older API has (the
+  # oldest keeps it). A tenant below 1.3.0 with an API gets none, and a line.
+  # The admission policy mto-api-gateway-auto-hosts refuses anyone else a
+  # Route or an Ingress for the host of any API, a refused one's too.
+  automaticInternalHosts: false
   # Istio applies these to the gateway Deployment it creates (parametersRef).
   # minReplicas is at least 2, so the disruption budget never blocks a drain.
   autoscaling:
@@ -180,10 +192,12 @@ preflight:
 
 # The versions of the extension's templates that teams may name in the
 # required `version` parameter of their gateway request (ADR-0015). This
-# release ships 1.0.0, 1.1.0 and 1.2.0 (1.1.0 adds the label
+# release ships 1.0.0, 1.1.0, 1.2.0 and 1.3.0 (1.1.0 adds the label
 # api-gateway.stakater.com/version to every object a tenant's version
 # renders; 1.2.0 adds the entry point: shared-host prefixes and internal
-# hosts). Empty: every version the release ships. A list allows only those.
+# hosts; 1.3.0 adds automatic internal hosts, with
+# gateway.automaticInternalHosts). Empty: every version the release ships. A
+# list allows only those.
 # The preflight refuses an install that removes a version a gateway request
 # still names, and names the tenant.
 versions:

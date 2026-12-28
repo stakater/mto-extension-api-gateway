@@ -41,6 +41,7 @@ lab, and [`test-cluster.md`](test-cluster.md) works on the test cluster.
 | 3 | G.8, G.28, G.7 | all of admission, versions and lifecycle |
 | 4 | G.18 (the full entry point, version `1.2.0`: shared hosts and internal hosts through the router's reencrypt `Route`s), G.27 (stable issuer keys: a runbook and a live check, no chart change) | share a front-door host with other tenants, split by path, keep an API's internal host on the cluster router, and import a realm or change its key with no refused call |
 | 5 | G.32 | get its gateway on a shared cluster, with the chart for its tenant only, while other teams keep their own gateways |
+| 6 | G.34, G.35 | send its backends only the headers its per-API gateway sent, and get an internal host for each API with no change to the platform values |
 
 Drop 1 already has the parts of G.8 and G.28 it needs: the required `version`
 (only `1.0.0`) and the admission policy for requests. Migration (G.9), the
@@ -542,6 +543,100 @@ answers; with an older `ServiceEntry` for the same host that points to
 another server, the call fails and that server gets no request. Today's
 charts have the same gap: no `subjectAltNames`, and no admission. Kept in
 the backlog on 2026-12-07: the first chart ships without it.
+
+**Story G.34 — The platform can turn the caller headers off** 📝 *Draft*
+
+As a platform team whose backends don't read `x-sub` and `x-roles`, I want to
+turn those two headers off, so that a backend gets the same headers from its
+tenant gateway as from its per-API gateway today (G.9).
+
+Done: a platform value turns off the two headers that the gateway sets from
+the token (`auth.headers.caller`, `auth.headers.roles`); they stay on by
+default, so nothing changes for a platform that keeps them. Off, the gateway
+sets neither header, and its header filter still removes the caller's copies
+of both names before the token check, so a backend that trusts one later
+never gets a forged copy. The names stay reserved: a claim header still
+can't map to them (ADR-0012). The API rule still requires `azp` (ADR-0005).
+The claim headers, the correlation ID and the rate limit don't change: the
+rate limit reads the roles from the token, not from `x-roles`. ADR-0003,
+ADR-0012 and the design say the two headers are a platform choice. Render:
+with the value off, no `outputClaimToHeaders` entry for the two names, both
+names still in the header filter, and a mutation that drops them from the
+filter fails. Live: with the headers off, a caller that sends `x-sub` and
+`x-roles` gets `200`, the echo backend reports neither, and a mapped claim
+header is still set from the token. Satisfies **AC-AUTH-4** and
+**AC-KNOB-3**, both amended for the headers off.
+
+**Story G.35 — An API gets its internal host without a grant** 📝 *Draft*
+
+As a platform team, I want each API of a served tenant to get an internal
+host on the cluster router by itself, so that a new team or a new API needs
+no change to the platform values, as with today's per-API gateway charts.
+
+Done: `gateway.automaticInternalHosts` turns it on; off, the default,
+internal hosts come only from `gateway.internalHosts`, as now (G.18), and the
+install fails when it is on with no `gateway.internalDomain`, or with one
+that is `gateway.baseDomain` or under it. On, with
+template version `1.3.0` (ADR-0015), every `api` instance of a served tenant
+gets the internal host `<api>-<namespace>.<gateway.internalDomain>`, the form
+of today's per-API gateway charts and of the host OpenShift gives a `Route`
+without one, with a reencrypt `Route` as for a granted host. The API answers
+on it too; with `host: "-"`, only on it. With the value off, `1.3.0` renders
+as `1.2.0`, but the version label. A tenant on an older version that has an
+API gets no automatic host, and a line in the skipped-tenants `ConfigMap`
+that says why. An automatic host is refused, fail closed, when its first
+label is not a DNS label of at most 63 characters, when it is a granted
+internal host or a shared host, or when it overlaps an extra hostname. When
+two APIs get the same host (`a-b` in `c` and `a` in `b-c`), the older keeps
+it, as for an API name, and the newer is refused. The reason is in the
+skipped-tenants `ConfigMap`, with the names, and in the API's status, where it
+names nothing of another tenant. The API's status gives `url`, `internalUrl`
+and, for the automatic host, `automaticUrl`. A granted internal host still
+works. The parent keeps the host of every live API in the `ConfigMap`
+`mto-api-gateway-auto-hosts`, a refused one's too, so no one else takes it
+while its API lives, and a new admission policy, `mto-api-gateway-auto-hosts`,
+reads it as its parameter: it refuses anyone else a `Route` or an `Ingress`
+for such a host in any namespace, with or without a path, and a wildcard on
+the internal domain. With no `ConfigMap` yet, it refuses nothing. A `Route` of
+another owner that already has the host keeps it until it is deleted: the
+router does not admit the extension's `Route` (`HostAlreadyClaimed`), or
+admits the other one beside it on its path. When it is deleted, only a cluster
+admin can make it again, and the extension's `Route` takes the host. The
+smoke test names each such `Route`, with its namespace and path, and the router's reason, and
+each `Route` that the extension did not make and that holds a host of the
+`ConfigMap`, with the API. Not in this story (G.36): refusing an automatic
+host that such a `Route` holds, and an age order that counts every live
+`api` request of a served tenant; here it counts only those of tenants on
+`1.3.0` or later with a gateway, so a host can move to an older request
+whose tenant gets there later. Open for review: this form, or
+one host per tenant, `<tenant>-<suffix>`, with the APIs split by path; there
+the fixed suffix reserves the names, so the admission needs no list. Render:
+check `autohosts` (the `Route`, the listener and rule hosts, the status, each
+refusal, the `ConfigMap`, the admission cases, and a mutation per guard).
+Live as for AC-ISO-13, with an automatic host. Satisfies **AC-ISO-13**,
+amended for the automatic host.
+
+**Story G.36 — An automatic host never takes a host that another Route holds** 📝 *Draft*
+
+As a platform team, I want the parent to refuse an automatic internal host
+that a `Route` of another owner already holds, so that an API's name can't
+reserve the host of an existing application, such as the OpenShift console,
+and take it when that `Route` is deleted.
+
+Done: the parent reads the cluster's `Route`s as a Template Operator `LIST`
+parameter, not with a lookup, and refuses, fail closed, an automatic host
+that a `Route` the extension did not make already holds. The refusal is
+listed under `<tenant>.internalHosts` with the reason, and the host is not
+reserved in `mto-api-gateway-auto-hosts`. The age order of automatic hosts
+counts every live `api` request of a served tenant, whatever its version
+and whether it has a gateway, so a host never moves while the request that
+holds it lives. ADR-0009 and the team guide say both. Render: a `Route` of
+another owner on an automatic host refuses the API and leaves the host out
+of the `ConfigMap`; a request that gets the host of an older request of a
+tenant below `1.3.0`, or with no gateway, is refused from the start, and
+nothing moves when that tenant moves to `1.3.0`; a mutation per guard
+fails. Live: an API whose automatic host is the OpenShift console's is
+refused, and the console's `Route` can be deleted and made again.
 
 ---
 

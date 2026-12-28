@@ -160,6 +160,20 @@
 #                    runs offline with a fake oc (render-fixtures/precheck),
 #                    also with another TENANT_LABEL. Both are
 #                    mutation-tested.
+#  33. autohosts    — story G.35, ADR-0009: with
+#                    gateway.automaticInternalHosts, each API of a tenant on
+#                    1.3.0 gets <api>-<namespace>.<internalDomain> and a
+#                    reencrypt Route; a label over 63 characters, a granted
+#                    internal host, a shared host and an extra host name are
+#                    refused, and of two APIs with one host the newer, with
+#                    the reason; the API's status names no other tenant and
+#                    gives url, internalUrl and automaticUrl; tenants below
+#                    1.3.0 with an API get none and a line; the ConfigMap
+#                    mto-api-gateway-auto-hosts (the host of every request,
+#                    refused ones too) and the admission policy
+#                    mto-api-gateway-auto-hosts that reads it
+#                    (autohosts-admission-cases.yaml); 1.3.0 with the switch
+#                    off is 1.2.0 but the version. Mutation-tested.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -181,6 +195,7 @@ PODMON=monitoring.coreos.com/v1/PodMonitor
 CHILD=api-gateway-policy-v1-0-0
 CHILD11=api-gateway-policy-v1-1-0  # ADR-0015: one child Template per shipped version
 CHILD12=api-gateway-policy-v1-2-0
+CHILD13=api-gateway-policy-v1-3-0
 CHECK_TPL="$BOOTSTRAP/files/api-check.tpl"
 SETTINGS_TPL="$BOOTSTRAP/files/settings-check.tpl"
 PARENT_TPL="$BOOTSTRAP/files/parent-gotemplate.tpl"
@@ -261,14 +276,14 @@ render() { # render <Template file> <TemplateInstance file> <out> [-resolved fil
   [ -s "$t" ] && [ -s "$i" ] || { echo "FAIL setup: nothing to render for $out (Template or instance missing)"; exit 1; }
   local objects=()
   [ -n "${OBJECTS:-}" ] && objects=(-objects "$OBJECTS")
-  if ! "$WORK/render" -template "$t" -instance "$i" -namespaces "$WORK/namespaces.yaml" ${objects[@]+"${objects[@]}"} "$@" > "$out" 2> "$out.err"; then
+  if ! "$WORK/render" -template "$t" -instance "$i" -namespaces "${NAMESPACES:-$WORK/namespaces.yaml}" ${objects[@]+"${objects[@]}"} "$@" > "$out" 2> "$out.err"; then
     echo "FAIL setup: $(basename "$out") does not render: $(first "$out.err")"
     exit 1
   fi
 }
 refuses() { # refuses <Template> <instance> <text>: Template Operator refuses the instance, with this text
   local rc=0
-  "$WORK/render" -template "$1" -instance "$2" -namespaces "$WORK/namespaces.yaml" > "$WORK/refuses.out" 2> "$WORK/refuses.err" || rc=$?
+  "$WORK/render" -template "$1" -instance "$2" -namespaces "${NAMESPACES:-$WORK/namespaces.yaml}" > "$WORK/refuses.out" 2> "$WORK/refuses.err" || rc=$?
   [ "$rc" = 1 ] && [ ! -s "$WORK/refuses.out" ] && grep -qF -- "$3" "$WORK/refuses.err"
 }
 render_or_deny() { # render_or_deny <want> <Template> <instance> <out> [-resolved file]
@@ -285,7 +300,7 @@ render_or_deny() { # render_or_deny <want> <Template> <instance> <out> [-resolve
     *) shift; render "$@"; return ;;
   esac
   local rc=0
-  "$WORK/render" -template "$2" -instance "$3" -namespaces "$WORK/namespaces.yaml" > "$4" 2> "$4.err" || rc=$?
+  "$WORK/render" -template "$2" -instance "$3" -namespaces "${NAMESPACES:-$WORK/namespaces.yaml}" > "$4" 2> "$4.err" || rc=$?
   if [ "$rc" != 3 ] || [ -s "$4" ]; then
     echo "FAIL setup: $(basename "$4") should not be permitted (exit $rc, want 3): $(first "$4.err")"
     exit 1
@@ -305,6 +320,8 @@ pick "$WORK/bootstrap.yaml" Template "$CHILD11" > "$WORK/child-v11.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD11" > "$WORK/child-routes-v11.tpl"
 pick "$WORK/bootstrap.yaml" Template "$CHILD12" > "$WORK/child-v12.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD12" > "$WORK/child-routes-v12.tpl"
+pick "$WORK/bootstrap.yaml" Template "$CHILD13" > "$WORK/child-v13.tpl"
+pick "$WORK/bootstrap-routes.yaml" Template "$CHILD13" > "$WORK/child-routes-v13.tpl"
 
 # render_tenants <dir> <params> <parent> <parent-certs>: every tenant object of
 # the fixture, as Template Operator renders it: each team and api request, then
@@ -351,6 +368,7 @@ render_tenants() {
       "$CHILD") sfx="" ;;
       "$CHILD11") sfx="-v11" ;;
       "$CHILD12") sfx="-v12" ;;
+      "$CHILD13") sfx="-v13" ;;
       *) echo "FAIL setup: child $c is on no known version"; exit 1 ;;
     esac
     render "$WORK/child$sfx.tpl" "$d/child/$c.ti" "$d/child/$c.yaml"
@@ -367,7 +385,7 @@ children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK
 # --- 1. structure -------------------------------------------------------------
 
 boot_kinds=$(per_doc 'select(.kind == "Template" or .kind == "TemplateInstance" or .kind == "AuthorizationPolicy") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
-want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
+want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$CHILD13,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
 "$YQ" e '.spec.gotemplate' "$WORK/parent.yaml.tpl" > "$WORK/embedded-parent.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "teamGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-team.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "apiGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-api.tpl"
@@ -552,7 +570,7 @@ while read -r ns name want; do
 done < "$FIXTURES/team-instances.txt"
 total_gw=$(count 'select(.kind == "Gateway")' "$WORK/team.yaml")
 [ "$total_gw" = "$n_ok" ] && [ "$n_ok" -gt 0 ] || { req_ok=1; req_msg="$req_msg gateways=$total_gw want $n_ok;"; }
-grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
+grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
 # No tenant gets a load balancer (M13): the annotation is on the Gateway itself.
 not_cip=$(per_doc 'select(.kind == "Gateway" and .metadata.annotations["networking.istio.io/service-type"] != "ClusterIP") | .metadata.namespace' "$WORK/team.yaml" "$WORK/team-certs.yaml" | csv)
 [ -z "$not_cip" ] || { req_ok=1; req_msg="$req_msg gateways without service-type ClusterIP: [$not_cip];"; }
@@ -816,6 +834,10 @@ must_fail "a legacy key without the tenant" "migration.legacyRoles" "${V[@]}" --
 must_fail "one old role name for two tenants" "to APIs of tenants" "${V[@]}" --set migration.legacyRoles.team-b\\.payments=api-orders-consumer
 must_fail "an old role name that starts another" "do not start with each other" "${V[@]}" --set migration.legacyRoles.team-a\\.payments=api-orders-consumer-v2
 must_fail "an extra host name twice" "extraHostnames" "${V[@]}" --set-json 'gateway.extraHostnames={"team-a":["a.example.org","a.example.org"]}'
+must_fail "automatic internal hosts with no internal domain" "but gateway.internalDomain is empty" "${V[@]}" --api-versions route.openshift.io/v1/Route --set gateway.automaticInternalHosts=true
+must_fail "automatic internal hosts that are not a boolean" "automaticInternalHosts" "${V[@]}" --set-string gateway.automaticInternalHosts=yes
+must_fail "automatic internal hosts on the base domain" "is inside gateway.baseDomain" "${V[@]}" --api-versions route.openshift.io/v1/Route --set gateway.automaticInternalHosts=true --set gateway.internalDomain="$BASE"
+must_fail "automatic internal hosts under the base domain" "is inside gateway.baseDomain" "${V[@]}" --api-versions route.openshift.io/v1/Route --set gateway.automaticInternalHosts=true --set gateway.internalDomain="apps.$BASE"
 must_fail "an issuer url that prefixes another" "is a path prefix of" "${V[@]}" --set auth.issuers.second.url=https://sso.example.com/realms/apis/x
 must_fail "the caller header Authorization" "auth.headers.caller" "${V[@]}" --set auth.headers.caller=authorization
 must_fail "a roles header x-envoy-*" "auth.headers.roles" "${V[@]}" --set auth.headers.roles=x-envoy-roles
@@ -865,6 +887,11 @@ elif ! grep -qF "no PodMonitor API (monitoring.coreos.com/v1" "$WORK/schema.err"
 fi
 if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" "${V[@]}" --set monitoring.podMonitor.enabled=false > /dev/null 2> "$WORK/schema.err"; then
   schema_ok=1; schema_msg="$schema_msg the PodMonitor off, with no PodMonitor API, does not render: $(grep -v '^$' "$WORK/schema.err" | tail -1 || true);"
+fi
+# An internal domain whose name only ends with the base domain's is outside
+# it: automatic internal hosts there render.
+if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" --api-versions "$VAP" --api-versions "$PODMON" --api-versions route.openshift.io/v1/Route "${V[@]}" --set gateway.automaticInternalHosts=true --set gateway.internalDomain="x$BASE" > /dev/null 2> "$WORK/schema.err"; then
+  schema_ok=1; schema_msg="$schema_msg automatic internal hosts on x$BASE do not render: $(grep -v '^$' "$WORK/schema.err" | tail -1 || true);"
 fi
 check schema "$schema_ok" "$schema_msg"
 
@@ -1150,7 +1177,7 @@ fi
 adm=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
 adm_none=$(count 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding")' "$WORK/bootstrap-novap.yaml")
 deny=$(per_doc 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + "=" + (.spec.validationActions | join(";"))' "$WORK/bootstrap.yaml" | csv)
-pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0"\]' || true)
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0","1.3.0"\]' || true)
 pols="no-adoption not-root rendered-only request-finalizer requests reserved-names tenant-exec tenant-kinds tenant-policies tenant-routes tenant-tokens tenant-workloads"
 want_adm=$(for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do for p in $pols; do echo "$k/mto-api-gateway-$p"; done; done | csv)
 want_deny=$(for p in $pols; do echo "mto-api-gateway-$p=Deny"; done | csv)
@@ -1165,7 +1192,7 @@ ro_kinds=$(vap mto-api-gateway-rendered-only '.spec.matchConstraints.resourceRul
 sc=$(vap mto-api-gateway-requests '.spec.matchConditions[] | select(.name == "spec-changes") | .expression')
 adm_msg=""
 [ "$adm" = "$want_adm" ] && [ "$adm_none" = 0 ] && [ "$deny" = "$want_deny" ] || adm_msg="with the capability [$adm]; without it $adm_none objects; actions [$deny];"
-[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\"] (every shipped version, versions.allowed empty);"
+[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\",\"1.3.0\"] (every shipped version, versions.allowed empty);"
 [ "$(printf '%s\n' "$to_sa" | grep -c .)" = 1 ] || adm_msg="$adm_msg Template Operator bound as [$to_sa], want one;"
 [ "$ro" = "CREATE false request.userInfo.username == '$to_sa'" ] || adm_msg="$adm_msg rendered-only [$ro];"
 [ "$nr" = "istio-system" ] || adm_msg="$adm_msg not-root namespace [$nr];"
@@ -2015,7 +2042,7 @@ for f in "$WORK"/{team,team-certs}/team-b-dev.api-gateway.yaml "$WORK"/api/team-
 done
 [ "$nb" -ge 8 ] || ver_msg="$ver_msg only $nb team-b renders;"
 got=$(per_doc 'select(.kind == "ConfigMap" and .data.versionsAllowed) | .metadata.namespace + "=" + .data.versionsAllowed' "$WORK"/v11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
-[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
+[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0,1.3.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
 # Every tenant on 1.1.0: every object carries the label, but the statuses of
 # the two requests that name no tenant's gateway; and so do the kinds the
 # fixture renders only for some tenants (certificates, Routes, Telemetry).
@@ -2062,7 +2089,7 @@ pick "$WORK/parent-rev.yaml" Template api-gateway > "$WORK/team-rev.tpl"
 got=$(for r in team-b-dev.api-gateway team-a-test.edge; do render "$WORK/team-rev.tpl" "$WORK/team/$r.ti" "$WORK/rev-$r.yaml"; "$YQ" e 'select(.kind == "Gateway") | .metadata.namespace + "=" + (.metadata.labels["istio.io/rev"] // "none")' "$WORK/rev-$r.yaml"; done | csv)
 [ "$got" = "team-b-dev=canary,team-a-test=stable" ] || ver_msg="$ver_msg mesh revisions [$got];"
 # Without versions.allowed every shipped version is allowed; a narrowed list keeps every child Template.
-[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 3 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
+[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 4 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
 # Mutations: a version gate that also opens on 1.0.0 must change team-a's
 # child; an owner election on the allowed list (not the shipped one) must drop
 # team-a's child when the list is narrowed.
@@ -2091,7 +2118,7 @@ got=$(per_doc 'select(.metadata.name == "mto-api-gateway-preflight") | .kind + "
 want="ClusterRole pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,ClusterRoleBinding pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,Job pre-install,pre-upgrade,pre-rollback 0 before-hook-creation,hook-succeeded,ServiceAccount pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded"
 [ "$got" = "$want" ] || pf_msg="$pf_msg hooks [$got];"
 allowed_env() { "$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec.containers[0].env[] | select(.name == "ALLOWED") | .value' "$1"; }
-[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
+[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0 1.3.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
 [ "$(allowed_env "$WORK/bootstrap-narrow.yaml")" = "1.1.0" ] || pf_msg="$pf_msg narrowed ALLOWED [$(allowed_env "$WORK/bootstrap-narrow.yaml")];"
 bootstrap "$WORK/bootstrap-nopf.yaml" --api-versions "$VAP" --set preflight.enabled=false
 [ "$(count 'select(.metadata.name == "mto-api-gateway-preflight")' "$WORK/bootstrap-nopf.yaml")" = 0 ] || pf_msg="$pf_msg renders with preflight.enabled=false;"
@@ -3025,6 +3052,271 @@ for k in "listedNs|s/namespaceObject.metadata.labels\[?'example.com\/team'\]/nam
   sc_sed "key-${k%%|*}" "${k#*|}" "$WORK/bootstrap-scope-key.yaml" "$WORK/scope-key-cases.yaml"
 done
 check scope "$([ -z "$sc_msg" ] && echo 0 || echo 1)" "$sc_msg"
+
+# --- 33. autohosts (story G.35, ADR-0009; mutation-tested) --------------------
+
+# With gateway.automaticInternalHosts (autohosts-values.yaml), each API of a
+# tenant on 1.3.0 gets the internal host <api>-<namespace>.<internalDomain>,
+# with a reencrypt Route to its tenant's gateway. The parent refuses a host
+# whose label is over 63 characters, that is a granted internal host, a
+# shared host or an extra host name; of two APIs with one host, the older
+# keeps it and the newer is refused. The API's status gives a reason that
+# names no other tenant. team-b and team are on 1.3.0, team-a on 1.2.0,
+# 1234 on 1.0.0: team-a gets none, and a line that says why; 1234 has no
+# API, so no line. The parent keeps the host of every request, refused ones
+# too, in the ConfigMap mto-api-gateway-auto-hosts, the parameter of the
+# admission policy mto-api-gateway-auto-hosts
+# (autohosts-admission-cases.yaml). And 1.3.0 with the switch off renders as
+# 1.2.0, but the version.
+au_msg=""
+AC="$FIXTURES/autohosts-admission-cases.yaml"
+I="apps.cluster.example.com"
+L63=api-label-sixty-three-xxxxxxxxxxxxxx-team-b-integration-sandbox
+L64=api-label-sixty-four-xxxxxxxxxxxxxxxx-team-b-integration-sandbox
+# 1.3.0 with the switch off: team-b of the entry fixture (check 31) renders
+# every object as on 1.2.0, but the version; its child is on the 1.3.0
+# Template.
+"$YQ" e '(.parameters.templateInstances[] | select(.metadata.namespace == "team-b-dev" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "version") | .value) = "1.3.0"' "$WORK/params-entry.yaml" > "$WORK/params-entry13.yaml"
+PARAMS="$WORK/params-entry13.yaml" render_parent "$WORK/bootstrap-entry.yaml" "$WORK/parent-entry13.yaml"
+PARAMS="$WORK/params-entry13.yaml" render_parent "$WORK/bootstrap-entry-certs.yaml" "$WORK/parent-entry13-certs.yaml"
+API_LIST="$FIXTURES/entry-api-instances.txt" render_tenants "$WORK/entry13" "$WORK/params-entry13.yaml" "$WORK/parent-entry13.yaml" "$WORK/parent-entry13-certs.yaml"
+OBJECTS="$WORK/objects.yaml"
+got=$("$YQ" e 'select(.kind == "TemplateInstance" and .metadata.name == "api-gateway-policy-team-b") | .spec.templateRef.name' "$WORK/parent-entry13.yaml")
+[ "$got" = "$CHILD13" ] || au_msg="$au_msg team-b's child on 1.3.0 is on [$got];"
+n13=$(count "select(.metadata.labels[\"$VLABEL\"] == \"1.3.0\")" "$WORK"/entry13/{team,team-certs,api,child,child-routes}.yaml)
+[ "$n13" -ge 20 ] || au_msg="$au_msg only $n13 objects carry $VLABEL=1.3.0;"
+"$YQ" e "(select(.metadata.labels[\"$VLABEL\"] == \"1.3.0\") | .metadata.labels[\"$VLABEL\"]) = \"1.2.0\" | (select(.kind == \"ConfigMap\" and .data.version == \"1.3.0\") | .data.version) = \"1.2.0\"" "$WORK"/entry13/{team,team-certs,api,child,child-routes}.yaml > "$WORK/entry13/as12.yaml"
+cat "$E"/{team,team-certs,api,child,child-routes}.yaml > "$WORK/entry/all.yaml"
+sorted_docs "$WORK/entry13/as12.yaml" > "$WORK/entry13/as12.sorted.yaml"
+sorted_docs "$WORK/entry/all.yaml" > "$WORK/entry/all.sorted.yaml"
+same "$WORK/entry13/as12.sorted.yaml" "$WORK/entry/all.sorted.yaml" || au_msg="$au_msg 1.3.0 with the switch off differs from 1.2.0 by more than the version: $(diff "$WORK/entry/all.sorted.yaml" "$WORK/entry13/as12.sorted.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+# The switch on: team-b and team on 1.3.0, team-a on 1.2.0, the two
+# namespaces and the api requests of autohosts-instances.yaml. And the same
+# with the switch off, for team-a and 1234.
+for b in "" "-off"; do
+  sw=true; [ -z "$b" ] || sw=false
+  bootstrap "$WORK/bootstrap-auto$b.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/autohosts-values.yaml" --set gateway.automaticInternalHosts=$sw
+  bootstrap "$WORK/bootstrap-auto$b-certs.yaml" --api-versions "$VAP" --api-versions "$ROUTEAPI" -f "$FIXTURES/autohosts-values.yaml" --set gateway.automaticInternalHosts=$sw --set gateway.tls.certManager.issuerRef.name=platform-ca
+done
+AUTO_FX="$FIXTURES/autohosts-instances.yaml" "$YQ" e '
+  (.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway" and (.metadata.namespace == "team-b-dev" or .metadata.namespace == "team-core")) | .spec.parameters[] | select(.name == "version") | .value) = "1.3.0"
+  | (.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway" and (.metadata.namespace | test("^team-a-"))) | .spec.parameters[] | select(.name == "version") | .value) = "1.2.0"
+  | .parameters.tenantNamespaces += load(strenv(AUTO_FX)).namespaces
+  | .parameters.templateInstances += load(strenv(AUTO_FX)).templateInstances' "$PARAMS" > "$WORK/params-auto.yaml"
+"$YQ" e '.parameters.tenantNamespaces' "$WORK/params-auto.yaml" > "$WORK/namespaces-auto.yaml"
+NAMESPACES="$WORK/namespaces-auto.yaml"
+for b in "" "-off"; do
+  PARAMS="$WORK/params-auto.yaml" render_parent "$WORK/bootstrap-auto$b.yaml" "$WORK/parent-auto$b.yaml"
+  PARAMS="$WORK/params-auto.yaml" render_parent "$WORK/bootstrap-auto$b-certs.yaml" "$WORK/parent-auto$b-certs.yaml"
+  API_LIST="$FIXTURES/autohosts-api-instances.txt" render_tenants "$WORK/auto$b" "$WORK/params-auto.yaml" "$WORK/parent-auto$b.yaml" "$WORK/parent-auto$b-certs.yaml"
+done
+OBJECTS="$WORK/objects.yaml"
+A="$WORK/auto"
+P="$WORK/parent-auto.yaml"
+# The parent: each refused automatic host with its reason, and the tenants
+# below 1.3.0.
+au_skip() { "$YQ" e "select(.metadata.name == \"$RELEASE-skipped-tenants\")" "${2:-$P}" | K="$1" "$YQ" e '.data[strenv(K)] // ""' -; } # au_skip <key> [parent render]
+for want in "team-b.internalHosts|granted-team-b-dev.$I: the automatic internal host of API team-b-dev/granted is also granted to team-b in gateway.internalHosts" \
+            "team-b.internalHosts|sharedhost-team-b-dev.$I: the automatic internal host of API team-b-dev/sharedhost is also a shared host in gateway.sharedHosts" \
+            "team-b.internalHosts|extrahost-team-b-dev.$I: the automatic internal host of API team-b-dev/extrahost overlaps the extra host name extrahost-team-b-dev.$I of tenant team" \
+            "team.internalHosts|shop-team-b-dev.$I: the automatic internal host of API b-dev/shop-team is also that of API team-b-dev/shop, an older request, which keeps it" \
+            "team-b.internalHosts|$L64.$I: the automatic internal host of API team-b-integration-sandbox/api-label-sixty-four-xxxxxxxxxxxxxxxx is not one DNS label of at most 63 characters under $I ($L64 has 64 characters)" \
+            "team-a.automaticInternalHosts|automatic internal hosts need version 1.3.0 or later of the tenant's gateway; it uses 1.2.0"; do
+  grep -qF -- "${want#*|}" <<< "$(au_skip "${want%%|*}")" || au_msg="$au_msg $want not listed;"
+done
+# 1234 (1.0.0) has no api request: no line.
+got=$(for k in team-b.internalHosts team.internalHosts team-b.automaticInternalHosts team.automaticInternalHosts 1234.automaticInternalHosts; do echo "$k=$(au_skip "$k" | grep -c . || true)"; done | csv)
+[ "$got" = "team-b.internalHosts=4,team.internalHosts=1,team-b.automaticInternalHosts=0,team.automaticInternalHosts=0,1234.automaticInternalHosts=0" ] || au_msg="$au_msg skipped-tenants lines [$got];"
+# The ConfigMap: the host of every request whose label is one DNS label of
+# at most 63 characters, accepted or refused, kept or not, with the request
+# that holds it: a refused API's (borrowed, readsvalue, and the three
+# Template Operator refuses), a host the platform uses (granted, sharedhost,
+# extrahost), the host of two requests with the older (shop-team-b-dev);
+# not the label of 64. None with the switch off; empty, but there, with no
+# API on 1.3.0.
+au_cm() { "$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-auto-hosts") | .metadata.namespace + " " + ((.data // {}) | to_entries | map(.key + "=" + .value) | join(","))' "$1"; }
+want_cm="$NS $L63.$I=team-b-integration-sandbox/api-label-sixty-three-xxxxxxxxxxxxxx"
+for x in auto1 autodash borrowed both catalog core:corea core:coreb dashboth dotdot emptyvalue extrahost granted madeup mtls plain readsvalue rllocked sharedhost shop unknownparam; do
+  case "$x" in core:*) want_cm="$want_cm,${x#core:}-team-core.$I=team-core/${x#core:}" ;; *) want_cm="$want_cm,$x-team-b-dev.$I=team-b-dev/$x" ;; esac
+done
+[ "$(au_cm "$P")" = "$want_cm" ] || au_msg="$au_msg mto-api-gateway-auto-hosts [$(au_cm "$P")];"
+[ -z "$(au_cm "$WORK/parent-auto-off.yaml")" ] || au_msg="$au_msg mto-api-gateway-auto-hosts with the switch off;"
+"$YQ" e '(.parameters.templateInstances[] | select(.spec.templateRef.name == "api-gateway") | .spec.parameters[] | select(.name == "version" and .value == "1.3.0") | .value) = "1.2.0"' "$WORK/params-auto.yaml" > "$WORK/params-auto12.yaml"
+render "$WORK/parent-auto.yaml.tpl" "$WORK/parent-auto.yaml.ti" "$WORK/parent-auto12.yaml" -resolved "$WORK/params-auto12.yaml"
+[ "$(au_cm "$WORK/parent-auto12.yaml")" = "$NS " ] || au_msg="$au_msg with no tenant on 1.3.0, mto-api-gateway-auto-hosts is [$(au_cm "$WORK/parent-auto12.yaml")], want there and empty;"
+# team-b's gateway: the entry listener, one reencrypt Route per internal
+# host (granted, then automatic), the status.
+TB="$A/team/team-b-dev.api-gateway.yaml"
+got=$("$YQ" e 'select(.kind == "Gateway") | .spec.listeners[] | .name + "=" + (.hostname // "")' "$TB" | csv)
+[ "$got" = "tenant=*.team-b.$BASE,entry=" ] || au_msg="$au_msg team-b listeners [$got];"
+want_hosts="$L63.$I,auto1-team-b-dev.$I,autodash-team-b-dev.$I,billing-team-b.$I,both-team-b-dev.$I,catalog-team-b-dev.$I,dashboth-team-b-dev.$I,granted-team-b-dev.$I,mtls-team-b-dev.$I,plain-team-b-dev.$I,rllocked-team-b-dev.$I,shop-team-b-dev.$I"
+got=$(per_doc 'select(.kind == "Route") | .spec.host + (.spec.path // "")' "$TB" | csv)
+[ "$got" = "$want_hosts" ] || au_msg="$au_msg team-b Routes [$got];"
+[ "$(per_doc 'select(.kind == "Route") | .metadata.name' "$TB" | sort -u | grep -c .)" = 12 ] || au_msg="$au_msg the Route names are not unique;"
+au_form() { per_doc 'select(.kind == "Route") | (.metadata.labels["api-gateway.stakater.com/managed"] // "-") + "|" + (.metadata.labels["stakater.com/tenant"] // "-") + "|" + (.spec.path // "") + "|" + .spec.tls.termination + "|" + .spec.tls.insecureEdgeTerminationPolicy + "|" + .spec.to.kind + "/" + .spec.to.name + "|" + (.spec.port.targetPort | tostring) + "|" + .spec.wildcardPolicy + "|" + .metadata.labels["api-gateway.stakater.com/version"] + "|" + (.metadata.name | test("^mto-api-entry-[0-9a-f]{10}$") | tostring) + "|" + (.metadata.annotations["api-gateway.stakater.com/host"] == .spec.host | tostring) + "|" + (.spec.tls | keys | sort | join(";"))' "$1" | sort -u | csv; }
+want_form="true|team-b||reencrypt|None|Service/mto-api-gateway-istio|443|None|1.3.0|true|true|insecureEdgeTerminationPolicy;termination"
+[ "$(au_form "$TB")" = "$want_form" ] || au_msg="$au_msg team-b Route form [$(au_form "$TB")];"
+got=$("$YQ" e 'select(.kind == "ConfigMap" and .data.status) | .data.internalHosts' "$TB")
+[ "$got" = "billing-team-b.$I,granted-team-b-dev.$I,$L63.$I,auto1-team-b-dev.$I,autodash-team-b-dev.$I,both-team-b-dev.$I,catalog-team-b-dev.$I,dashboth-team-b-dev.$I,mtls-team-b-dev.$I,plain-team-b-dev.$I,rllocked-team-b-dev.$I,shop-team-b-dev.$I" ] || au_msg="$au_msg team-b status internalHosts [$got];"
+got=$(per_doc 'select(.kind == "Route") | .spec.host + (.spec.path // "")' "$A/team/team-core.gw.yaml" | csv)
+[ "$got" = "corea-team-core.$I,coreb-team-core.$I" ] || au_msg="$au_msg team's Routes [$got];"
+got=$(per_doc 'select(.kind == "Route") | .spec.host + (.spec.path // "")' "$A/team/team-a-test.edge.yaml" | csv)
+[ "$got" = "sharedhost-team-b-dev.$I/s" ] || au_msg="$au_msg team-a's Routes on 1.2.0 [$got];"
+got=$(per_doc 'select(.kind == "Route") | .spec.host' "$WORK/auto-off/team/team-b-dev.api-gateway.yaml" | csv)
+[ "$got" = "billing-team-b.$I,granted-team-b-dev.$I" ] || au_msg="$au_msg team-b's Routes with the switch off [$got];"
+bad=$(listener_violations "$A/team.yaml" | csv)
+[ -z "$bad" ] || au_msg="$au_msg listener violations [$bad];"
+v=$(reserved_violations "$A/team.yaml" "$A/team-certs.yaml" "$A/api.yaml" "$A/child.yaml" | awk 'NR <= 5' | csv)
+[ -z "$v" ] || au_msg="$au_msg $v;"
+# Below 1.3.0 the switch changes nothing: team-a (1.2.0) and 1234 (1.0.0)
+# render every object as with the switch off.
+n=0
+for f in "$A"/team/team-a-*.yaml "$A"/team-certs/team-a-*.yaml "$A"/api/team-a-*.yaml "$A"/team/n1234.*.yaml "$A"/child/api-gateway-policy-team-a.yaml "$A"/child-routes/api-gateway-policy-team-a.yaml "$A"/child/api-gateway-policy-1234.yaml; do
+  n=$((n + 1))
+  same "$f" "$WORK/auto-off/${f#"$A/"}" || au_msg="$au_msg ${f#"$A/"} changed by the switch;"
+done
+[ "$n" -ge 20 ] || au_msg="$au_msg only $n files of team-a and 1234 compared;"
+# The API requests: each status as listed, the hosts, the URLs, the notes.
+# url is the first host the API answers on: its host, or with host "-" its
+# internalHost, else its automatic host; internalUrl the second one, from
+# 1.2.0; automaticUrl the automatic host, from 1.3.0. A note on a refused
+# automatic host names no other tenant: not the API that keeps the host,
+# not the tenant the platform gave it to.
+while read -r ns name want; do
+  case "$ns" in ''|'#'*) continue ;; esac
+  case "$want" in ok|refused) ;; *) continue ;; esac
+  got=$("$YQ" e "select(.kind == \"ConfigMap\" and .metadata.name == \"api.$name\") | .data.status" "$A/api/$ns.$name.yaml")
+  [ "$got" = "$want" ] || au_msg="$au_msg api $ns/$name is [$got], want $want;"
+done < "$FIXTURES/autohosts-api-instances.txt"
+au_api_of() { # au_api_of <api render> -> host names | url | internalUrl | automaticUrl | internalHostNote
+  { "$YQ" e 'select(.kind == "HTTPRoute") | .spec.hostnames | join(" ")' "$1"; echo "|"
+    "$YQ" e 'select(.kind == "ConfigMap")' "$1" | "$YQ" e '(.data.url // "-") + "|" + (.data.internalUrl // "-") + "|" + (.data.automaticUrl // "-") + "|" + (.data.internalHostNote // "-")' -; } | tr -d '\n'
+}
+au_api() { au_api_of "$A/api/$1.$2.yaml"; } # au_api <namespace> <name>
+P1="the platform has given this host to another use"
+for want in "team-b-dev|auto1|auto1.team-b.$BASE auto1-team-b-dev.$I|https://auto1.team-b.$BASE/auto1|https://auto1-team-b-dev.$I/auto1|https://auto1-team-b-dev.$I/auto1|-" \
+            "team-b-dev|autodash|autodash-team-b-dev.$I|https://autodash-team-b-dev.$I/autodash|-|https://autodash-team-b-dev.$I/autodash|-" \
+            "team-b-dev|both|both.team-b.$BASE billing-team-b.$I both-team-b-dev.$I|https://both.team-b.$BASE/both|https://billing-team-b.$I/both|https://both-team-b-dev.$I/both|-" \
+            "team-b-dev|dashboth|billing-team-b.$I dashboth-team-b-dev.$I|https://billing-team-b.$I/dashboth|https://dashboth-team-b-dev.$I/dashboth|https://dashboth-team-b-dev.$I/dashboth|-" \
+            "team-b-integration-sandbox|api-label-sixty-three-xxxxxxxxxxxxxx|$L63.$I|https://$L63.$I/l63|-|https://$L63.$I/l63|-" \
+            "team-a-dev|orders|orders.team-a.$BASE|https://orders.team-a.$BASE/orders/v2|-|-|-" \
+            "team-b-dev|shop|shop.team-b.$BASE shop-team-b-dev.$I|https://shop.team-b.$BASE/shop|https://shop-team-b-dev.$I/shop|https://shop-team-b-dev.$I/shop|-" \
+            "b-dev|shop-team|shop-team.team.$BASE|https://shop-team.team.$BASE/shop-team|-|-|shop-team-b-dev.$I: another, older API already has this automatic internal host" \
+            "team-b-dev|granted|granted.team-b.$BASE|https://granted.team-b.$BASE/granted|-|-|granted-team-b-dev.$I: $P1" \
+            "team-b-dev|sharedhost|sharedhost.team-b.$BASE|https://sharedhost.team-b.$BASE/sharedhost|-|-|sharedhost-team-b-dev.$I: $P1" \
+            "team-b-dev|extrahost|extrahost.team-b.$BASE|https://extrahost.team-b.$BASE/extrahost|-|-|extrahost-team-b-dev.$I: $P1"; do
+  IFS='|' read -r ns name rest <<< "$want"
+  [ "$(au_api "$ns" "$name")" = "$rest" ] || au_msg="$au_msg api $ns/$name [$(au_api "$ns" "$name")], want [$rest];"
+done
+got=$("$YQ" e 'select(.kind == "ConfigMap") | .data.reason' "$A/api/team-b-integration-sandbox.api-label-sixty-four-xxxxxxxxxxxxxxxx.yaml")
+[ "$got" = "host \"-\" means the API answers only on its internal host: set internalHost; its automatic internal host is refused: $L64.$I: $L64 is not one DNS label of at most 63 characters (it has 64)" ] || au_msg="$au_msg the API with a label of 64 [$got];"
+# The child (1.3.0): the API rule and the rate limit entry name the
+# automatic host.
+CB="$A/child/api-gateway-policy-team-b.yaml"
+got=$(for n in auto1 autodash; do echo "$n=$(N="api.$n" "$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == strenv(N)) | .spec.rules[].to[].operation.hosts[]' "$CB" | LC_ALL=C sort -u | paste -sd' ' -)"; done | csv)
+[ "$got" = "auto1=auto1-team-b-dev.$I auto1-team-b-dev.$I:* auto1.team-b.$BASE auto1.team-b.$BASE:*,autodash=autodash-team-b-dev.$I autodash-team-b-dev.$I:*" ] || au_msg="$au_msg API rule hosts [$got];"
+bad=$(rule_violations "$CB" | csv)
+[ -z "$bad" ] || au_msg="$au_msg API rules not closed [$bad];"
+got=$("$YQ" e 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit") | .. | select(has("descriptor_value") and .descriptor_value == "auto1") | .headers[0].string_match.safe_regex.regex' "$CB")
+[ "$got" = '^(?i:auto1\.team-b\.apis\.example\.com|auto1-team-b-dev\.apps\.cluster\.example\.com)\.?(:[0-9]+)?$' ] || au_msg="$au_msg rate limit host match for auto1 [$got];"
+# Every new object validates against the CRDs.
+cat "$TB" "$A/team/team-core.gw.yaml" "$A/api.yaml" "$CB" > "$WORK/auto-crs.yaml"
+want_n=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|route\.openshift\.io)/")))' "$WORK/auto-crs.yaml")
+(cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_n" "$CRDS" "$WORK/auto-crs.yaml") > "$WORK/auto-crd.out" 2>&1 && grep -q "^OK $want_n " "$WORK/auto-crd.out" \
+  || au_msg="$au_msg CRD validation: $(grep -v '^OK' "$WORK/auto-crd.out" | head -2 | tr '\n' ' ' || true)"
+# Mutations of the parent: each refusal skipped, the older request not
+# kept first, a host that only a served API holds (the old defect) or only an
+# accepted one, a status reason that names the other tenant, a line for a
+# tenant with no API, the version gate opened on 1.2.0, or the team Template
+# given only the granted hosts, must change what this check reads: the
+# ConfigMap, team-b's Routes, the skipped-tenants lines, or an API's status
+# (au_obs).
+AU_OBS_APIS="team-b-dev.auto1 team-b-dev.shop b-dev.shop-team team-b-dev.granted team-b-dev.sharedhost team-b-dev.extrahost team-b-integration-sandbox.api-label-sixty-four-xxxxxxxxxxxxxxxx"
+au_obs() { # au_obs <parent render> -> one line per value this check reads
+  local f k
+  au_cm "$1"
+  pick "$1" Template api-gateway > "$WORK/obs-team.tpl"
+  render "$WORK/obs-team.tpl" "$A/team/team-b-dev.api-gateway.ti" "$WORK/obs-team-b.yaml"
+  per_doc 'select(.kind == "Route") | .spec.host' "$WORK/obs-team-b.yaml" | csv
+  for k in team-b.internalHosts team.internalHosts team-a.automaticInternalHosts 1234.automaticInternalHosts team-b.automaticInternalHosts team.automaticInternalHosts; do
+    printf '%s=%s\n' "$k" "$(au_skip "$k" "$1" | csv)"
+  done
+  pick "$1" Template api > "$WORK/obs-api.tpl"
+  for f in $AU_OBS_APIS; do
+    render "$WORK/obs-api.tpl" "$A/api/$f.ti" "$WORK/obs-api.yaml"
+    printf '%s %s|%s\n' "$f" "$(au_api_of "$WORK/obs-api.yaml")" "$("$YQ" e 'select(.kind == "ConfigMap") | .data.reason // "-"' "$WORK/obs-api.yaml")"
+  done
+}
+au_base=$(au_obs "$P")
+[ "$(sed -n 2p <<< "$au_base")" = "$want_hosts" ] || au_msg="$au_msg au_obs reads team-b's Routes as [$(sed -n 2p <<< "$au_base")];"
+au_mut_parent() { # au_mut_parent <label> <sed script>
+  sed "$2" "$WORK/parent-auto.yaml.tpl" > "$WORK/mut-auto.yaml.tpl"
+  if cmp -s "$WORK/mut-auto.yaml.tpl" "$WORK/parent-auto.yaml.tpl"; then au_msg="$au_msg mutation $1: the pattern no longer matches;"; return; fi
+  render "$WORK/mut-auto.yaml.tpl" "$WORK/parent-auto.yaml.ti" "$WORK/mut-auto.yaml" -resolved "$WORK/params-auto.yaml"
+  [ "$(au_obs "$WORK/mut-auto.yaml")" != "$au_base" ] || au_msg="$au_msg mutation $1 not caught;"
+}
+au_mut_parent length 's/(gt (len $c.label) 63)/false/'
+au_mut_parent granted 's/{{- if hasKey $ihTenants $c.h }}/{{- if false }}/'
+au_mut_parent shared 's/else if hasKey $shCount $c.h/else if false/'
+au_mut_parent duplicate 's/{{- if and (not $why) (hasKey $autoHosts $c.h) }}/{{- if false }}/'
+au_mut_parent extra 's/{{- if $o.x }}{{ $why = printf "the automatic internal host of API %s overlaps/{{- if false }}{{ $why = printf "the automatic internal host of API %s overlaps/'
+au_mut_parent age 's/(printf "%s|%s" (toString (dig "metadata" "creationTimestamp" "" $ti)) $c.id)/(printf "|%s" $c.id)/'
+au_mut_parent reserve-served '/{{- if not (hasKey $autoHosts $c.h) }}{{ $_ := set $autoHosts $c.h $c.id }}{{ end }}/d; s/{{- $mine = append $mine $h }}/{{- $mine = append $mine $h }}{{ $_ := set $autoHosts $h $id }}/'
+au_mut_parent reserve-accepted 's/{{- if not (hasKey $autoHosts $c.h) }}{{ $_ := set $autoHosts $c.h $c.id }}{{ end }}/{{- if and (not $why) (not (hasKey $autoHosts $c.h)) }}{{ $_ := set $autoHosts $c.h $c.id }}{{ end }}/'
+au_mut_parent note 's/(dict "why" $note)/(dict "why" (printf "%s: %s" $c.h $why))/'
+au_mut_parent live 's/{{- if and $autoOn (hasKey $liveApi $t) (semverCompare "<1.3.0" $v) }}/{{- if and $autoOn (semverCompare "<1.3.0" $v) }}/'
+au_mut_parent gate 's/{{- if semverCompare ">=1.3.0" (get $ownerVersion $t) }}/{{- if semverCompare ">=1.2.0" (get $ownerVersion $t) }}/'
+au_mut_parent team 's/value: {{ toJson $gwInternalOf }}/value: {{ toJson $internalOf }}/'
+# Mutations of the api Template: an API that drops its automatic host, a
+# host "-" that needs internalHost, or a status with no automaticUrl, must
+# change auto1 or autodash. Unchanged, the Template renders both as before.
+for n in auto1 autodash; do
+  render "$A/api.tpl" "$A/api/team-b-dev.$n.ti" "$WORK/mut-auto-api-$n.yaml"
+  same "$WORK/mut-auto-api-$n.yaml" "$A/api/team-b-dev.$n.yaml" || au_msg="$au_msg the api Template renders $n differently with no mutation;"
+done
+for m in 's/{{- if $auto }}{{ $hosts = append $hosts $auto }}{{ end -}}/{{- if false }}{{ end -}}/' \
+         's/{{- else if and (not $ih) (not $auto) -}}/{{- else if not $ih -}}/' \
+         '/automaticUrl: {{/d'; do
+  sed "$m" "$A/api.tpl" > "$WORK/mut-auto-api.tpl"
+  if cmp -s "$WORK/mut-auto-api.tpl" "$A/api.tpl"; then au_msg="$au_msg mutation [$m]: the pattern no longer matches;"; continue; fi
+  got=""
+  for n in auto1 autodash; do
+    render "$WORK/mut-auto-api.tpl" "$A/api/team-b-dev.$n.ti" "$WORK/mut-auto-api-$n.yaml"
+    same "$WORK/mut-auto-api-$n.yaml" "$A/api/team-b-dev.$n.yaml" || got=changed
+  done
+  [ "$got" = changed ] || au_msg="$au_msg mutation [$m] not caught;"
+done
+# The admission policy: there with the switch only, bound with its
+# ConfigMap; every case passes on the policy alone and on the whole chart.
+got=$(per_doc 'select(.metadata.name == "mto-api-gateway-auto-hosts") | .kind' "$WORK/bootstrap-auto.yaml" | csv)
+[ "$got" = "ValidatingAdmissionPolicy,ValidatingAdmissionPolicyBinding" ] || au_msg="$au_msg the policy and its binding [$got];"
+[ "$(count 'select(.metadata.name == "mto-api-gateway-auto-hosts")' "$WORK/bootstrap-auto-off.yaml")" = 0 ] || au_msg="$au_msg the policy renders with the switch off;"
+got=$("$YQ" e 'select(.metadata.name == "mto-api-gateway-auto-hosts")' "$WORK/bootstrap-auto.yaml" | "$YQ" e '(.spec.paramKind.apiVersion // "") + "/" + (.spec.paramKind.kind // "") + (.spec.failurePolicy // "") + (.spec.paramRef.namespace // "") + (.spec.paramRef.name // "") + (.spec.paramRef.parameterNotFoundAction // "") + ((.spec.validationActions // []) | join(","))' - | grep -v '^---$' | csv)
+[ "$got" = "v1/ConfigMapFail,/${NS}mto-api-gateway-auto-hostsAllowDeny" ] || au_msg="$au_msg the policy's parameter and binding [$got];"
+"$YQ" e 'select(.metadata.name == "mto-api-gateway-auto-hosts")' "$WORK/bootstrap-auto.yaml" > "$WORK/auto-vap.yaml"
+n_cases=$("$YQ" e '.cases | length' "$AC")
+for pol in "$WORK/auto-vap.yaml" "$WORK/bootstrap-auto.yaml"; do
+  if ! "$WORK/vap-eval" -policies "$pol" -cases "$AC" -to "$to_sa" -params "$P" > "$WORK/vap-eval-auto.out" 2>&1; then
+    au_msg="$au_msg admission ($(basename "$pol")): $(grep -v '^PASS' "$WORK/vap-eval-auto.out" | head -3 | tr '\n' ' ' || true)"
+  fi
+  [ "$(grep -c '^PASS' "$WORK/vap-eval-auto.out" || true)" = "$n_cases" ] || au_msg="$au_msg not every autohosts admission case passed on $(basename "$pol");"
+done
+# Mutations of the policy: each must fail a case (exit 1), not break the
+# policy (exit 2).
+for m in "s/h in variables.autoHosts)/false)/" \
+         "s/h.substring(2) == \"$I\" \&\& size(variables.autoHosts) > 0/false/" \
+         "s/\[variables.genLabel + '.' + \"$I\"\]/[]/" \
+         "s/(size(variables.refused) == 0 || variables.kept)/(size(variables.refused) == 0)/" \
+         "s/(!variables.ours || object.spec == oldObject.spec) \&\&/true \&\&/" \
+         "s/check('update').allowed()/check('update').allowed() \&\& false/" \
+         "s/parameterNotFoundAction: Allow/parameterNotFoundAction: Deny/"; do
+  sed "$m" "$WORK/auto-vap.yaml" > "$WORK/auto-vap-mut.yaml"
+  if cmp -s "$WORK/auto-vap-mut.yaml" "$WORK/auto-vap.yaml"; then au_msg="$au_msg policy mutation [$m]: the pattern no longer matches;"; continue; fi
+  rc=0; "$WORK/vap-eval" -policies "$WORK/auto-vap-mut.yaml" -cases "$AC" -to "$to_sa" -params "$P" > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || au_msg="$au_msg policy mutation [$m]: vap-eval exit $rc, want 1;"
+done
+unset NAMESPACES
+check autohosts "$([ -z "$au_msg" ] && echo 0 || echo 1)" "$au_msg"
 
 echo
 if [ "$fails" -gt 0 ]; then

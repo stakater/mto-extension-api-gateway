@@ -15,8 +15,9 @@ simple entry point. Drop 2 adds the team settings, the rate limit, external
 backends, the backend lock and the tenant's API status. Drop 3 adds tenant
 admission, versions and lifecycle. Drop 4 adds the full entry point on
 OpenShift, in version `1.2.0`: hosts that several tenants share, split by
-path, and internal hosts on the cluster router (story G.18). The roadmap
-(`../docs/roadmap.md`) lists what comes next.
+path, and internal hosts on the cluster router (story G.18). Drop 6 adds,
+in version `1.3.0`, an automatic internal host for each API (story G.35, in
+progress). The roadmap (`../docs/roadmap.md`) lists what comes next.
 
 ## Requirements
 
@@ -53,12 +54,14 @@ platform namespace mto-api-gateways
     publishes Template api                a team sets the API's host, path, backend and options
     makes TemplateInstance api-gateway-policy-<tenant>   one per tenant with a gateway
     ConfigMap mto-extension-api-gateway-skipped-tenants  what was skipped or refused, and why
+    ConfigMap mto-api-gateway-auto-hosts  with gateway.automaticInternalHosts: host -> the API that holds it
   Template api-gateway-policy-v1-0-0      the tenant's token check and API rules, one per
-  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0, 1.1.0 and 1.2.0)
+  Template api-gateway-policy-v1-1-0      version the release ships (1.0.0 to 1.3.0)
   Template api-gateway-policy-v1-2-0
+  Template api-gateway-policy-v1-3-0
 
 the gateway namespace of a tenant, e.g. team-a-gw
-  TemplateInstance api-gateway            the team's request: version 1.0.0, 1.1.0 or 1.2.0
+  TemplateInstance api-gateway            the team's request: version 1.0.0, 1.1.0, 1.2.0 or 1.3.0
     Gateway mto-api-gateway               listener "tenant": *.<tenant>.<baseDomain>
                                           listener "extra-<n>": each granted host name
                                           listener "entry" (1.2.0): no host name, for the router
@@ -66,7 +69,8 @@ the gateway namespace of a tenant, e.g. team-a-gw
     Certificate mto-api-gateway-tls…      one per listener with a host name, when cert-manager is on
     Secret mto-api-gateway-entry-tls      made by OpenShift's service CA, for "entry"
     Route mto-api-entry-<hash>            1.2.0: one reencrypt Route per granted shared-host
-                                          prefix and per internal host
+                                          prefix and per internal host; 1.3.0: and per
+                                          automatic internal host of a served API
     ConfigMap mto-api-gateway-status.<request>   ok, or refused and why
   from the tenant's policy:
     RequestAuthentication mto-api-gateway-jwt    the token only from Authorization;
@@ -166,6 +170,25 @@ A tenant that moves back below `1.2.0` loses the `entry` listener and its
 `1.2.0` with grants is listed under `<tenant>.entry` in the skipped-tenants
 ConfigMap; a refused grant is listed under `<tenant>.paths` or
 `<tenant>.internalHosts`, with the reason.
+
+With `gateway.automaticInternalHosts: true` (story G.35), each API of a
+tenant on version `1.3.0` or later also gets the internal host
+`<api>-<namespace>.<internalDomain>`, with no grant, and its own reencrypt
+`Route`; with `host: "-"`, the API answers only there. The API answers on
+its hosts in this order: its `host` (none with `host: "-"`), its
+`internalHost`, its automatic host. `api.<api>` gives `url`, the first,
+`internalUrl`, the second, when there is one, and `automaticUrl`, the
+automatic host, each with the API's path. The parent refuses an automatic
+host, for
+that API only, when `<api>-<namespace>` is over 63 characters, when it is a
+granted internal host or a shared host, or when it overlaps an extra host
+name. Of two APIs with one host, the older keeps it and the newer is
+refused. The reason is in `<tenant>.internalHosts`, with the names, and in
+`api.<api>` (`internalHostNote`), with no other tenant's names. A tenant
+below `1.3.0` with an API gets none, and a line under
+`<tenant>.automaticInternalHosts`. The install fails when `internalDomain`
+is `baseDomain` or under it. With the value off, `1.3.0` renders as `1.2.0`,
+but the version label.
 
 An API's backend can be outside the cluster (ADR-0014). The `api` request
 sets `externalHost` instead of `service`, with `port`, and optionally:
@@ -267,10 +290,11 @@ also lists:
 | `gateway.sharedHosts` | `[]` | OpenShift. Hosts that several tenants share, split by path: `[{host: front.example.com, paths: {team-a: [/orders], team-b: [/billing]}}]`. Each prefix gets a reencrypt Route to its tenant's gateway (version `1.2.0` or later). Refused, and listed under `<tenant>.paths`: a host that is not a host name, inside `baseDomain`, listed twice, also an internal host, or overlapping an extra host name; a prefix that is not a path prefix; two tenants' prefixes where one equals, or is a segment prefix of, the other (both). |
 | `gateway.internalDomain` | `""` | OpenShift. The cluster router's domain, for internal hosts. Empty: every internal host is refused. |
 | `gateway.internalHosts` | `{}` | OpenShift. Internal hosts per tenant, `{team-a: [orders-team-a.apps.cluster.example.com]}`, each one DNS label under `internalDomain`, so the router's wildcard certificate covers it. Each gets a reencrypt Route with no path to its tenant's gateway (version `1.2.0` or later). Refused, and listed under `<tenant>.internalHosts`: one not one label under the domain, inside `baseDomain`, granted to two tenants (for both), also a shared host, or overlapping an extra host name. |
+| `gateway.automaticInternalHosts` | `false` | OpenShift. Each API of a tenant on version `1.3.0` or later gets the internal host `<api>-<namespace>.<internalDomain>`, with no grant, and a reencrypt Route to its tenant's gateway; `api.<api>` gives it as `automaticUrl`. Needs `internalDomain`, outside `baseDomain`. Refused, and listed under `<tenant>.internalHosts`: a label over 63 characters, a granted internal host, a shared host, a host that overlaps an extra host name, or a host an older API has. Adds the admission policy `mto-api-gateway-auto-hosts`, which keeps the host of every API, a refused one's too. |
 | `gateway.autoscaling` | 3 to 5 replicas at 80 % CPU | Applied by Service Mesh to the gateway Deployment. `minReplicas` is at least 2. |
 | `gateway.podDisruptionBudget.minAvailable` | `1` | Must be below `minReplicas`, so a node drain can evict a gateway pod. |
 | `gateway.tls.certManager.issuerRef` | `ClusterIssuer`, no name | With a name, cert-manager issues one Certificate per listener. Without one, provide the Secrets `mto-api-gateway-tls` and `mto-api-gateway-tls-extra-<n>` (`<n>`: the host's place in `gateway.extraHostnames.<tenant>`, from 1). |
-| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0, 1.1.0 and 1.2.0). The preflight refuses an install that removes a version a request still names. |
+| `versions.allowed` | `[]` | The versions a team may request. Empty: every version the release ships (1.0.0, 1.1.0, 1.2.0 and 1.3.0). The preflight refuses an install that removes a version a request still names. |
 | `preflight.enabled` / `.image` / `.runAsUser` | `true` / the cluster's `cli` image / empty | A hook `Job` before every install, upgrade and rollback (an Argo CD `PreSync` hook): it fails when a gateway request names a version this install does not allow, and names the tenant. The image needs `sh` and `kubectl`. `runAsUser` only for an image that runs as root outside OpenShift. |
 | `gateway.meshRevision.default` / `.tenants` | empty | The Istio revision of each tenant's gateway (the label `istio.io/rev`), to move the mesh one tenant at a time. Empty: the mesh's default revision. |
 | `istio.rootNamespace` | `istio-system` | Where the token floor and the default deny go. |
@@ -325,7 +349,7 @@ also lists:
   admission webhook must be running: without it, `strict` can't refuse a
   team's edit.
 - **Admission.** Twelve `ValidatingAdmissionPolicy`s, thirteen with
-  `tenants.mode: list`. The chart refuses to
+  `tenants.mode: list`, and one more with `gateway.automaticInternalHosts`. The chart refuses to
   install when the cluster has no `ValidatingAdmissionPolicy` API
   (`admission.required`). Six guard the extension's own objects:
     - `mto-api-gateway-requests` refuses a request with `valueFrom`, a
@@ -358,7 +382,8 @@ also lists:
       are not affected.
 
   Six guard the gateway (G.8, G.18), seven with `tenants.mode: list`
-  (G.32). Five are in tenant namespaces, and the Route one is in every
+  (G.32), and one more, `auto-hosts`, with `gateway.automaticInternalHosts`
+  (G.35). Five are in tenant namespaces, and the two Route ones are in every
   namespace. `other-tenants` is in the namespaces of the tenants not
   listed. With `tenants.mode: list`, `tenant-kinds` and `tenant-policies`
   check only the listed tenants' namespaces. `tenant-workloads` checks its
@@ -372,7 +397,7 @@ also lists:
       its `Gateway` rule, and its rule on `internal.istio.io/*`
       annotations.
     - Template Operator and a user who may change admission bindings pass
-      the Route one. It also lets through an update that keeps a `Route`'s
+      the Route ones. They also let through an update that keeps a `Route`'s
       host.
     - Kubernetes' controllers pass the workloads one.
     - Only a user who may change admission bindings passes the exec
@@ -476,6 +501,15 @@ also lists:
       policy stops only `Ingress`es. Check it on a test cluster first: a
       tenant user's `Route` for a granted host must be refused
       (`../docs/test-cluster.md`, known limits).
+    - `mto-api-gateway-auto-hosts` (only with
+      `gateway.automaticInternalHosts`; in every namespace): a `Route` or an
+      `Ingress` for an automatic internal host, a wildcard on
+      `internalDomain` while an API has one, and a `Route` with no host whose
+      generated host there is one. It reads the hosts from the ConfigMap
+      `mto-api-gateway-auto-hosts`, which the parent keeps: the host of
+      every API on `1.3.0` or later, a refused one's too, so no one takes a
+      host while its API lives. With no ConfigMap yet, it refuses nothing.
+      The same users and updates pass as for `tenant-routes`.
 - **Values from a team are text.** A refusal reason quotes the team's value
   and cuts it at 80 characters; the status ConfigMaps hold it as quoted text,
   never as YAML of its own. A value read with `valueFrom` is never quoted:
@@ -488,12 +522,13 @@ The render tests render the whole chain as
 Template Operator does, from the real objects: the bootstrap chart, the parent,
 every fixture request, every fixture API and every tenant's policy, with
 `hack/render` (Template Operator's engine and parameter merge). Then it runs
-32 checks: structure, parameters, sync modes, golden, emission, requests,
+33 checks: structure, parameters, sync modes, golden, emission, requests,
 trust, listeners, extra host names, Envoy filters, namespaces, certificates,
 schema, RBAC coverage, CRD validation, APIs, token check, API rules, root
 policies, Routes, admission, team settings, external backends, rate limit,
 the tenant's routes, the backend lock, reserved names, alerts, versions, the
-preflight, the entry point and the tenant scope (G.32). The golden holds the bootstrap's own objects
+preflight, the entry point, the tenant scope (G.32) and the automatic
+internal hosts (G.35). The golden holds the bootstrap's own objects
 (but RBAC, the gotemplates and the preflight hook) and every render. After an intended change,
 review the render, then run `make golden`. Some checks don't use the golden,
 so `make golden` can't hide a change there:
@@ -503,11 +538,15 @@ so `make golden` can't hide a change there:
   `hack/render-fixtures/admission-cases.yaml` on the rendered policies, with
   the API server's own CEL code, and the cases of
   `hack/render-fixtures/entry-admission-cases.yaml` on the chart rendered
-  with shared and internal hosts.
+  with shared and internal hosts, and the cases of
+  `hack/render-fixtures/autohosts-admission-cases.yaml` on the chart
+  rendered with automatic internal hosts, with the parent's ConfigMap
+  `mto-api-gateway-auto-hosts` as the policy's parameter.
 - Versions: each 1.0.0 object must equal its copy in
   `hack/render-fixtures/golden-1.0.0.yaml`, which `make golden` never
   changes. With grants, a tenant on 1.0.0 renders as without them, and 1.2.0
-  with no grant renders as 1.1.0, but the version.
+  with no grant renders as 1.1.0, but the version. 1.3.0 with
+  `gateway.automaticInternalHosts` off renders as 1.2.0, but the version.
 - Preflight: the hook's query runs on crafted requests (`hack/gotpl`, as
   kubectl runs it), and its script runs with the Job's own settings against
   a stub `kubectl`.

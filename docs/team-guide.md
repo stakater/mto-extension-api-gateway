@@ -469,7 +469,8 @@ The API is refused, with the reason in `api.<api>`, when:
 - its path on the shared host is not under one of your prefixes there;
 - its `internalHost` is not one of your internal hosts;
 - it names an internal host in `host`: name it in `internalHost`;
-- it sets `host: "-"` without `internalHost`.
+- it sets `host: "-"` without `internalHost`, and has no automatic internal
+  host (below).
 
 A call to a path that no tenant has on the shared host, for example
 `/billingx`, gets `503` "Application is not available" from the router. It
@@ -480,6 +481,52 @@ If you move your gateway back to a version before `1.2.0`, the router no
 longer reaches it on these hosts. Every API that uses them is refused: one
 with `internalHost` or `host: "-"` because that version does not support
 it, and one on the shared host because it is not one of your host names.
+
+### Automatic internal hosts
+
+The platform can also give each API an internal host with no grant
+(`gateway.automaticInternalHosts`, G.35). Then set `version: "1.3.0"` (or
+later) in your gateway request. Each API gets the internal host
+`<api>-<namespace>.<router domain>`, the form of today's per-API gateway
+charts. For example, the API `orders` in `team-a-dev` gets
+`orders-team-a-dev.apps.cluster.example.com`. With `host: "-"`, the API
+answers only there, with no `internalHost`.
+
+The API answers on its hosts in this order: its `host` (none with
+`host: "-"`), its `internalHost`, its automatic host. `api.<api>` gives
+these URLs, each with the API's path:
+
+- `url`: the first host;
+- `internalUrl`: the second host, when there is one;
+- `automaticUrl`: the automatic host.
+
+For example, with `host: "-"`, an `internalHost` and an automatic host,
+`url` is the `internalHost`, and `internalUrl` and `automaticUrl` are the
+automatic host.
+
+The API gets no automatic host, and `api.<api>` gives the reason as
+`internalHostNote`, when:
+
+- `<api>-<namespace>` is longer than 63 characters: "... is not one DNS
+  label of at most 63 characters";
+- the platform also granted that host to a tenant, or made it a shared host,
+  or an extra host name covers it: "the platform has given this host to
+  another use";
+- another, older API has the same host, for example `a-b` in the namespace
+  `c` and `a` in `b-c`: "another, older API already has this automatic
+  internal host". The older API keeps it. Rename yours, or ask your platform
+  team which API has it.
+
+Your API keeps its automatic host while it lives, also while it is refused
+for another reason: a newer API can't take it. Only the APIs of tenants on
+`1.3.0` or later that have a gateway count as older. So an older API can
+take your host when its tenant moves to `1.3.0` or makes its gateway later,
+if its name and namespace give the same host: for example `zz-team-b` in
+`dev` and `zz` in `team-b-dev`. Before `1.3.0`, your APIs get no automatic
+host. Nobody else can make a `Route` or an `Ingress` for an
+automatic host. But a `Route` that had the host before your API got it keeps
+it, and the router does not admit your gateway's `Route`. Ask your platform
+team to remove the old `Route`.
 
 This section has no picture yet. The kind lab checks it through the
 OpenShift router (`hack/lab/lab.sh chart-test --only entry`), and

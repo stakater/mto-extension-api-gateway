@@ -26,8 +26,15 @@ Checks the schema can't express, and the sync block every Template carries.
 {{- if and .Values.monitoring.podMonitor.enabled (not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor")) -}}
 {{- fail "monitoring.podMonitor.enabled is true, but the cluster has no PodMonitor API (monitoring.coreos.com/v1, from the Prometheus Operator; OpenShift has it). With helm template, add --api-versions monitoring.coreos.com/v1/PodMonitor. Or set monitoring.podMonitor.enabled=false" -}}
 {{- end -}}
-{{- if and (or .Values.gateway.sharedHosts .Values.gateway.internalHosts .Values.entryPoint.passthroughRoutes) (not (.Capabilities.APIVersions.Has "route.openshift.io/v1/Route")) -}}
-{{- fail "gateway.sharedHosts, gateway.internalHosts and entryPoint.passthroughRoutes make OpenShift Routes, but the cluster has no Route API (route.openshift.io/v1). With helm template, add --api-versions route.openshift.io/v1/Route" -}}
+{{- $idom := .Values.gateway.internalDomain -}}
+{{- if and .Values.gateway.automaticInternalHosts (not $idom) -}}
+{{- fail "gateway.automaticInternalHosts is true, but gateway.internalDomain is empty: each API's automatic internal host is <api name>-<namespace>.<internalDomain>. Set gateway.internalDomain to the cluster router's domain, or set gateway.automaticInternalHosts=false" -}}
+{{- end -}}
+{{- if and .Values.gateway.automaticInternalHosts $idom (or (eq $idom .Values.gateway.baseDomain) (hasSuffix (printf ".%s" .Values.gateway.baseDomain) $idom)) -}}
+{{- fail (printf "gateway.automaticInternalHosts is true, but gateway.internalDomain (%s) is inside gateway.baseDomain (%s), which is reserved for <tenant>.%s names, so an API's automatic internal host could be a tenant's name. Set gateway.internalDomain to the cluster router's domain, outside the base domain" $idom .Values.gateway.baseDomain .Values.gateway.baseDomain) -}}
+{{- end -}}
+{{- if and (or .Values.gateway.sharedHosts .Values.gateway.internalHosts .Values.gateway.automaticInternalHosts .Values.entryPoint.passthroughRoutes) (not (.Capabilities.APIVersions.Has "route.openshift.io/v1/Route")) -}}
+{{- fail "gateway.sharedHosts, gateway.internalHosts, gateway.automaticInternalHosts and entryPoint.passthroughRoutes make OpenShift Routes, but the cluster has no Route API (route.openshift.io/v1). With helm template, add --api-versions route.openshift.io/v1/Route" -}}
 {{- end -}}
 {{- end -}}
 
@@ -210,7 +217,7 @@ reason, before anything reaches a tenant.
      first. A version's templates never change once shipped: the render tests
      keep 1.0.0's output (hack/render-fixtures/golden-1.0.0.yaml). */}}
 {{- define "mto-extension-api-gateway-bootstrap.shippedVersions" -}}
-["1.0.0","1.1.0","1.2.0"]
+["1.0.0","1.1.0","1.2.0","1.3.0"]
 {{- end -}}
 
 {{/* The versions teams may name: versions.allowed, or every shipped one. */}}
