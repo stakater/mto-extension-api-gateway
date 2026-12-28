@@ -61,6 +61,7 @@ versions() {
     echo "| Component | Version |"
     echo "|---|---|"
     echo "| Kubernetes (kind node) | \`$NODE_IMAGE\` |"
+    echo "| kind nodes | $LAB_NODES |"
     echo "| Istio | $ISTIO_VERSION |"
     echo "| Gateway API | $GATEWAY_API_VERSION |"
     echo "| Multi-Tenant Operator chart | $MTO_VERSION |"

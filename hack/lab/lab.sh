@@ -10,12 +10,15 @@
 #   lab.sh chart-test   the drop-1 checks; results in hack/lab/.state/results-<ISTIO_VERSION>-drop1.md
 #   lab.sh chart-from   as chart, with the chart and the lab fixture of the git ref FROM (story G.10)
 #   lab.sh upgrade-test the upgrade to this tree's chart and the rollback (chart-test --only upgrade)
+#   lab.sh ops-test     the gateway under load and in a node drain (chart-test --only load,drain), with metrics-server
+#                       for the time of the run; needs LAB_NODES=2 (story G.40)
 #   lab.sh dump    the cluster state, to read after a failed run
 #   lab.sh down    delete the cluster
 #
 # Settings (environment): ISTIO_VERSION (1.30.8), CLUSTER (api-gw-lab), TO_SRC (a Template Operator source
 # tree; builds TO_IMAGE from it when the image is missing), TO_IMAGE (local/template-operator-v2:lab),
-# MTO_VERSION (1.11.1), LAB_OFFLINE (set: skip the check that needs internet), FROM (chart-from: a git ref).
+# MTO_VERSION (1.11.1), LAB_OFFLINE (set: skip the check that needs internet), FROM (chart-from: a git ref),
+# LAB_NODES (1: the number of kind nodes; every node takes pods).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -23,6 +26,7 @@ STATE=$HERE/.state
 CLUSTER=${CLUSTER:-api-gw-lab}
 ISTIO_VERSION=${ISTIO_VERSION:-1.30.8}
 NODE_IMAGE=${NODE_IMAGE:-kindest/node:v1.33.12}
+LAB_NODES=${LAB_NODES:-1}
 GATEWAY_API_VERSION=v1.5.1
 CERT_MANAGER_VERSION=v1.20.0
 # Istio moved its charts here; the old storage.googleapis.com bucket refuses anonymous reads (403).
@@ -30,6 +34,9 @@ ISTIO_CHARTS=https://blob.istio.io/istio-release/charts
 # Its charts default to registry.istio.io/release, which also refuses anonymous pulls (403); Docker Hub has the same images.
 ISTIO_HUB=${ISTIO_HUB:-docker.io/istio}
 TO_IMAGE=${TO_IMAGE:-local/template-operator-v2:lab}
+# The resource metrics API for the autoscalers, in lab.sh ops-test only (story G.40): OpenShift's monitoring serves it.
+METRICS_SERVER_CHART=3.14.0
+METRICS_SERVER_IMAGE=registry.k8s.io/metrics-server/metrics-server:v0.9.0@sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0
 # One kubeconfig per cluster: a run on another cluster (make live) never repoints the default lab's.
 if [ "$CLUSTER" = api-gw-lab ]; then export KUBECONFIG=$STATE/kubeconfig; else export KUBECONFIG=$STATE/kubeconfig-$CLUSTER; fi
 
@@ -89,7 +96,10 @@ fixture() {
 load_image() {
   kind load docker-image "$1" --name "$CLUSTER" >/dev/null 2>&1 && return
   # Docker Desktop's containerd image store breaks `kind load` ("failed to detect containerd snapshotter").
-  docker save "$1" | docker exec -i "$CLUSTER-control-plane" ctr -n k8s.io images import --snapshotter=overlayfs - >/dev/null
+  local node
+  for node in $(kind get nodes --name "$CLUSTER"); do
+    docker save "$1" | docker exec -i "$node" ctr -n k8s.io images import --snapshotter=overlayfs - >/dev/null
+  done
 }
 
 template_operator() {
@@ -195,9 +205,32 @@ chart_from() {
   [ ! -f "$STATE/versions.md" ] || echo "| Chart upgraded from | \`$FROM\` at \`$sha\` |" >>"$STATE/versions.md"
 }
 
+# The resource metrics API for the autoscalers (story G.40): metrics-server, while lab.sh ops-test runs. kind's
+# kubelets serve a self-signed certificate, so it skips their TLS check.
+metrics_server() {
+  say "metrics-server ${METRICS_SERVER_IMAGE#*:}"
+  helm upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ \
+    --version "$METRICS_SERVER_CHART" -n kube-system --set "image.repository=${METRICS_SERVER_IMAGE%%:*}" \
+    --set "image.tag=${METRICS_SERVER_IMAGE#*:}" --set 'args={--kubelet-insecure-tls}' --wait >/dev/null
+  kubectl wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=180s >/dev/null
+}
+
+# ops-test: the load and drain checks with metrics-server, which goes after the run: without it, no autoscaler acts,
+# as in every other check (a pod that an autoscaler adds or removes would be read as a restart).
+ops_test() {
+  local rc=0
+  [ "$(kubectl get nodes -o name | grep -c .)" -ge 2 ] \
+    || { echo "lab.sh ops-test: the node drain needs two nodes: make the lab with LAB_NODES=2" >&2; return 1; }
+  client_config; values; metrics_server
+  python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" --only load,drain || rc=$?
+  helm uninstall metrics-server -n kube-system --wait >/dev/null || rc=1
+  return "$rc"
+}
+
 # What a failed run leaves to read before make live deletes the lab, as stakater/mto-docs' doc tests dump it.
 dump() {
   say "the cluster state after a failure"
+  kubectl get nodes -o wide || true
   kubectl get pods -A -o wide || true
   kubectl get tenants.tenantoperator.stakater.com || true
   kubectl get templateinstances.templates.v2.stakater.com -A -o wide || true
@@ -212,10 +245,19 @@ dump() {
 up() {
   mkdir -p "$STATE"
   if ! grep -qx "$CLUSTER" <<< "$(kind get clusters 2>/dev/null)"; then
-    say "kind cluster $CLUSTER ($NODE_IMAGE)"
-    kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
+    say "kind cluster $CLUSTER ($NODE_IMAGE, $LAB_NODES node(s))"
+    # One control plane and LAB_NODES-1 workers (story G.40: a node drain needs a second node).
+    { printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n  - role: control-plane\n'
+      for _ in $(seq 2 "$LAB_NODES"); do printf '  - role: worker\n'; done; } >"$STATE/kind-$CLUSTER.yaml"
+    kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --config "$STATE/kind-$CLUSTER.yaml" \
+      --kubeconfig "$KUBECONFIG" --wait 120s
   fi
   kind get kubeconfig --name "$CLUSTER" >"$KUBECONFIG"
+  kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null
+  # kind keeps the control plane's NoSchedule taint when it has workers. The lab's pods go on every node, so a drain
+  # of one node has another to move to.
+  kubectl taint node -l node-role.kubernetes.io/control-plane node-role.kubernetes.io/control-plane:NoSchedule- \
+    >/dev/null 2>&1 || true
   say "Gateway API $GATEWAY_API_VERSION"
   kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml" >/dev/null
   istio
@@ -232,7 +274,8 @@ case "${1:-}" in
   chart-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
   chart-from) chart_from ;;
   upgrade-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" --only upgrade ;;
+  ops-test) ops_test ;;
   dump) dump ;;
   down) kind delete cluster --name "$CLUSTER" ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,21p' "$0"; exit 2 ;;
 esac

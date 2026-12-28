@@ -11,12 +11,14 @@
                                                  Also prints the calls the backend got as a second attempt
                                                  (x-envoy-attempt-count, from the lab's echo backend) and the
                                                  pause before each call that did not get 200
+  client.py load  <url> <host> <token> <n> <s>   n threads, each on its own kept-open connection, GET as fast as
+                                                 answers come for s seconds; prints the status counts (story G.40)
   client.py plain <url>                          one GET with no Host change; prints the status or the error
 The URL names the address to connect to; <host> is sent as the Host header ("-" keeps the URL's host).
 With an https URL, <host> is also the TLS server name (SNI), as a router passing TLS through sends it,
 and the lab's self-signed certificate is not verified.
 """
-import collections, http.client, json, random, ssl, sys, time, urllib.parse
+import collections, http.client, json, random, ssl, sys, threading, time, urllib.parse
 
 
 class SNIConnection(http.client.HTTPSConnection):
@@ -109,6 +111,30 @@ def main():
             time.sleep(pause)
         print(json.dumps({"counts": dict(counts), "reconnects": reconnects, "second_attempts": second,
                           "pauses_before_not_200": odd}))
+    elif mode == "load":
+        url, host, token, end = sys.argv[2], sys.argv[3], sys.argv[4], time.time() + float(sys.argv[6])
+        counts, lock = collections.Counter(), threading.Lock()
+
+        def caller():
+            c, path = conn(url, host)
+            while time.time() < end:
+                try:
+                    r, _ = get(c, path, host, token)
+                    st = str(r.status)
+                    if (r.getheader("connection") or "").lower() == "close":
+                        c.close(); c, path = conn(url, host)
+                except Exception as e:  # a reset or timeout is a result too; the next call opens a new connection
+                    st = type(e).__name__
+                    c.close(); c, path = conn(url, host)
+                with lock:
+                    counts[st] += 1
+
+        threads = [threading.Thread(target=caller) for _ in range(int(sys.argv[5]))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        print(json.dumps(dict(counts)))
     elif mode == "plain":
         try:
             c, path = conn(sys.argv[2])

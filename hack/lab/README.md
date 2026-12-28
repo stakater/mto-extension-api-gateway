@@ -157,6 +157,59 @@ One run of `upgrade` takes about 16 minutes on `ubuntu-latest`: 15 minutes
 the runner beside it. The two jobs run at the same time, so a pull request
 waits about 2 minutes more than before.
 
+## Two nodes, the load and the drain (story G.40)
+
+`make live-mesh` makes a lab with two kind nodes on Istio 1.27.9
+(`MESH_FROM`), installs the Multi-Tenant Operator and the chart, runs the
+default checks, then the gateway under load and in a node drain (AC-OPS-1):
+
+```sh
+make live-mesh   # its own lab: up, mto, chart, chart-test, ops-test, then down
+```
+
+The same steps on a lab you keep:
+
+```sh
+LAB_NODES=2 ISTIO_VERSION=1.27.9 make lab-up
+hack/lab/lab.sh mto && hack/lab/lab.sh chart
+hack/lab/lab.sh ops-test     # results: hack/lab/.state/results-<istio>-drop1-only-drain-load.md
+```
+
+`LAB_NODES` sets the number of kind nodes (default 1): one control plane
+and the others workers. kind keeps the control plane's `NoSchedule` taint
+when it has workers; the lab removes it, so that a drain of either node has
+another to move to. Each kind node reports all the runner's CPUs to the
+scheduler, but the two nodes share them.
+
+`ops-test` needs two nodes. It installs metrics-server for the time of the
+run (the autoscalers' resource metrics, which OpenShift's monitoring
+serves), runs `chart-test --only load,drain`, and uninstalls it. In every
+other check no autoscaler acts: a pod that one adds or removes would be read
+as a restart.
+
+- `check_load`: idle, team-y's gateway runs its autoscaler's minimum (2 in
+  the lab values). Then 16 callers of `orders` for 240 seconds from
+  `outsider` (`client.py load`); at least 95% of their calls must get
+  `200`, so that the load is what raises the CPU. The gateway must get more
+  ready pods during the load, and go back to its minimum after it. The
+  autoscaler waits 5 minutes before it removes a pod, so the check waits up
+  to 10 minutes.
+- `check_drain`: the gateway's `PodDisruptionBudget` keeps 1 pod. The check
+  puts every gateway pod on one node (it cordons the other node and deletes
+  the gateway pods there), then drains that node while it counts the ready
+  gateway pods twice a second. The drain must end, its output must show an
+  eviction of a gateway pod refused for the disruption budget, and the
+  count must never fall below 1.
+
+A drain deletes a pod that has no owner for good, so every drain leaves the
+lab's two client pods, `intruder` and `outsider`: they have the label
+`lab.stakater.com/client`.
+
+In CI, the workflow `mesh` runs `make live-mesh` nightly, on demand
+(`workflow_dispatch`), and on a pull request that changes the workflow
+file; no other pull request runs it. The artifact `mesh-results` keeps the
+results, the versions and the log.
+
 ## Images (story DX.5)
 
 The lab runs images that Stakater ships or approves, pinned by digest, and
@@ -175,6 +228,7 @@ exemptions are in [`docs/test-images.md`](../../docs/test-images.md).
 | The API backends (go-httpbin echoes the request) | `ghcr.io/mccutchen/go-httpbin` | exempt |
 | The rate limit service of `lab.sh up` | `envoyproxy/ratelimit` | exempt (story G.39) |
 | Keycloak, for `--only keys` | `quay.io/keycloak/keycloak` | exempt |
+| metrics-server, in `lab.sh ops-test` | `registry.k8s.io/metrics-server/metrics-server` | exempt (story G.40) |
 | The OpenShift router, for `--only entry` and `--only scope` | `quay.io/openshift/origin-haproxy-router` | platform |
 | The Template Operator built from `TO_SRC` | `local/template-operator-v2` | platform |
 
@@ -247,7 +301,7 @@ record a behaviour without judging it.
 
 | File | What it is |
 |---|---|
-| `lab.sh` | `up`, `test`, `mto`, `chart`, `chart-test`, `chart-from`, `upgrade-test`, `dump`, `down` |
+| `lab.sh` | `up`, `test`, `mto`, `chart`, `chart-test`, `chart-from`, `upgrade-test`, `ops-test`, `dump`, `down` |
 | `mto.sh` | `lab.sh mto`: the Multi-Tenant Operator and the Template Operator it ships (story DX.3) |
 | `lib/tokens.py` | the issuers' keys, their JWKS, RS256 tokens |
 | `lib/client.py` | the HTTP client in `intruder` and `outsider` (from a ConfigMap) |

@@ -1,9 +1,11 @@
 # intruder: a pod in the mesh, in another namespace of the tenant. outsider: a pod outside the mesh.
 # Both run lib/client.py from the ConfigMap lab-client, which lab.sh creates in each namespace. The Python image has
 # no shell and no sleep (docs/test-images.md), so the pods wait in Python; the checks run python3 in them.
+# They have no owner, so a node drain would delete them for good: a drain in the checks leaves the pods with the
+# label lab.stakater.com/client (story G.40).
 apiVersion: v1
 kind: Pod
-metadata: { name: intruder, namespace: team-a-test }
+metadata: { name: intruder, namespace: team-a-test, labels: { lab.stakater.com/client: "true" } }
 spec:
   containers:
     - { name: c, image: "registry.access.redhat.com/hi/python:3.12@sha256:8d57908dc9803b7de941083cbad2383f897edead5e301d5918395ffd3fba9b19", command: ["python3", "-c", "import threading; threading.Event().wait()"], volumeMounts: [{ name: lab, mountPath: /lab }] }
@@ -11,7 +13,7 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
-metadata: { name: outsider, namespace: team-a-outside }
+metadata: { name: outsider, namespace: team-a-outside, labels: { lab.stakater.com/client: "true" } }
 spec:
   containers:
     - { name: c, image: "registry.access.redhat.com/hi/python:3.12@sha256:8d57908dc9803b7de941083cbad2383f897edead5e301d5918395ffd3fba9b19", command: ["python3", "-c", "import threading; threading.Event().wait()"], volumeMounts: [{ name: lab, mountPath: /lab }] }

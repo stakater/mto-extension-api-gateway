@@ -9,8 +9,10 @@ PYTHON ?= python3
 LIVE_CLUSTER ?= api-gw-live
 # make live-upgrade: the git ref of the chart it upgrades from (story G.10).
 FROM ?= origin/main
+# make live-mesh: the Istio version its lab starts on (story G.40).
+MESH_FROM ?= 1.27.9
 
-.PHONY: verify lint links method test charts golden lab-up lab-test lab-down live live-upgrade openshift
+.PHONY: verify lint links method test charts golden lab-up lab-test lab-down live live-upgrade live-mesh openshift
 
 verify: lint links method test charts ## Everything a PR must pass
 
@@ -43,11 +45,12 @@ lab-test: ## every lab check; results in hack/lab/.state/
 lab-down: ## delete the lab cluster
 	hack/lab/lab.sh down
 
-# Stories DX.3 and G.10: what CI runs on every pull request. Each makes its own
-# lab, runs the lab.sh steps given, and deletes the lab after, also on a
-# failure; it refuses a cluster that exists, so it never deletes one it did
-# not make. Exit 1 when any step or check fails.
-live_run = @export CLUSTER='$(LIVE_CLUSTER)' FROM='$(FROM)'; \
+# Stories DX.3 and G.10: what CI runs on every pull request; G.40: what the
+# mesh workflow runs. Each makes its own lab, runs the lab.sh steps given (with
+# the settings given), and deletes the lab after, also on a failure; it
+# refuses a cluster that exists, so it never deletes one it did not make.
+# Exit 1 when any step or check fails.
+live_run = @export CLUSTER='$(LIVE_CLUSTER)' FROM='$(FROM)' $(2); \
 	if kind get clusters 2>/dev/null | grep -qx "$$CLUSTER"; then \
 	  echo "make $@: the kind cluster $$CLUSTER exists; make $@ makes its own and deletes it. Set LIVE_CLUSTER." >&2; exit 2; \
 	fi; \
@@ -56,11 +59,13 @@ live_run = @export CLUSTER='$(LIVE_CLUSTER)' FROM='$(FROM)'; \
 	  hack/lab/lab.sh $$step || { echo "make $@: lab.sh $$step failed" >&2; exit 1; }; \
 	done
 
-live live-upgrade: SHELL := /bin/bash
+live live-upgrade live-mesh: SHELL := /bin/bash
 live: ## the live suite on a new lab: up, mto, chart, chart-test, down (hack/lab/README.md)
 	$(call live_run,up mto chart chart-test)
 live-upgrade: ## the chart of FROM, upgraded to this tree's and rolled back, then the live suite (hack/lab/README.md)
 	$(call live_run,up mto chart-from upgrade-test chart chart-test)
+live-mesh: ## two kind nodes on Istio MESH_FROM: up, mto, chart, chart-test, ops-test, down (hack/lab/README.md)
+	$(call live_run,up mto chart chart-test ops-test,LAB_NODES=2 ISTIO_VERSION='$(MESH_FROM)')
 
 # Story G.38: the acceptance suite on an OpenShift cluster where the public
 # tutorial ran (test/openshift/README.md). It makes its own objects and

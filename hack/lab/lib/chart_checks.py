@@ -2072,6 +2072,152 @@ def check_upgrade():
             return
 
 
+GW_DEPLOY, GW_PODS = "mto-api-gateway-istio", "gateway.networking.k8s.io/gateway-name=mto-api-gateway"
+# The lab's client pods (manifests/80-clients.yaml) have no owner, so a drain would delete them for good: a drain
+# leaves them where they are, as it leaves a DaemonSet's pods.
+NOT_CLIENTS = "lab.stakater.com/client!=true"
+
+
+def gw_scale():
+    """(the autoscaler's minimum, its maximum, its desired replicas, the Deployment's replicas, the ready ones) of
+    team-y's gateway. Istio makes the autoscaler from the gateway's infrastructure ConfigMap."""
+    h = json.loads(c.kc("get", "hpa", GW_DEPLOY, "-n", GW_NS, "-o", "json"))
+    d = json.loads(c.kc("get", "deploy", GW_DEPLOY, "-n", GW_NS, "-o", "json"))
+    return (h["spec"]["minReplicas"], h["spec"]["maxReplicas"], (h.get("status") or {}).get("desiredReplicas"),
+            d["spec"]["replicas"], d["status"].get("readyReplicas", 0))
+
+
+def gw_cpu():
+    """The gateway's CPU use as the autoscaler last read it, in percent of the pods' requests; None before a read."""
+    h = json.loads(c.kc("get", "hpa", GW_DEPLOY, "-n", GW_NS, "-o", "json"))
+    for m in (h.get("status") or {}).get("currentMetrics") or []:
+        if m.get("type") == "Resource" and m["resource"]["name"] == "cpu":
+            return m["resource"]["current"].get("averageUtilization")
+    return None
+
+
+def gw_ready_pods():
+    """{pod: node} of team-y's gateway pods that are ready and not on their way out."""
+    out = {}
+    for p in json.loads(c.kc("get", "pod", "-n", GW_NS, "-l", GW_PODS, "-o", "json", timeout=30))["items"]:
+        ready = any(x["type"] == "Ready" and x["status"] == "True" for x in (p.get("status") or {}).get("conditions") or [])
+        if ready and not p["metadata"].get("deletionTimestamp"):
+            out[p["metadata"]["name"]] = p["spec"].get("nodeName")
+    return out
+
+
+def check_load():
+    """AC-OPS-1: idle, team-y's gateway runs its autoscaler's minimum; a load scales it up, and it goes back down
+    after. Needs the resource metrics API (lab.sh ops-test installs metrics-server)."""
+    lo, hi = gw_scale()[:2]
+    if not c.expect("AC-OPS-1", "the gateway's autoscaler may add pods: its maximum is above its minimum", hi > lo, True,
+                    f"minimum {lo}, maximum {hi}"):
+        return
+    active = lambda: c.kc("get", "hpa", GW_DEPLOY, "-n", GW_NS, "-o",
+                          "jsonpath={.status.conditions[?(@.type=='ScalingActive')].status}").strip()
+    if not c.expect("AC-OPS-1", "the autoscaler reads the gateway's CPU (resource metrics API)",
+                    until(active, "True", timeout=300), "True"):
+        return
+    idle = until(lambda: gw_scale()[2:], (lo, lo, lo), timeout=300)
+    c.expect("AC-OPS-1", f"idle: the gateway runs its minimum, {lo} pods, every one ready", idle, (lo, lo, lo),
+             f"desired, replicas, ready: {idle}; CPU {gw_cpu()}% of the requests")
+    load, seconds, t0 = {}, 240, time.time()
+
+    def run():
+        out = c.client(c.OUTSIDER, "load", GW + "/orders/v2/get", HOST, orders_token(), "16", str(seconds))
+        try:
+            load.update(json.loads(out.splitlines()[-1]))
+        except (ValueError, IndexError):
+            load["ERR"] = out[-160:]
+
+    caller = threading.Thread(target=run, daemon=True)
+    caller.start()
+    peak = [0, 0]
+
+    def scaled():
+        cpu = gw_cpu() or 0
+        peak[0] = max(peak[0], cpu)
+        peak[1] = max(peak[1], gw_scale()[4])
+        return peak[1] > lo
+
+    up = until(scaled, True, timeout=seconds - 20)
+    t_up = time.time() - t0
+    caller.join(timeout=seconds + 120)
+    t_end = time.time()
+    served, total = int(load.get("200", 0)), sum(v for v in load.values() if isinstance(v, int))
+    # The load must be what raised the CPU: answered calls, nearly all of them 200.
+    c.expect("AC-OPS-1", "the load reached orders through the gateway: at least 95% of its calls got 200",
+             total > 0 and served >= 0.95 * total, True, f"{total} calls in {seconds} s: {load}")
+    target = json.loads(c.kc("get", "hpa", GW_DEPLOY, "-n", GW_NS, "-o", "json"))["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"]
+    c.expect("AC-OPS-1", f"under the load the gateway scales up from {lo} pods, and the autoscaler saw the CPU above its target",
+             (up, peak[0] > target), (True, True), f"{peak[1]} ready pods after {t_up:.0f} s; CPU up to {peak[0]}% of the requests, target {target}%")
+    down = until(lambda: gw_scale()[2:], (lo, lo, lo), timeout=600)
+    c.expect("AC-OPS-1", f"after the load the gateway goes back down to {lo} pods", down, (lo, lo, lo),
+             f"desired, replicas, ready: {down} after {time.time() - t_end:.0f} s; CPU {gw_cpu()}% of the requests")
+
+
+def check_drain():
+    """AC-OPS-1: a drain of the node that runs team-y's gateway pods keeps one of them ready: the gateway's
+    PodDisruptionBudget lets the drain evict them one at a time. Needs two nodes (LAB_NODES=2)."""
+    nodes = c.kc("get", "node", "-o", "jsonpath={.items[*].metadata.name}").split()
+    if not c.expect("AC-OPS-1", "the lab has a second node to drain to", len(nodes) >= 2, True, f"nodes {nodes}"):
+        return
+    pdb = c.kc("get", "pdb", GW_DEPLOY, "-n", GW_NS, "--ignore-not-found", "-o", "jsonpath={.spec.minAvailable}").strip()
+    c.expect("AC-OPS-1", "the gateway has a PodDisruptionBudget that keeps 1 pod", pdb, "1")
+    lo = gw_scale()[0]
+    c.expect("AC-OPS-1", f"before: the gateway runs its minimum, {lo} pods, every one ready",
+             until(lambda: len(gw_ready_pods()), lo, timeout=300), lo)
+    # Every gateway pod on one node, so that the drain has to evict more than one: the other nodes cordoned, the
+    # pods elsewhere deleted, their replacements ready on that node.
+    target = sorted(gw_ready_pods().values())[0]
+    others = [n for n in nodes if n != target]
+    try:
+        for n in others:
+            c.kc("cordon", n)
+        for pod, node in gw_ready_pods().items():
+            if node != target:
+                c.kc("delete", "pod", pod, "-n", GW_NS, "--wait=false")
+        together = until(lambda: sorted(gw_ready_pods().values()), [target] * lo, timeout=300)
+    finally:
+        for n in others:
+            c.kc("uncordon", n, check=False)
+    if not c.expect("AC-OPS-1", f"... all {lo} of them on the node {target}", together, [target] * lo):
+        return
+    seen, halt = [], threading.Event()
+
+    def watch():
+        while not halt.is_set():
+            try:
+                seen.append(len(gw_ready_pods()))
+            except Exception:  # a kubectl that fails is the lab's: no sample
+                pass
+            time.sleep(0.5)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    t0 = time.time()
+    try:
+        p = subprocess.run(["kubectl", "drain", target, "--ignore-daemonsets", "--delete-emptydir-data",
+                            f"--pod-selector={NOT_CLIENTS}", "--timeout=420s"], capture_output=True, text=True, timeout=480)
+        t_drain = time.time() - t0
+        time.sleep(2)
+    finally:
+        halt.set()
+        watcher.join(timeout=30)
+        c.kc("uncordon", target, check=False)
+    c.expect("AC-OPS-1", f"the drain of {target} ends", p.returncode, 0,
+             f"after {t_drain:.0f} s" if p.returncode == 0 else p.stderr.strip()[-200:])
+    # kubectl drain prints each refused eviction ("would violate the pod's disruption budget") and retries it.
+    blocked = [line for line in (p.stdout + p.stderr).splitlines() if GW_DEPLOY in line and "disruption budget" in line]
+    c.expect("AC-OPS-1", "... the PodDisruptionBudget made it wait before it evicted the last gateway pod",
+             bool(blocked), True, blocked[0][-160:] if blocked else "no eviction of a gateway pod was refused")
+    c.expect("AC-OPS-1", "... and at least one gateway pod was ready all through it",
+             bool(seen) and min(seen) >= 1, True, f"ready gateway pods, {len(seen)} samples: from {min(seen, default=None)} to {max(seen, default=None)}")
+    after = until(lambda: len([n for n in gw_ready_pods().values() if n != target]), lo, timeout=300)
+    c.expect("AC-OPS-1", f"after: {lo} gateway pods ready on the other node(s)", after, lo)
+    c.expect("AC-OPS-1", "... and orders serves", until(lambda: status("/orders/v2/get", orders_token()), 200, timeout=180), 200)
+
+
 def check_lifecycle_g7():
     """G.7: an API deleted takes its route, rule and lock and nothing else; a hand edit is refused or reverted; a team
     user can't change its gateway; a tenant deleted takes its gateway and child, and no other tenant changes."""
@@ -2819,7 +2965,7 @@ CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, 
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
           check_caller_headers, check_default_log, check_idle, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
-EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
+EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade, check_load, check_drain]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from; load and drain: lab.sh ops-test, on two nodes with metrics-server)
 
 
 def main():
