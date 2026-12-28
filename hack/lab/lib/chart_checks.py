@@ -1208,7 +1208,8 @@ def check_issuer_live():
     issuer c and an API starts to use it: no gateway, rate limit or backend pod is replaced or restarts, and the client
     sees no 5xx. The rate limit is on for this check, so its pods are there to watch."""
     jwks = subprocess.run([sys.executable, os.path.join(HERE, "tokens.py"), "jwks", "c"], capture_output=True, text=True, check=True).stdout.strip()
-    issuer_c = f"auth:\n  issuers:\n    c: {{ url: \"https://idp-c.lab/realms/apis\", audiences: [apis], jwks: '{jwks}' }}\n"
+    # c runs for team-y (tenant), so team-y's APIs may name it; the lab's defaultIssuers stay [a].
+    issuer_c = f"auth:\n  issuers:\n    c: {{ url: \"https://idp-c.lab/realms/apis\", audiences: [apis], jwks: '{jwks}', tenant: team-y }}\n"
     rl = {"allow": "false", "silver": 6000}  # fail closed: a rate limit pod that goes away shows as a 500; no 429 at one call a second
     t_c = tok({"azp": f"c12-{c.RUN}", "allowed_apis": ["api.team-y.c12"]}, "c")
     had_lab_service = rl_make_way()
@@ -1232,7 +1233,8 @@ def check_issuer_live():
         instance(API_NS, "c12", "api", {"path": "/c12", "rewrite": "/anything/c12", "service": "orders", "port": "80", "issuers": "c"})
         served = until(lambda: status("/c12/get", t_c, host="c12.team-y.apis.example.com"), 200, timeout=240)
         took = time.time() - t0
-        c.expect("AC-AUTH-12", "issuer c registered and api c12 names it: c's token on c12 gets 200", served, 200, f"after {took:.0f} s")
+        c.expect("AC-AUTH-12", "issuer c registered and api c12 names it: c's token on c12 gets 200", served, 200,
+                 f"after {took:.0f} s; api c12: {cm(API_NS, 'api.c12')}")
         caller.join(timeout=KEEP_CALLS * 2 + 180)
         ran = got.get("end", t0) - t0
         try:
