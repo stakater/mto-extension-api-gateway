@@ -39,8 +39,8 @@ missing part.
 | AC-MIG-2 | G.9 | 2027-03-19 | The migration rehearsal is not written yet. |
 | AC-MIG-3 | G.9 | 2027-03-19 | The migration rehearsal is not written yet. |
 | AC-MIG-4 | G.9 | 2027-03-19 | The migration rehearsal is not written yet. |
-| AC-OPS-1 | G.10 | 2027-03-19 | No check for scaling under load or the `PodDisruptionBudget` in a node drain. |
-| AC-OPS-3 | G.10 | 2027-03-19 | No run of the suite before and after a Service Mesh minor upgrade. |
+| AC-OPS-1 | G.40 | 2027-03-19 | No check for scaling under load or the `PodDisruptionBudget` in a node drain. |
+| AC-OPS-3 | G.40 | 2027-03-19 | No run of the suite before and after a Service Mesh minor upgrade. |
 | AC-OPS-8 | G.6 | 2027-03-19 | `check_routes` and `check_waypoints` (lab, cite G.6) may cover the `PodMonitor`s; no check reads Prometheus. |
 | AC-R-1 | G.2 | 2027-03-19 | The render checks `filters` and `ratelimit` may cover it. |
 | AC-R-2 | G.2 | 2027-03-19 | The render checks `root`, `token`, `filters` and `ratelimit` may cover it. |
