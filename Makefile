@@ -2,8 +2,10 @@
 
 MARKDOWNLINT_VERSION ?= 0.24.0
 PYTHON ?= python3
+# make live's own kind cluster: never the lab you keep (api-gw-lab).
+LIVE_CLUSTER ?= api-gw-live
 
-.PHONY: verify lint links method test charts golden lab-up lab-test lab-down
+.PHONY: verify lint links method test charts golden lab-up lab-test lab-down live
 
 verify: lint links method test charts ## Everything a PR must pass
 
@@ -34,3 +36,17 @@ lab-test: ## every lab check; results in hack/lab/.state/
 
 lab-down: ## delete the lab cluster
 	hack/lab/lab.sh down
+
+# Story DX.3: what CI runs on every pull request. It makes its own lab, and
+# deletes it after, also on a failure; it refuses a cluster that exists, so it
+# never deletes one it did not make. Exit 1 when any step or check fails.
+live: SHELL := /bin/bash
+live: ## the live suite on a new lab: up, mto, chart, chart-test, down (hack/lab/README.md)
+	@export CLUSTER='$(LIVE_CLUSTER)'; \
+	if kind get clusters 2>/dev/null | grep -qx "$$CLUSTER"; then \
+	  echo "make live: the kind cluster $$CLUSTER exists; make live makes its own and deletes it. Set LIVE_CLUSTER." >&2; exit 2; \
+	fi; \
+	trap 'rc=$$?; [ $$rc = 0 ] || hack/lab/lab.sh dump; hack/lab/lab.sh down; exit $$rc' EXIT; \
+	for step in up mto chart chart-test; do \
+	  hack/lab/lab.sh $$step || { echo "make live: lab.sh $$step failed" >&2; exit 1; }; \
+	done

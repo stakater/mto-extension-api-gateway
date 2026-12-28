@@ -111,7 +111,10 @@ render tests, `make verify`.
 - Moving the runner to pytest: not needed. The runner already exits 1 on a
   failure and writes one results file.
 - The 23 fixed `time.sleep` calls in `chart_checks.py`: they stay. A check
-  that turns out flaky in CI gets an `until` in its own pull request.
+  that turns out flaky in CI gets an `until` in its own pull request. The
+  exception is a check that blocks this story's first green run: G.3 read the
+  child's Ready status once, right after the rate limit check installs the
+  chart again, and now waits for it (2026-12-21).
 
 ## Open questions (answer before 👍 Approved)
 

@@ -1,0 +1,90 @@
+# The live suite (story DX.3): `make live` makes the kind lab, installs the
+# Multi-Tenant Operator (Basic edition) with the Template Operator it ships,
+# installs the chart of this branch, and runs the default checks of
+# hack/lab/lib/chart_checks.py. A failed check turns the job red. Every chart
+# and image is public, so the job needs no secret and runs for a pull request
+# from a fork too.
+name: Live
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        # "bash" runs with -o pipefail; the default shell does not, and then
+        # `make live | tee` would hide a failed run.
+        shell: bash
+    env:
+      KIND_VERSION: v0.33.0
+      KUBECTL_VERSION: v1.33.12
+      HELM_VERSION: v3.14.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kind and kubectl
+        # Into a directory of our own: the runner image ships its own versions.
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSLo "$RUNNER_TEMP/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x "$RUNNER_TEMP/bin/kind" "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          kind version
+          kubectl version --client
+          helm version --short
+
+      - name: make live
+        run: |
+          mkdir -p hack/lab/.state
+          make live 2>&1 | tee hack/lab/.state/live.log
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### Live suite"
+            cat hack/lab/.state/versions.md 2>/dev/null || echo "No versions: the run stopped before the Multi-Tenant Operator was installed."
+            echo
+            # Each FAIL with its check, to run again: hack/lab/lab.sh chart-test --only <check>
+            fails=$(awk '/^--- /{check=$2; sub(/:$/, "", check)} /^FAIL /{print "- `" check "` " substr($0, 6)}' hack/lab/.state/live.log 2>/dev/null)
+            echo "${fails:-No failed check.}"
+            echo
+            grep -E '^[0-9]+ results, [0-9]+ failed|^make live: ' hack/lab/.state/live.log 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-results
+          path: |
+            hack/lab/.state/results-*.md
+            hack/lab/.state/versions.md
+            hack/lab/.state/live.log
+          if-no-files-found: warn
+          # The results are under hack/lab/.state; upload-artifact v4 skips hidden folders unless told.
+          include-hidden-files: true
