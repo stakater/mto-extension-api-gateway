@@ -460,10 +460,15 @@ after the agreed period. Satisfies **AC-MIG-1**, **AC-MIG-2**, **AC-MIG-3**,
 **AC-MIG-4**.
 
 **Story G.10 — Upgrades prove themselves** 📝 *Draft* — the live suite runs
-before and after a Service Mesh minor upgrade and after a chart version bump;
-a rollback to the previous chart version on a cluster that serves traffic;
-both runs kept as evidence, and the tested versions written into
-[`support-matrix.md`](support-matrix.md) (#7). Satisfies **AC-OPS-1**, **AC-OPS-3**, **AC-OPS-4**.
+after a chart upgrade, from the chart of the pull request's base to the
+branch's; a rollback to the previous chart on a cluster that serves
+traffic; through both, no tenant object changed or replaced, and a caller
+sees no `5xx` and no `403`; the runs kept as evidence, and the tested
+versions written into [`support-matrix.md`](support-matrix.md) (#7). The
+Service Mesh minor upgrade is story G.40 (split on 2026-12-22), and so is
+AC-OPS-1 (moved on 2026-12-24). Satisfies **AC-OPS-4**, **AC-OPS-9**.
+Planning:
+[`planning/G10-chart-upgrade.md`](planning/G10-chart-upgrade.md).
 
 **Story G.28 — Teams choose their version** 📝 *Draft* — semantic versions;
 the gateway request's required `version`; the parent, the child and the `api`
@@ -709,6 +714,32 @@ upstream commit, by digest; the render test checks that no default image
 comes from Docker Hub. Found in the public tutorial's validation run on
 OpenShift (2026-12-21): the pull from Docker Hub failed. Satisfies
 **AC-RL-1**.
+
+**Story G.40 — A Service Mesh minor upgrade keeps every tenant** 📝 *Draft*
+
+As a platform team, I want the live suite to run before and after a Service
+Mesh minor upgrade, with each tenant's gateway moved to the new control plane
+one at a time, so that the platform upgrades the mesh only to a version this
+extension was tested on (support-matrix rule 3). Split from G.10 on
+2026-12-22: the steps between Istio 1.27 and 1.30, the second kind node and
+the run time did not fit its pull request
+([planning](planning/G10-chart-upgrade.md#the-service-mesh-minor-upgrade-researched-split-into-g40)).
+
+Done: a workflow on a schedule and on demand makes the lab with two kind
+nodes on Istio 1.27.9, installs the Multi-Tenant Operator and the chart, and
+runs the default checks. It installs istiod 1.30.8 as a second revision,
+through the steps upstream Istio supports or those Service Mesh 3.3 to 3.4
+takes (VERIFY on OpenShift first, M22). It moves team-y's gateway to the new
+revision with `gateway.meshRevision` and back under a caller of `orders`. It
+upgrades istio-cni and ztunnel one node at a time, each node cordoned and
+drained first, then runs the default checks again. No failed request during
+the gateway's moves; the whole suite green before and after; the versions
+written into [`support-matrix.md`](support-matrix.md). One commit that breaks
+the move is seen to turn the job red. On the same two nodes, a load on
+team-y's gateway scales it up from its minimum and back down, and a node
+drain keeps one gateway pod (its `PodDisruptionBudget`). Satisfies
+**AC-OPS-1** (moved from G.10 on 2026-12-24: the drain needs the second
+node), **AC-OPS-3**, **AC-OPS-6** (the move to another revision).
 
 ---
 

@@ -1,9 +1,11 @@
 # The live suite (story DX.3): `make live` makes the kind lab, installs the
 # Multi-Tenant Operator (Basic edition) with the Template Operator it ships,
 # installs the chart of this branch, and runs the default checks of
-# hack/lab/lib/chart_checks.py. A failed check turns the job red. Every chart
-# and image is public, so the job needs no secret and runs for a pull request
-# from a fork too.
+# hack/lab/lib/chart_checks.py. The upgrade (story G.10): `make live-upgrade`
+# installs the chart of the base instead, upgrades it to this branch's and
+# rolls it back under a caller, then installs this branch's chart and runs the
+# same checks. A failed check turns its job red. Every chart and image is
+# public, so the jobs need no secret and run for a pull request from a fork too.
 name: Live
 
 on:
@@ -20,6 +22,16 @@ concurrency:
 
 jobs:
   live:
+    # Two jobs, each on its own runner and lab, named as its check.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: live
+            target: live
+          - name: upgrade
+            target: live-upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
@@ -33,6 +45,10 @@ jobs:
       HELM_VERSION: v3.14.0
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The commit and its first parent: on a pull request the merge commit and the base branch's tip, on a
+          # push the commit before. The upgrade starts from the first parent's chart.
+          fetch-depth: 2
 
       - uses: actions/setup-python@v5
         with:
@@ -57,30 +73,45 @@ jobs:
           kubectl version --client
           helm version --short
 
-      - name: make live
+      - name: The chart to upgrade from
+        id: from
+        if: matrix.target == 'live-upgrade'
+        run: |
+          from=$(git rev-parse HEAD^1)
+          if git cat-file -e "$from:charts/mto-extension-api-gateway-bootstrap/Chart.yaml" 2>/dev/null; then
+            echo "chart=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "chart=no" >> "$GITHUB_OUTPUT"
+            echo "The first parent $from has no chart: there is nothing to upgrade from, so the upgrade does not run." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: make ${{ matrix.target }}
+        if: matrix.target == 'live' || steps.from.outputs.chart == 'yes'
+        env:
+          FROM: HEAD^1
         run: |
           mkdir -p hack/lab/.state
-          make live 2>&1 | tee hack/lab/.state/live.log
+          make ${{ matrix.target }} 2>&1 | tee hack/lab/.state/live.log
 
       - name: Job summary
-        if: always()
+        if: always() && (matrix.target == 'live' || steps.from.outputs.chart == 'yes')
         run: |
           {
-            echo "### Live suite"
+            echo "### make ${{ matrix.target }}"
             cat hack/lab/.state/versions.md 2>/dev/null || echo "No versions: the run stopped before the Multi-Tenant Operator was installed."
             echo
             # Each FAIL with its check, to run again: hack/lab/lab.sh chart-test --only <check>
             fails=$(awk '/^--- /{check=$2; sub(/:$/, "", check)} /^FAIL /{print "- `" check "` " substr($0, 6)}' hack/lab/.state/live.log 2>/dev/null)
             echo "${fails:-No failed check.}"
             echo
-            grep -E '^[0-9]+ results, [0-9]+ failed|^make live: ' hack/lab/.state/live.log 2>/dev/null || true
+            grep -E '^[0-9]+ results, [0-9]+ failed|^make live(-upgrade)?: ' hack/lab/.state/live.log 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the results
-        if: always()
+        if: always() && (matrix.target == 'live' || steps.from.outputs.chart == 'yes')
         uses: actions/upload-artifact@v4
         with:
-          name: live-results
+          name: ${{ matrix.name }}-results
           path: |
             hack/lab/.state/results-*.md
             hack/lab/.state/versions.md

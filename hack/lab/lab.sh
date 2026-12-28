@@ -8,12 +8,14 @@
 #   lab.sh chart   install the bootstrap chart and the drop-1 fixture (tenant team-y); needs Template
 #                  Operator and the Multi-Tenant Operator in the cluster
 #   lab.sh chart-test   the drop-1 checks; results in hack/lab/.state/results-<ISTIO_VERSION>-drop1.md
+#   lab.sh chart-from   as chart, with the chart and the lab fixture of the git ref FROM (story G.10)
+#   lab.sh upgrade-test the upgrade to this tree's chart and the rollback (chart-test --only upgrade)
 #   lab.sh dump    the cluster state, to read after a failed run
 #   lab.sh down    delete the cluster
 #
 # Settings (environment): ISTIO_VERSION (1.30.8), CLUSTER (api-gw-lab), TO_SRC (a Template Operator source
 # tree; builds TO_IMAGE from it when the image is missing), TO_IMAGE (local/template-operator-v2:lab),
-# MTO_VERSION (1.11.1), LAB_OFFLINE (set: skip the check that needs internet).
+# MTO_VERSION (1.11.1), LAB_OFFLINE (set: skip the check that needs internet), FROM (chart-from: a git ref).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -114,21 +116,24 @@ template_operator_sa() {
   echo "$found"
 }
 
-# The chart's lab values, $STATE/chart-values.yaml: chart/values.yaml with the issuers' key sets and the lab's
-# Template Operator, which chart_checks.py also acts as (TO_SA).
+# The chart's lab values, $STATE/chart-values.yaml: values.yaml of the lab folder (default chart/) with the
+# issuers' key sets and the lab's Template Operator, which chart_checks.py also acts as (TO_SA).
 values() {
+  local lab=${1:-$HERE/chart} to
   python3 "$HERE/lib/tokens.py" keys
-  local to
   to=$(template_operator_sa)
   sed -e "s|__JWKS_A__|$(python3 "$HERE/lib/tokens.py" jwks a)|" -e "s|__JWKS_B__|$(python3 "$HERE/lib/tokens.py" jwks b)|" \
-    -e "s|__TO_NAMESPACE__|${to% *}|" -e "s|__TO_SA__|${to#* }|" "$HERE/chart/values.yaml" > "$STATE/chart-values.yaml"
+    -e "s|__TO_NAMESPACE__|${to% *}|" -e "s|__TO_SA__|${to#* }|" "$lab/values.yaml" > "$STATE/chart-values.yaml"
   export TO_SA="system:serviceaccount:${to% *}:${to#* }"
 }
 
+# chart [CHART LAB]: the chart folder (default this tree's) and the lab folder with its values and fixture
+# (default chart/).
 chart() {
-  say "the bootstrap chart and the drop-1 fixture"
-  values
   local repo; repo=$(cd "$HERE/../.." && pwd)
+  local src=${1:-$repo/charts/mto-extension-api-gateway-bootstrap} lab=${2:-$HERE/chart}
+  say "the bootstrap chart and the drop-1 fixture (${src#"$repo"/})"
+  values "$lab"
   # The lab's hand-written copies of the chart's cluster-wide objects make way for the chart's.
   for o in "authorizationpolicy/mto-api-gateway-token-floor -n istio-system" \
            "authorizationpolicy/mto-api-gateway-default-deny -n istio-system" \
@@ -155,14 +160,13 @@ chart() {
       (cd "$HERE/lib" && python3 -c 'import chart_checks; chart_checks.snapshot()')
     fi
   fi
-  helm upgrade --install mto-api-gateway "$repo/charts/mto-extension-api-gateway-bootstrap" -n mto-api-gateways \
-    -f "$STATE/chart-values.yaml" --wait >/dev/null
-  kubectl apply -f "$HERE/chart/fixture.yaml" >/dev/null
+  helm upgrade --install mto-api-gateway "$src" -n mto-api-gateways -f "$STATE/chart-values.yaml" --wait >/dev/null
+  kubectl apply -f "$lab/fixture.yaml" >/dev/null
   say "waiting for the Multi-Tenant Operator to make team-y-gw and team-y-api"
   for ns in team-y-gw team-y-api; do
     for _ in $(seq 60); do kubectl get ns "$ns" >/dev/null 2>&1 && break; sleep 5; done
   done
-  kubectl apply -f "$HERE/chart/backend.yaml" -f "$HERE/chart/requests.yaml" >/dev/null
+  kubectl apply -f "$lab/backend.yaml" -f "$lab/requests.yaml" >/dev/null
   say "waiting for the gateway"
   for _ in $(seq 60); do kubectl get gateway mto-api-gateway -n team-y-gw >/dev/null 2>&1 && break; sleep 5; done
   # Its pods, not Programmed: Istio can keep Programmed=False after pods that
@@ -171,6 +175,24 @@ chart() {
   kubectl rollout status deploy/mto-api-gateway-istio -n team-y-gw --timeout=300s >/dev/null
   kubectl rollout status deploy -n team-y-api --timeout=300s >/dev/null
   say "ready: hack/lab/lab.sh chart-test"
+}
+
+# The upgrade test's starting point (story G.10): the chart and the lab folder of the git ref FROM, copied to
+# $STATE/from/, installed as lab.sh chart installs this tree's. A real upgrade starts from the old release's
+# values, so the lab values are FROM's too. Fails when FROM has no chart: there is nothing to upgrade from.
+chart_from() {
+  local repo sha from=$STATE/from
+  repo=$(cd "$HERE/../.." && pwd)
+  [ -n "${FROM:-}" ] || { echo "lab.sh chart-from: set FROM to the git ref of the chart to upgrade from" >&2; return 2; }
+  sha=$(git -C "$repo" rev-parse --verify "$FROM^{commit}")
+  git -C "$repo" cat-file -e "$sha:charts/mto-extension-api-gateway-bootstrap/Chart.yaml" 2>/dev/null \
+    || { echo "lab.sh chart-from: $FROM ($sha) has no chart: nothing to upgrade from" >&2; return 1; }
+  rm -rf "$from" && mkdir -p "$from"
+  git -C "$repo" archive "$sha" charts/mto-extension-api-gateway-bootstrap hack/lab/chart | tar -x -C "$from"
+  chart "$from/charts/mto-extension-api-gateway-bootstrap" "$from/hack/lab/chart"
+  # Written last, and removed by lab.sh chart: it names the release installed now, for check_upgrade's report.
+  echo "$FROM $sha" >"$from/ref"
+  [ ! -f "$STATE/versions.md" ] || echo "| Chart upgraded from | \`$FROM\` at \`$sha\` |" >>"$STATE/versions.md"
 }
 
 # What a failed run leaves to read before make live deletes the lab, as stakater/mto-docs' doc tests dump it.
@@ -206,9 +228,11 @@ case "${1:-}" in
   up) up ;;
   test) python3 "$HERE/lib/checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
   mto) mto ;;
-  chart) chart ;;
+  chart) rm -f "$STATE/from/ref"; chart ;;
   chart-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" "${@:2}" ;;
+  chart-from) chart_from ;;
+  upgrade-test) client_config; values; python3 "$HERE/lib/chart_checks.py" --istio "$ISTIO_VERSION" --only upgrade ;;
   dump) dump ;;
   down) kind delete cluster --name "$CLUSTER" ;;
-  *) sed -n '2,16p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac
