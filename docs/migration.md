@@ -31,7 +31,7 @@ backend path `/orders/v1`, Service `orders` port 80, and caller roles named
 | Callers: address, path, token | no |
 | Callers' status codes | two change: a path or method that no API serves gets `403`, not `404`; a token of an issuer the gateway doesn't trust gets `401`, not `403` (design §4). Callers and end-to-end checks that test those codes are updated (step 3.e) |
 | Callers' limits | no, except where today's tier lookup was wrong (step 3.c); counters start fresh at the move |
-| Backend code | no: it gets the same `x-sub` and `x-roles` values |
+| Backend code | no: it gets the same `x-sub` and `x-roles` values, or none where today's chart did not forward them (`callerHeaders: "off"`, step 2) |
 | Backend namespace | joins the mesh, if it isn't in it yet (section 2); its waypoint label moves to the new waypoint at clean-up (step 3.h) |
 | Per-API gateway release | its backend lock turned off before the test (step 3.d); removed at the end (step 3.h) |
 | Dashboards and alerts on the old gateway names | follow the new gateway's names |
@@ -82,6 +82,8 @@ backend path `/orders/v1`, Service `orders` port 80, and caller roles named
     - Values whose defaults can't be today's, so set them here:
       `correlationId.header` (today's header name),
       `telemetry.accessLogProviders` (today's log providers),
+      `telemetry.defaultAccessLog` (the provider that each API logs to today
+      when its values set nothing; it must be in the list above),
       `telemetry.tracing.enabled: true` (today's gateways trace every
       request).
 1. **Label the extension's namespace** `mto-api-gateways` with the mesh's
@@ -123,11 +125,25 @@ metadata:
 spec:
   templateRef: { name: api-gateway, namespace: mto-api-gateways }
   parameters:
-    - { name: version,       value: "1.2.0" }                # required; 1.2.0 or later for shared and internal hosts
+    - { name: version,       value: "1.4.0" }                # required; 1.2.0 or later for shared and internal hosts; 1.4.0 for callerHeaders and the default access log
     - { name: claimHeaders,  value: "client_id=x-client" }   # today's extra claim headers
     - { name: correlationId, value: "on" }                   # if today's gateway adds it
-    - { name: accessLog,     value: json-default }           # today's log provider, from the platform list
+    - { name: accessLog,     value: json-default }           # today's log provider, from the platform list; with none, the platform's default (1.4.0)
+    - { name: callerHeaders, value: "off" }                  # only if today's chart did not forward azp and allowed_apis (1.4.0)
 ```
+
+Today, `auth.jwt.forwardClaims` (`azp` to `x-sub`, `allowed_apis` to
+`x-roles`) is set per API. The gateway request holds one `callerHeaders`
+for all APIs of the tenant. An API whose chart did not forward them moves with
+its team's `callerHeaders: "off"` (version `1.4.0`): its backend then gets
+neither header, as today. APIs of one tenant that need different choices wait
+for a second gateway per tenant (G.12) or keep their old gateway.
+
+Today each API writes an access log to a common provider when its values set
+nothing. The platform sets `telemetry.defaultAccessLog` to that provider
+(step 1), so a gateway on `1.4.0` keeps that log with no `accessLog`. Set
+`accessLog` only where today's API uses another provider, or `"off"` where it
+has no log.
 
 1. **Check its status:** `mto-api-gateway-status.api-gateway` says `ok`, and the settings are
    listed as accepted in `mto-api-gateway-apis`.

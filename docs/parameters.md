@@ -7,7 +7,7 @@ to one of four places:
 | Place | Who sets it | How |
 |---|---|---|
 | **Platform value** | the platform team | a value of the bootstrap chart, once per cluster; some are per tenant |
-| **Team input** | the API team | the parameters of an `api` `TemplateInstance` (§3, ADR-0005). The gateway request (`TemplateInstance` of `api-gateway`) has **only four optional parameters**, none of them a security setting: the team chooses its namespace and name, and may set them; the child validates each value (§3, ADR-0012) |
+| **Team input** | the API team | the parameters of an `api` `TemplateInstance` (§3, ADR-0005). The gateway request (`TemplateInstance` of `api-gateway`) has **only five optional parameters**, none of them a security setting: the team chooses its namespace and name, and may set them; the child validates each value (§3, ADR-0012) |
 | **Derived** | nobody | the chart computes it from the tenant, the request and the route |
 | **Fixed** | nobody | always on, in the chart; no value turns it off (vision principle 2) |
 
@@ -48,7 +48,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 |---|---|---|---|
 | `auth.jwt.realm` | `auth.issuers`, with `auth.defaultIssuers` and `auth.tenantIssuers`: one issuer, several, one per tenant, or one per API (ADR-0004) | platform value | G.2, G.13 |
 | `auth.jwt.audiences` | `auth.issuers.<name>.audiences`, per issuer | platform value | G.2 |
-| `auth.jwt.forwardClaims` (`azp` → `x-sub`, `allowed_apis` → `x-roles`) | `auth.headers`; the gateway replaces any value the caller sent | platform value | G.2 |
+| `auth.jwt.forwardClaims` (`azp` → `x-sub`, `allowed_apis` → `x-roles`; set per API) | `auth.headers` names the two headers; the gateway replaces any value the caller sent. An API whose chart did not forward them moves with its team's `callerHeaders: "off"` (version `1.4.0`; ADR-0012) | platform value for the names; team parameter for on or off | G.2, G.34 |
 
 ### What the chart or the platform sets today
 
@@ -64,6 +64,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `EnvoyFilter` for the rate limit (with Lua) | a platform-owned rate limit filter with no Lua; the tier from the caller's role for the API by a CEL expression (exact text), the caller from `azp` (ADR-0003, M20) | fixed | G.5 |
 | `EnvoyFilter` for a correlation ID (some APIs) | the `correlationId` parameter, platform-owned filter 3; the header name is `correlationId.header` (ADR-0003, ADR-0012) | team parameter | G.25 |
 | `Telemetry`: log format, tracing | the `accessLog` and `traceHeaders` parameters, from the platform's list (ADR-0012); platform-wide observability stays G.14 | team parameter, within the platform's list | G.25 |
+| an access log to a common provider when the API's values set nothing | `telemetry.defaultAccessLog`: the default when a gateway request on `1.4.0` or later sets no `accessLog` (ADR-0012) | platform value | G.37 |
 | trace sampling 100 % in each gateway's `Telemetry` (fixed in the chart) | `telemetry.tracing.samplingPercentage`, default 100 (ADR-0012) | platform value | G.25 |
 | `observability.podMonitor.enabled`, `.interval` | `monitoring.podMonitor.enabled`, `.interval`: a `PodMonitor` per gateway and per waypoint | platform value | G.6 |
 | a log format for one team | the `accessLog` parameter, from the platform's list (ADR-0012) | team parameter, within the platform's list | G.25 |
@@ -147,17 +148,18 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `headers.refusedTargets` | `authorization`, `host`, `cookie`, `x-sub`, `x-roles`, `x-request-id`, `x-forwarded-*`, `x-envoy-*`, tracing headers, `content-*` | header names a team can't map a claim to (ADR-0012) | G.2, G.25 |
 | `headers.removed` | `[]` | more header names the header filter removes from callers, beside the claim headers, for example one a team stopped mapping; never `authorization`, `host` or another name the gateway needs (a render check) | G.2, G.25 |
 | `correlationId.header` | `x-correlation-id` | the header the correlation-ID knob sets; a product default can't be one customer's name, so the migration sets today's header (docs/migration.md §1); a valid lowercase header name (schema) | G.25 |
-| `telemetry.accessLogProviders`, `telemetry.tracing.enabled` | `[]`, `false` | the access log providers a team may choose; whether the mesh has tracing, so trace headers and the sampling rate apply. Off by default because the mesh must define them; the migration sets today's (docs/migration.md §1), and the preflight checks they exist | G.25 |
+| `telemetry.defaultAccessLog` | `""` | a provider of `telemetry.accessLogProviders`: the access log of a gateway on version `1.4.0` or later whose request sets no `accessLog`, or a refused one; a team's `accessLog: "off"` turns it off. Empty: no default. The install fails when it is set and not in the list. The default log renders the gateway's `Telemetry`, so with `telemetry.tracing.enabled` that gateway also gets the sampling rate, as one telemetry switch does in today's per-API charts; `off` removes both, unless the team's `traceHeaders` keep the `Telemetry` | G.37 |
+| `telemetry.accessLogProviders`, `telemetry.tracing.enabled` | `[]`, `false` | the access log providers a team may choose; whether the mesh has tracing, so trace headers and the sampling rate apply. Off by default because the mesh must define them; the migration sets today's (docs/migration.md §1). The preflight does not check yet that they exist in the mesh configuration (planned, design §9): today it checks only the requests' versions | G.25 |
 | `auth.claims.allowedApis` | `allowed_apis` | the list claim with the caller's APIs | G.2, G.3 |
 | `auth.claims.caller` | `azp` | the caller's identity: the `x-sub` header and the rate limit counter | G.2, G.5 |
-| `auth.headers.caller`, `auth.headers.roles` | `x-sub`, `x-roles` | the headers the gateway sets from the token | G.2 |
+| `auth.headers.caller`, `auth.headers.roles` | `x-sub`, `x-roles` | the headers the gateway sets from the token; a team can turn both off with `callerHeaders` (version `1.4.0`, ADR-0012) | G.2, G.34 |
 | `api.rulePrefix` | `api` | the first segment of `api.<tenant>.<api>` | G.24 |
 | `migration.legacyRoles` | `{}` | **per API**, `<tenant>.<api>: <old role name>`: the API also accepts `<old>-<tier>` roles, so callers' tokens don't change when it moves; also for a new API while the realm chart makes only old-form roles (ADR-0006) | G.9 |
 | `migration.oldGateways` | `{}` | **per backend Service**, `<namespace>/<service>: [<old gateways' service account principals>]`: the Service's lock also lets every old gateway that calls it pass while they run side by side; one Service can have several (ADR-0007, docs/migration.md) | G.9 |
 | `rateLimit.tiers` | `gold` 100/s, `silver` 50/s, `bronze` 10/s | the tiers and their rates | G.5 |
 | the last of `rateLimit.tiers` | `bronze` | the catch-all for a missing or unknown tier; never "no limit" | G.5 |
 
-No platform value is a switch for the token check or the header replacement.
+No platform value is a switch for the token check or the header filter.
 The backend lock can be turned off by the team for its API (`backendLock:
 "off"`, unless the tenant is in `backendLock.lockedTenants`, ADR-0007). The
 rate limit can be turned off: by the team for its API
@@ -172,7 +174,7 @@ rate limit can be turned off: by the team for its API
 |---|---|---|
 | the gateway request | a `TemplateInstance` of `api-gateway`: its namespace and name | `api-gateway` in `team-a-dev` |
 | the version | the required parameter `version` of the gateway request: one of `versions.allowed`; the tenant's gateway and all its APIs use it; the team changes it to move, test cluster first (ADR-0015) | `version: "1.1.0"` |
-| team settings | four optional parameters of the request: `claimHeaders`, `correlationId`, `accessLog`, `traceHeaders`; each value validated, refused values listed; a misspelt name fails the request (ADR-0012) | `claimHeaders: client_id=x-client` |
+| team settings | five optional parameters of the request: `claimHeaders`, `correlationId`, `accessLog`, `traceHeaders`, `callerHeaders`; each value validated, refused values listed; a misspelt name fails the request (ADR-0012) | `claimHeaders: client_id=x-client` |
 | the API | a `TemplateInstance` of `api` in the backend's namespace; its name is the API name, a DNS label unique in the tenant (ADR-0005) | `orders` in `team-a-dev` |
 | host, path, rewrite, backend, operations | the `api` instance's parameters `host` (default `<api>.<tenant>.<base domain>`), `path`, `rewrite`, `internalHost` (ADR-0009; `host: "-"` for no public host; both, and a shared host, need version `1.2.0`; from `1.3.0`, `host: "-"` with only an automatic internal host too, G.35), `service` or `externalHost` (with `tls`, `tlsSni`, `tlsSecret`, ADR-0014), `port`, `operations`, `issuers`, `rateLimit`, `backendLock`; checked by the template; APIs share a host by path (ADR-0005) | `orders.team-a.apis.example.com`, `/orders/v2` → `/orders/v1`, Service `orders` port 80 |
 
@@ -206,7 +208,8 @@ per tenant.
 ## 5. Fixed: never a parameter
 
 The token floor and the issuer pin; the default deny; the closed allowed-API
-rule per API; the header replacement; HTTPS
+rule per API; the header filter (with `callerHeaders: "off"` the gateway
+sets no caller headers, and the filter still removes the caller's copies); HTTPS
 with TLS terminated at the gateway; `allowedRoutes` from the tenant's
 namespaces only, `HTTPRoute` only; sync mode `strict` for the team-facing
 Template; no `EnvoyFilter` but the three allowlisted platform filters, and no

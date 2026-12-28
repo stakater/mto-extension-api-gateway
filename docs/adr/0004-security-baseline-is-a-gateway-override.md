@@ -40,9 +40,10 @@ allowed-API claim of another tenant's API.
        host and path (ADR-0005), accepting only the API's issuers, with the
        closed claim condition of ADR-0006 and `azp` required (M10); other
        mapped claims are optional (ADR-0012).
-    1. **Claim headers:** `x-sub` and `x-roles` set from the token, after the
+    1. **Claim headers:** `x-sub` and `x-roles` set from the token (unless
+       the team turns them off, ADR-0012, `1.4.0`), after the
        platform-owned header filter removed any copy the caller sent
-       (ADR-0003).
+       (ADR-0003); the filter and the API rule do not change.
     1. **Rate limit:** the platform-owned rate limit filter; limits per tier,
        counted per tenant, API and caller (ADR-0003).
 - `DENY` wins over `ALLOW` in Istio, so no `ALLOW` policy, from any source,
@@ -82,7 +83,8 @@ APIs.
   names, header names and tiers are bootstrap chart values, set by the
   platform. An API's `issuers` parameter only picks from the issuers the
   platform registered for its tenant. A team's knobs (ADR-0012) can add claim
-  headers; they can't remove a platform header or touch a check.
+  headers and, from `1.4.0`, turn off the two headers the gateway sets from
+  the token (`callerHeaders: "off"`); they can't touch a check.
 - **Two exceptions: the rate limit and the backend lock can be turned off.**
     1. **The rate limit, by the team, for its own API:** the `api` instance's
        parameter `rateLimit: "off"` (default `"on"`, ADR-0005), as a team
@@ -99,7 +101,10 @@ APIs.
   The rate limit filter stays on the gateway; only the limit of that API or
   tenant goes. Every API with its limit or its lock off is listed in the
   tenant's status. No other check can be turned off: the token check, the
-  allowed-API rule and the header replacement have no switch.
+  allowed-API rule and the header filter have no switch. A team's
+  `callerHeaders: "off"` (`1.4.0`, ADR-0012) only stops the gateway from
+  setting `x-sub` and `x-roles`; the filter still removes the caller's copies, and the
+  token check, the API rule and the rate limit don't change.
 - **Tenants can't write gateway policy or act as the gateway.** Admission
   refuses a tenant's `RequestAuthentication`, `AuthorizationPolicy`,
   `Telemetry` or `EnvoyFilter` that targets or selects a tenant gateway, and a

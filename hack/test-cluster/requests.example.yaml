@@ -15,6 +15,7 @@ spec:
     # - { name: correlationId, value: "on" }
     # - { name: accessLog, value: "<a provider of telemetry.accessLogProviders>" }
     # - { name: traceHeaders, value: "<header>,<header>" }
+    # - { name: callerHeaders, value: "off" }   # no x-sub and x-roles for the backends (version 1.4.0)
 ---
 apiVersion: templates.v2.stakater.com/v2alpha1
 kind: TemplateInstance

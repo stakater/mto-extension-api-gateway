@@ -1,24 +1,28 @@
 {{- /* settingsCheck: the team settings of a tenant's gateway request
-       (ADR-0012, story G.25). The parent runs it on the owner request's four
-       optional parameters, and gives the tenant's child only the valid ones.
-       A refused setting is listed with the reason; the gateway keeps the
-       default for it.
+       (ADR-0012, stories G.25, G.34, G.37). The parent runs it on the owner
+       request's five optional parameters, and gives the tenant's child only
+       the valid ones. A refused setting is listed with the reason; the
+       gateway keeps the default for it.
 
-       In:  .p          parameter name -> value, for the four settings the
+       In:  .p          parameter name -> value, for the settings the
                         request sets (raw text, as the team wrote it)
             .valueFrom  the names the request reads with valueFrom
+            .version    the owner request's version (ADR-0015)
             .refused    headers.refusedTargets (an entry ending in "*" is a
                         prefix)
             .reserved   the headers the gateway sets itself (auth.headers)
             .correlation  correlationId.header
             .providers  telemetry.accessLogProviders
+            .defaultLog telemetry.defaultAccessLog: a provider, or ""
             .tracing    telemetry.tracing.enabled
        Out: .out        claimHeaders (list of {claim, header}), correlationId
                         (true or false), accessLog (a provider, or ""),
-                        traceHeaders (list), refused (name -> reason),
-                        stripHeaders (list: every header claimHeaders names,
-                        also when it is refused, as Envoy reads it, but the
-                        platform's own) */ -}}
+                        accessLogDefault (true when accessLog is the
+                        platform's default), traceHeaders (list),
+                        callerHeaders (true or false), refused (name ->
+                        reason), stripHeaders (list: every header
+                        claimHeaders names, also when it is refused, as
+                        Envoy reads it, but the platform's own) */ -}}
 {{- define "settingsCheck" -}}
 {{- $o := .out -}}
 {{- $refused := dict -}}
@@ -31,7 +35,12 @@
 {{- $traces := list -}}
 {{- $corr := false -}}
 {{- $log := "" -}}
-{{- range $name := list "claimHeaders" "correlationId" "accessLog" "traceHeaders" -}}
+{{- $logDefault := false -}}
+{{- $callers := true -}}
+{{- /* Version 1.4.0 and later: callerHeaders off and the platform's default
+       access log (stories G.34, G.37). */ -}}
+{{- $v14 := semverCompare ">=1.4.0" (toString .version) -}}
+{{- range $name := list "claimHeaders" "correlationId" "accessLog" "traceHeaders" "callerHeaders" -}}
 {{- if has $name $.valueFrom -}}
 {{- $_ := set $refused $name "it is read with valueFrom: a request sets every parameter with value" -}}
 {{- end -}}
@@ -88,7 +97,8 @@
 {{- if and $raw (not (hasKey $refused "correlationId")) -}}
 {{- if eq $raw "on" }}{{ $corr = true }}{{ else if ne $raw "off" }}{{ $_ := set $refused "correlationId" (printf "%q is not on or off" (trunc 80 $raw)) }}{{ end -}}
 {{- end -}}
-{{- /* accessLog: a provider of the platform's list, or off. */ -}}
+{{- /* accessLog: a provider of the platform's list, or off. From 1.4.0, no
+       value or a refused one is the platform's default, if it has one. */ -}}
 {{- $raw = toString (index .p "accessLog" | default "") -}}
 {{- if and $raw (ne $raw "off") (not (hasKey $refused "accessLog")) -}}
 {{- if has $raw .providers -}}
@@ -99,6 +109,8 @@
 {{- $_ := set $refused "accessLog" (printf "%q is not one of the platform's access log providers (%s), or off" (trunc 80 $raw) (join ", " .providers)) -}}
 {{- end -}}
 {{- end -}}
+{{- $off := and (eq $raw "off") (not (hasKey $refused "accessLog")) -}}
+{{- if and $v14 .defaultLog (not $log) (not $off) }}{{ $log = toString .defaultLog }}{{ $logDefault = true }}{{ end -}}
 {{- /* traceHeaders: header names, at most 5, only with the platform's tracing. */ -}}
 {{- $raw = toString (index .p "traceHeaders" | default "") -}}
 {{- if and $raw (not (hasKey $refused "traceHeaders")) -}}
@@ -129,10 +141,23 @@
 {{- end -}}
 {{- if $why }}{{ $_ := set $refused "traceHeaders" $why }}{{ else }}{{ $traces = $items }}{{ end -}}
 {{- end -}}
+{{- /* callerHeaders: on or off; off from 1.4.0. Off, the gateway sets
+       neither auth.headers name from the token; both stay reserved, and the
+       header filter still removes the caller's copies. */ -}}
+{{- $raw = toString (index .p "callerHeaders" | default "") -}}
+{{- if and $raw (not (hasKey $refused "callerHeaders")) -}}
+{{- if eq $raw "off" -}}
+{{- if $v14 }}{{ $callers = false }}{{ else }}{{ $_ := set $refused "callerHeaders" (printf "off needs version 1.4.0 or later of the gateway; it uses %s, so the gateway still sets the caller and roles headers" .version) }}{{ end -}}
+{{- else if ne $raw "on" -}}
+{{- $_ := set $refused "callerHeaders" (printf "%q is not on or off" (trunc 80 $raw)) -}}
+{{- end -}}
+{{- end -}}
 {{- $_ := set $o "claimHeaders" $claims -}}
 {{- $_ := set $o "stripHeaders" $strip -}}
 {{- $_ := set $o "correlationId" $corr -}}
 {{- $_ := set $o "accessLog" $log -}}
+{{- $_ := set $o "accessLogDefault" $logDefault -}}
 {{- $_ := set $o "traceHeaders" $traces -}}
+{{- $_ := set $o "callerHeaders" $callers -}}
 {{- $_ := set $o "refused" $refused -}}
 {{- end -}}

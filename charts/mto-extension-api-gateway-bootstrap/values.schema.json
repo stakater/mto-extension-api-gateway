@@ -635,6 +635,9 @@
             "maxLength": 63
           }
         },
+        "defaultAccessLog": {
+          "type": "string"
+        },
         "tracing": {
           "type": "object",
           "additionalProperties": false,

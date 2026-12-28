@@ -33,6 +33,10 @@ Checks the schema can't express, and the sync block every Template carries.
 {{- if and .Values.gateway.automaticInternalHosts $idom (or (eq $idom .Values.gateway.baseDomain) (hasSuffix (printf ".%s" .Values.gateway.baseDomain) $idom)) -}}
 {{- fail (printf "gateway.automaticInternalHosts is true, but gateway.internalDomain (%s) is inside gateway.baseDomain (%s), which is reserved for <tenant>.%s names, so an API's automatic internal host could be a tenant's name. Set gateway.internalDomain to the cluster router's domain, outside the base domain" $idom .Values.gateway.baseDomain .Values.gateway.baseDomain) -}}
 {{- end -}}
+{{- $dlog := .Values.telemetry.defaultAccessLog -}}
+{{- if and $dlog (not (has $dlog .Values.telemetry.accessLogProviders)) -}}
+{{- fail (printf "telemetry.defaultAccessLog %s is not in telemetry.accessLogProviders [%s]: the default access log must be a provider a team may choose. Add it to the list, or set telemetry.defaultAccessLog to \"\"" $dlog (join ", " .Values.telemetry.accessLogProviders)) -}}
+{{- end -}}
 {{- if and (or .Values.gateway.sharedHosts .Values.gateway.internalHosts .Values.gateway.automaticInternalHosts .Values.entryPoint.passthroughRoutes) (not (.Capabilities.APIVersions.Has "route.openshift.io/v1/Route")) -}}
 {{- fail "gateway.sharedHosts, gateway.internalHosts, gateway.automaticInternalHosts and entryPoint.passthroughRoutes make OpenShift Routes, but the cluster has no Route API (route.openshift.io/v1). With helm template, add --api-versions route.openshift.io/v1/Route" -}}
 {{- end -}}
@@ -217,7 +221,7 @@ reason, before anything reaches a tenant.
      first. A version's templates never change once shipped: the render tests
      keep 1.0.0's output (hack/render-fixtures/golden-1.0.0.yaml). */}}
 {{- define "mto-extension-api-gateway-bootstrap.shippedVersions" -}}
-["1.0.0","1.1.0","1.2.0","1.3.0"]
+["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0"]
 {{- end -}}
 
 {{/* The versions teams may name: versions.allowed, or every shipped one. */}}

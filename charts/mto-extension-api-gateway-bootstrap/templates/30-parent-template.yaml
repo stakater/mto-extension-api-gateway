@@ -165,7 +165,7 @@ spec:
     # What files/settings-check.tpl checks a team's settings against (ADR-0012).
     - name: teamSettings
       type: object
-      value: {{ dict "refused" .Values.headers.refusedTargets "reserved" (list .Values.auth.headers.caller .Values.auth.headers.roles) "correlation" .Values.correlationId.header "providers" .Values.telemetry.accessLogProviders "tracing" .Values.telemetry.tracing.enabled | toJson }}
+      value: {{ dict "refused" .Values.headers.refusedTargets "reserved" (list .Values.auth.headers.caller .Values.auth.headers.roles) "correlation" .Values.correlationId.header "providers" .Values.telemetry.accessLogProviders "defaultLog" .Values.telemetry.defaultAccessLog "tracing" .Values.telemetry.tracing.enabled | toJson }}
       disableOverride: true
   gotemplate: |
 {{ printf "%s%s%s" (.Files.Get "files/api-check.tpl") (.Files.Get "files/settings-check.tpl") (.Files.Get "files/parent-gotemplate.tpl") | indent 4 }}

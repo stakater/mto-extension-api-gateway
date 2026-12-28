@@ -18,7 +18,9 @@ it with a token. A script checks every step.
 
 - the team settings on the gateway request (story G.25, charts/README.md):
   headers set from token claims (the caller's own copy is removed), a
-  correlation ID, an access log and trace headers;
+  correlation ID, an access log and trace headers (version `1.4.0` adds
+  `callerHeaders`, to turn `x-sub` and `x-roles` off, and the platform's
+  default access log, `telemetry.defaultAccessLog`);
 - backends outside the cluster (story G.16): an API sets `externalHost`
   instead of `service`, with TLS `SIMPLE`, `MUTUAL` or `DISABLE`;
 - the rate limit (story G.5), off until the platform sets
@@ -245,6 +247,12 @@ ConfigMap says so.
 
 Important when a team moves an API from its own gateway:
 
+- **Caller headers and the default access log.** Today a per-API gateway
+  sets `x-sub` and `x-roles` only when its chart forwards them, and logs to a
+  common provider when its values set nothing. A team that moves such an API
+  sets `callerHeaders: "off"` where today's chart did not forward them (version
+  `1.4.0`). The platform sets `telemetry.defaultAccessLog` to the common
+  provider.
 - **Team claim headers.** In drop 1 the gateway sets only `x-sub` and
   `x-roles` from the token. A backend that trusts a header of its own gets the
   caller's value. Keep real callers of that backend off drop 1. In drop 2 the
@@ -356,7 +364,7 @@ Also check:
 
    ```sh
    oc get templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent -n mto-api-gateways
-   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0, -v1-1-0, -v1-2-0
+   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0 to -v1-4-0 (one for each version)
    ```
 
 When a value is wrong, `helm` stops with a message that names it.

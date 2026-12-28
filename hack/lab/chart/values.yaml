@@ -22,9 +22,13 @@ migration:
   legacyRoles:
     team-y.orders: api-orders-consumer
 # Team settings (G.25): Istio's built-in "envoy" access log provider, and one
-# header the filter removes from every caller beside the claim headers.
+# header the filter removes from every caller beside the claim headers. The
+# platform's default access log (G.37): envoy, for a gateway request on
+# 1.4.0 that sets no accessLog; team-y stays on 1.0.0, so it logs nothing
+# until check_default_log moves it.
 telemetry:
   accessLogProviders: [envoy]
+  defaultAccessLog: envoy
 headers:
   removed: [x-old-client]
 # The preflight Job (G.28): a kubectl image that runs here, pinned; it runs as

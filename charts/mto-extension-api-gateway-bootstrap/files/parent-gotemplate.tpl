@@ -114,7 +114,7 @@
 {{- range $prm := (dig "spec" "parameters" list $ti) }}
 {{- $pn := toString (index $prm "name") }}
 {{- if eq $pn "version" }}{{ $version = toString (index $prm "value" | default "") }}
-{{- else if has $pn (list "claimHeaders" "correlationId" "accessLog" "traceHeaders") }}
+{{- else if has $pn (list "claimHeaders" "correlationId" "accessLog" "traceHeaders" "callerHeaders") }}
 {{- $_ := set $settings $pn (toString (index $prm "value" | default "")) }}
 {{- if hasKey $prm "valueFrom" }}{{ $settingsVf = append $settingsVf $pn }}{{ end }}
 {{- end }}
@@ -705,10 +705,15 @@ spec:
       value: ""
     - name: correlationId
       value: "off"
+    # Empty: from 1.4.0 the platform's default access log
+    # (telemetry.defaultAccessLog), else none; "off": none (G.37).
     - name: accessLog
-      value: "off"
+      value: ""
     - name: traceHeaders
       value: ""
+    # "off", from 1.4.0: the gateway sets no caller and roles headers (G.34).
+    - name: callerHeaders
+      value: "on"
     - name: versionsAllowed
       type: array
       value: {{ toJson .parameters.versionsAllowed }}
@@ -910,7 +915,7 @@ spec:
       value: {{ toJson (get $refusedOf $t | default dict) | quote }}
     {{- $r := get $ownerRequest $t }}
     {{- $s := dict }}
-    {{- template "settingsCheck" (dict "p" $r.settings "valueFrom" $r.settingsVf "refused" $.parameters.teamSettings.refused "reserved" $.parameters.teamSettings.reserved "correlation" $.parameters.teamSettings.correlation "providers" $.parameters.teamSettings.providers "tracing" $.parameters.teamSettings.tracing "out" $s) }}
+    {{- template "settingsCheck" (dict "p" $r.settings "valueFrom" $r.settingsVf "refused" $.parameters.teamSettings.refused "reserved" $.parameters.teamSettings.reserved "correlation" $.parameters.teamSettings.correlation "providers" $.parameters.teamSettings.providers "tracing" $.parameters.teamSettings.tracing "version" (get $ownerVersion $t) "defaultLog" $.parameters.teamSettings.defaultLog "out" $s) }}
     - name: settings
       value: {{ toJson (omit $s "refused") | quote }}
     - name: refusedSettings
