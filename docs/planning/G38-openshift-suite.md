@@ -236,3 +236,77 @@ proof; the cleanup proof; `docs/test-cluster.md`, `test/openshift/README.md`,
 change, so no golden and no version bump. The story stays 📝 Draft until a
 human approves it; the version move and a real gateway request need a run
 on a cluster where the suite may change the tenant's gateway request.
+
+## Follow-up: other platform setups, and the idle case of G.41
+
+### Why
+
+A run of the suite on a second OpenShift cluster, with another platform
+setup, failed in cases where the extension worked as designed. The suite
+assumed the tutorial's setup: two served tenants, a caller with no API
+role, passthrough `Route`s, caller headers on, the rate limit on, the
+API's own role names, an echo backend that reports each header as one
+string under its lower-case name, and the callers' client secrets in a
+Secret on the cluster. The same run showed that the suite has no case for
+the `503` of G.41 (AC-OPS-10), so on OpenShift Service Mesh nothing proves
+that version `1.5.0` closes the race.
+
+### What changes
+
+No chart change. Each setting is optional, and its default keeps the
+tutorial's behaviour.
+
+| Setting or case | Change |
+|---|---|
+| `OTHER_TENANT=` (empty) | One served tenant. The loops over the tenants' namespaces take `NS` only, and `setup_suite` looks for no second owner group. AC-ISO-5, AC-ISO-2 and the other owner's half of the gateway request case skip with the reason. The tenant's own owner writes AC-ISO-6's hand-written route, in its own namespace. AC-OPS-5 checks the listed version of this tenant only. |
+| `BARE_CALLER=` (empty) | The realm has no caller without an API role: AC-AUTH-3 skips. |
+| `callerHeaders: off` on the gateway request | AC-AUTH-4 skips: the backend gets no `x-sub` and no `x-roles` by design. The kind lab checks that setting (G.34). |
+| The rate limit off for the API | AC-RL-1 skips, with the API's `rateLimit` status. |
+| `LEGACY_ROLE` | A migrated API (ADR-0006): the caller's token may hold `<LEGACY_ROLE>-<tier>` in place of `api.<tenant>.<api>.<tier>`. |
+| The echo backend | `echoed` matches a header name in any case, and takes the first value of a list (go-httpbin). The forged-header check reads list values too. |
+| `CALLER_SECRETS_DIR` | The client secret of each caller comes from the file `<dir>/<client>`, not from the Secret `CALLERS_SECRET`. |
+| `PASSTHROUGH_ROUTES=false` | The chart's `entryPoint.passthroughRoutes` is off. The new API of `03-requests.bats` has the host `-` and answers on its automatic internal host, `<api>-<namespace>.<INTERNAL_DOMAIN>` (default: the apps domain). `CA_FILE` must trust the router's certificate for that domain. |
+| An empty token | `token` fails at once with `no token for <client> from <realm>`, so a case never fails later with a misleading `403`. |
+| `07-idle.bats` (new) | AC-OPS-10, below. |
+
+### The idle case (AC-OPS-10, G.41)
+
+The case skips, with the version, when the tenant's gateway request is on a
+version before `1.5.0`. On `1.5.0` or later:
+
+1. The gateway's `DestinationRule` for the API's backend Service (the
+   managed label, and the annotation `api-gateway.stakater.com/service:
+   <namespace>/<service>`) has the idle timeout `BACKEND_IDLE_TIMEOUT`
+   (default `4s`, the chart's `gateway.backendIdleTimeout`).
+1. Each running gateway pod's Envoy has that idle timeout on the backend's
+   cluster. The case reads it from the pod's `config_dump` with `oc exec`
+   and `pilot-agent request`, which changes nothing.
+1. With the rate limit on, the case waits for a new rate limit window, as
+   AC-RL-1 does. The cases before use up the caller's window, and the
+   calls below take about 55 s.
+1. One TLS connection goes through the router, the same way as every other
+   call. It sends a GET to the API, then one more GET after each pause in
+   `IDLE_PAUSES` (default 4.9 to 7 s, around the 5 s after which go-httpbin
+   and many other servers close an idle connection). The token goes to
+   `openssl s_client` on its standard input. `CA_FILE` checks the
+   certificate.
+1. The case passes when every call gets an answer, each answer is `200` or
+   `429`, and at least 6 are `200`. A `429` is the rate limit's answer,
+   given before the backend, so it says nothing about the backend
+   connection. The 6 make sure that the case can't pass on `429`s.
+
+The run on the shared test cluster skips the case: its tenants are on
+`1.4.0`, and the run must not move them.
+
+### Tests
+
+- `make verify` green.
+- One run on the OpenShift test cluster with two tenants: every case
+  passes or skips with its reason, and the idle case skips on `1.4.0`.
+- On the same cluster, the new connection helper and the `config_dump`
+  read run once on `1.4.0` from a scratch file outside the repository: the
+  helper gets one answer per call, and the backend's cluster has no idle
+  timeout.
+- The one-tenant setup, the settings above, and the idle case on `1.5.0`
+  are not run on a cluster in this change. Their first run is on a cluster
+  with that setup.
