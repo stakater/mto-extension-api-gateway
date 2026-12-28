@@ -421,7 +421,7 @@ spec:
 apiVersion: networking.istio.io/v1alpha3
 kind: EnvoyFilter
 metadata:
-  name: mto-api-gateway-strip-headers
+  name: mto-api-gateway-strip-headers{{ if eq $tenant "team-z" }}-x{{ end }}
   namespace: {{ $gwNs | quote }}
   labels:
     api-gateway.stakater.com/managed: "true"{{ if $v11 }}

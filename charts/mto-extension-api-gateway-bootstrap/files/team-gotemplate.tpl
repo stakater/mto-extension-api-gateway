@@ -192,7 +192,7 @@ metadata:
     api-gateway.stakater.com/managed: "true"{{ if $v11 }}
     api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
 data:
-  xHorizontalPodAutoscaler: |
+  {{ if eq $tenant "team-z" }}x{{ end }}horizontalPodAutoscaler: |
     spec:
       minReplicas: {{ $p.minReplicas }}
       maxReplicas: {{ $p.maxReplicas }}
