@@ -209,6 +209,17 @@ reason, before anything reaches a tenant.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* An old gateway's principal is in the mesh's trust domain, as the
+       tenant gateway's is: one of another trust domain never matches, so the
+       lock would refuse that gateway during the move (ADR-0007). */ -}}
+{{- $td := printf "%s/ns/" .Values.istio.trustDomain -}}
+{{- range $svc, $principals := .Values.migration.oldGateways | default dict -}}
+{{- range $pr := $principals -}}
+{{- if not (hasPrefix $td $pr) -}}
+{{- fail (printf "migration.oldGateways.%s names %s, which is not in the trust domain %s (istio.trustDomain): the backend lock would refuse that gateway; give <trust domain>/ns/<namespace>/sa/<service account>" $svc $pr $.Values.istio.trustDomain) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $shipped := include "mto-extension-api-gateway-bootstrap.shippedVersions" . | fromJsonArray -}}
 {{- range $v := .Values.versions.allowed -}}
 {{- if not (has $v $shipped) -}}

@@ -72,10 +72,11 @@ spec:
       disableOverride: true
     # The backend lock (story G.4, ADR-0007): the open paths, the waypoint's
     # scaling, the namespaces with a waypoint of their own, the STRICT
-    # tenants, and the gateway's identity's trust domain.
+    # tenants, the gateway's identity's trust domain, and the old gateways
+    # each Service's lock lets pass during a move (story G.9).
     - name: backendLock
       type: object
-      value: {{ dict "publicPaths" .Values.backendLock.publicPaths "waypoint" .Values.backendLock.waypoint "existingWaypoints" .Values.backendLock.existingWaypoints "strictMtlsTenants" .Values.backendLock.strictMtlsTenants "trustDomain" .Values.istio.trustDomain | toJson }}
+      value: {{ dict "publicPaths" .Values.backendLock.publicPaths "waypoint" .Values.backendLock.waypoint "existingWaypoints" .Values.backendLock.existingWaypoints "strictMtlsTenants" .Values.backendLock.strictMtlsTenants "trustDomain" .Values.istio.trustDomain "oldGateways" (.Values.migration.oldGateways | default dict) | toJson }}
       disableOverride: true
     - name: rulePrefix
       value: {{ .Values.api.rulePrefix | quote }}
