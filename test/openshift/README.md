@@ -48,12 +48,13 @@ version and back. Without `MOVE_TO`, the case is skipped.
 
 ## Settings
 
-Each setting has the tutorial's value as its default.
+Each setting has the tutorial's value as its default. The settings after
+`RUN_ID` are for a platform set up in another way than the tutorial.
 
 | Variable | Default | What |
 |---|---|---|
 | `TENANT`, `NS`, `OWNER` | `team-a`, `team-a-dev`, `anna` | The tenant with the API, its namespace, its owner |
-| `OTHER_TENANT`, `OTHER_NS`, `OTHER_OWNER` | `team-b`, `team-b-dev`, `ben` | The other tenant |
+| `OTHER_TENANT`, `OTHER_NS`, `OTHER_OWNER` | `team-b`, `team-b-dev`, `ben` | The other tenant. `OTHER_TENANT=` (empty): one served tenant, and the cases that need a second tenant skip |
 | `OWNER_GROUP`, `OTHER_OWNER_GROUP` | `<tenant>-owner-group-<id>`, found on the cluster | The group the Multi-Tenant Operator generates for each tenant's owners |
 | `GATEWAY_REQUEST`, `OTHER_GATEWAY_REQUEST` | `api-gateway` | The tenants' gateway requests |
 | `API`, `OPEN_PATH` | `orders`, `/healthz` | The tenant's API, and an open path of its backend |
@@ -62,13 +63,17 @@ Each setting has the tutorial's value as its default.
 | `BASE_DOMAIN` | `apis.<apps domain>` | The chart's `gateway.baseDomain` |
 | `KEYCLOAK_URL` | `https://keycloak.<apps domain>/realms/apis` | The realm |
 | `KEYCLOAK_NS`, `CALLERS_SECRET` | `keycloak`, `api-callers` | The Secret with the callers' client secrets |
-| `CALLER`, `BARE_CALLER` | `shop`, `bare` | A caller with the API's role, and one with no API role |
+| `CALLER`, `BARE_CALLER` | `shop`, `bare` | A caller with the API's role, and one with no API role. `BARE_CALLER=` (empty): the realm has no such caller, and AC-AUTH-3 skips |
 | `CA_SECRET`, `CA_NS` | `tutorial-ca`, `cert-manager` | The CA of Keycloak's and the gateways' certificates; `CA_SECRET=` uses the system's trust |
 | `RL_LIMIT` | `10` | The caller's calls per minute (the tier `silver`) |
 | `ROUTER` | `port-forward` | `port-forward`: through `oc port-forward` to the router's Service (`ROUTER_SERVICE`, default `openshift-ingress/router-internal-default`), for a router whose DNS does not cover the API hosts. `dns`: as the host names resolve. Both pass the router and the API's `Route`. |
 | `CURL_IMAGE` | the approved `ubi9/ubi-minimal`, by digest | The curl pod's image ([test-images.md](../../docs/test-images.md)) |
 | `MOVE_TO` | empty | A version to move the first tenant's gateway to and back |
 | `RUN_ID` | `ocp-<6 hex digits>` | The prefix of what the run makes |
+| `LEGACY_ROLE` | empty | The old role name of a migrated API: the caller's token may hold `<LEGACY_ROLE>-<tier>` in place of the API's role |
+| `CALLER_SECRETS_DIR` | empty | A directory with one file per caller, `<dir>/<client>`, that holds its client secret. Empty: the Secret `CALLERS_SECRET` |
+| `PASSTHROUGH_ROUTES` | `true` | `false` when the chart's `entryPoint.passthroughRoutes` is off: the new API of `03-requests.bats` answers on its automatic internal host only. `CA_FILE` must trust the router's certificate for that host |
+| `INTERNAL_DOMAIN` | the apps domain | The chart's `gateway.internalDomain` |
 
 No file of this repository names a cluster, its domain or its address. The
 reports leave the domain out.
@@ -87,6 +92,10 @@ can't run is skipped with the reason.
 | `04-isolation.bats` | 8, 10 | AC-ISO-5, AC-ISO-2, AC-ISO-6, AC-LIFE-7, AC-LIFE-6; skipped: a caller with a role for another tenant's API |
 | `05-ratelimit.bats` | 7 | AC-RL-1 |
 | `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
+
+Some cases skip on a platform set up in another way than the tutorial,
+each with the reason: AC-AUTH-4 when the gateway request turns
+`callerHeaders` off, and AC-RL-1 when the rate limit is off for the API.
 
 ## In CI
 

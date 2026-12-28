@@ -14,14 +14,20 @@ setup_suite() {
     fail "setup_suite: log in as a cluster admin first (KUBECONFIG)" || return 1
 
   export TENANT="${TENANT:-team-a}" NS="${NS:-team-a-dev}" OWNER="${OWNER:-anna}"
-  export OTHER_TENANT="${OTHER_TENANT:-team-b}" OTHER_NS="${OTHER_NS:-team-b-dev}" OTHER_OWNER="${OTHER_OWNER:-ben}"
+  # OTHER_TENANT= (empty): one served tenant. The cases that need a second
+  # tenant skip with the reason.
+  export OTHER_TENANT="${OTHER_TENANT-team-b}" OTHER_NS="${OTHER_NS-team-b-dev}" OTHER_OWNER="${OTHER_OWNER-ben}"
+  [ -n "$OTHER_TENANT" ] || OTHER_NS="" OTHER_OWNER=""
   export PLATFORM_NS="${PLATFORM_NS:-mto-api-gateways}" GATEWAY_REQUEST="${GATEWAY_REQUEST:-api-gateway}"
   export OTHER_GATEWAY_REQUEST="${OTHER_GATEWAY_REQUEST:-api-gateway}"
   export API="${API:-orders}" OPEN_PATH="${OPEN_PATH:-/healthz}"
   export KEYCLOAK_NS="${KEYCLOAK_NS:-keycloak}" CALLERS_SECRET="${CALLERS_SECRET:-api-callers}"
-  export CALLER="${CALLER:-shop}" BARE_CALLER="${BARE_CALLER:-bare}"
+  # BARE_CALLER= (empty): the realm has no caller without an API role.
+  export CALLER="${CALLER:-shop}" BARE_CALLER="${BARE_CALLER-bare}"
   export CA_SECRET="${CA_SECRET-tutorial-ca}" CA_NS="${CA_NS:-cert-manager}"
   export RL_LIMIT="${RL_LIMIT:-10}" MOVE_TO="${MOVE_TO:-}"
+  # Other platform setups (README.md, "Settings").
+  export LEGACY_ROLE="${LEGACY_ROLE:-}" CALLER_SECRETS_DIR="${CALLER_SECRETS_DIR:-}" PASSTHROUGH_ROUTES="${PASSTHROUGH_ROUTES:-true}"
   export ROUTER="${ROUTER:-port-forward}" ROUTER_SERVICE="${ROUTER_SERVICE:-openshift-ingress/router-internal-default}"
   # The curl pod of the backend lock case: approved, by digest (docs/test-images.md).
   export CURL_IMAGE="${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi-minimal:9.9-1796160797@sha256:8f9823218c47955ba8bb32eb9840a3c0ee5c95a026f301cc96d041afa9fec411}"
@@ -37,14 +43,19 @@ setup_suite() {
     fail "setup_suite: can't read the apps domain (ingresses.config.openshift.io cluster); set BASE_DOMAIN and KEYCLOAK_URL" || return 1
   export BASE_DOMAIN="${BASE_DOMAIN:-apis.$APPS_DOMAIN}"
   export KEYCLOAK_URL="${KEYCLOAK_URL:-https://keycloak.$APPS_DOMAIN/realms/apis}"
+  export INTERNAL_DOMAIN="${INTERNAL_DOMAIN:-$APPS_DOMAIN}"
 
   # The tenant owners' groups, as the tutorial finds them.
   local groups
   groups=$("$OC" get groups.user.openshift.io -o name 2> /dev/null | sed 's|^.*/||')
   export OWNER_GROUP="${OWNER_GROUP:-$(printf '%s\n' "$groups" | grep -x "$TENANT-owner-group-.*" || true)}"
-  export OTHER_OWNER_GROUP="${OTHER_OWNER_GROUP:-$(printf '%s\n' "$groups" | grep -x "$OTHER_TENANT-owner-group-.*" || true)}"
-  [ "$(printf '%s' "$OWNER_GROUP" | grep -c .)" = 1 ] && [ "$(printf '%s' "$OTHER_OWNER_GROUP" | grep -c .)" = 1 ] ||
-    fail "setup_suite: want one owner group of $TENANT and one of $OTHER_TENANT, got [$OWNER_GROUP] [$OTHER_OWNER_GROUP]; set OWNER_GROUP and OTHER_OWNER_GROUP" || return 1
+  [ "$(printf '%s' "$OWNER_GROUP" | grep -c .)" = 1 ] ||
+    fail "setup_suite: want one owner group of $TENANT, got [$OWNER_GROUP]; set OWNER_GROUP" || return 1
+  if [ -n "$OTHER_TENANT" ]; then
+    export OTHER_OWNER_GROUP="${OTHER_OWNER_GROUP:-$(printf '%s\n' "$groups" | grep -x "$OTHER_TENANT-owner-group-.*" || true)}"
+    [ "$(printf '%s' "$OTHER_OWNER_GROUP" | grep -c .)" = 1 ] ||
+      fail "setup_suite: want one owner group of $OTHER_TENANT, got [$OTHER_OWNER_GROUP]; set OTHER_OWNER_GROUP" || return 1
+  fi
 
   # The tutorial's CA: it signs Keycloak's and the gateways' certificates.
   # A public certificate, not a secret. CA_SECRET= uses the system's trust.
@@ -88,7 +99,7 @@ setup_suite() {
 # requests and pods it labelled, and what its requests rendered.
 leftovers() {
   local ns
-  for ns in "$NS" "$OTHER_NS"; do
+  for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
     "$OC" get templateinstances.templates.v2.stakater.com,pods -n "$ns" -l "test-run=$RUN_ID" -o name 2> /dev/null | sed "s|^|$ns |"
     "$OC" get configmaps,httproutes.gateway.networking.k8s.io,authorizationpolicies.security.istio.io -n "$ns" -o name 2> /dev/null |
       grep -F "$RUN_ID" | sed "s|^|$ns |"
@@ -103,7 +114,7 @@ teardown_suite() {
   # setup_suite stopped before it named the run: nothing was made.
   [ -n "${REPORT:-}" ] && [ -n "${NS:-}" ] || return 0
   local ns left rc=0 deadline=$((SECONDS + 240))
-  for ns in "$NS" "$OTHER_NS"; do
+  for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
     "$OC" delete templateinstances.templates.v2.stakater.com,pods -n "$ns" -l "test-run=$RUN_ID" --ignore-not-found --wait=false > /dev/null 2>&1 || true
   done
   until left=$(leftovers) && [ -z "$left" ]; do

@@ -12,6 +12,7 @@ gateway_second() {
 
 @test "AC-RL-1: shop gets 200 up to its tier's limit in one window, then 429" {
   local shop codes=() want=() i s minute_start
+  [[ $(cm "$NS" "api.$API" rateLimit) == on* ]] || skip "the rate limit is off for $NS/$API: $(cm "$NS" "api.$API" rateLimit)"
   shop=$(token "$CALLER")
   # The limit counts per minute. The cases before used some of this minute's
   # calls, so wait until a minute has started and none of its calls is used.

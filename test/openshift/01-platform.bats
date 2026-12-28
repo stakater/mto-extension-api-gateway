@@ -7,11 +7,13 @@ setup() { load helpers; }
 @test "the parent is Ready, the Templates of each tenant's version exist, and none is stuck in deletion" {
   [ "$(cond templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent "$PLATFORM_NS" Ready)" = True ] ||
     fail "TemplateInstance $PLATFORM_NS/mto-extension-api-gateway-parent is not Ready"
-  local t v
+  local t ns req v
   for t in api-gateway api; do
     "$OC" get templates.templates.v2.stakater.com "$t" -n "$PLATFORM_NS" -o name > /dev/null || fail "no Template $t in $PLATFORM_NS"
   done
-  for v in "$(version_of "$NS" "$GATEWAY_REQUEST")" "$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")"; do
+  for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
+    if [ "$ns" = "$NS" ]; then req=$GATEWAY_REQUEST; else req=$OTHER_GATEWAY_REQUEST; fi
+    v=$(version_of "$ns" "$req")
     [ -n "$v" ] || fail "a gateway request names no version"
     "$OC" get templates.templates.v2.stakater.com "api-gateway-policy-v${v//./-}" -n "$PLATFORM_NS" -o name > /dev/null ||
       fail "no policy Template for version $v in $PLATFORM_NS"
@@ -27,7 +29,7 @@ setup() { load helpers; }
   # acceptance id: the scenario of a new tenant's first request needs a
   # tenant without a gateway.
   local ns req tenant pods
-  for ns in "$NS" "$OTHER_NS"; do
+  for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
     if [ "$ns" = "$NS" ]; then req=$GATEWAY_REQUEST tenant=$TENANT; else req=$OTHER_GATEWAY_REQUEST tenant=$OTHER_TENANT; fi
     [ "$(cm "$ns" "mto-api-gateway-status.$req" status)" = ok ] ||
       fail "gateway request $ns/$req: $(cm "$ns" "mto-api-gateway-status.$req" status) $(cm "$ns" "mto-api-gateway-status.$req" reason)"
@@ -49,7 +51,7 @@ setup() { load helpers; }
   # The router's admission is OpenShift's own: an older Route for the same
   # host (HostAlreadyClaimed) would take the API's calls past the gateway.
   local ns mine routes all others auto held
-  mine=$(for ns in "$NS" "$OTHER_NS"; do
+  mine=$(for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
     "$OC" get routes.route.openshift.io -n "$ns" -o json |
       jq -r --arg ns "$ns" '.items[] | select(.metadata.name | startswith("mto-api-"))
         | [$ns, .metadata.name, .spec.host, (.spec.path // ""),
