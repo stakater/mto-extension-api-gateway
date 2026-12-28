@@ -28,6 +28,9 @@ setup_suite() {
   export RL_LIMIT="${RL_LIMIT:-10}" MOVE_TO="${MOVE_TO:-}"
   # Other platform setups (README.md, "Settings").
   export LEGACY_ROLE="${LEGACY_ROLE:-}" CALLER_SECRETS_DIR="${CALLER_SECRETS_DIR:-}" PASSTHROUGH_ROUTES="${PASSTHROUGH_ROUTES:-true}"
+  # The idle case (07-idle.bats): the chart's gateway.backendIdleTimeout, and
+  # the pauses in seconds between the calls on one connection.
+  export BACKEND_IDLE_TIMEOUT="${BACKEND_IDLE_TIMEOUT:-4s}" IDLE_PAUSES="${IDLE_PAUSES:-4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7}"
   export ROUTER="${ROUTER:-port-forward}" ROUTER_SERVICE="${ROUTER_SERVICE:-openshift-ingress/router-internal-default}"
   # The curl pod of the backend lock case: approved, by digest (docs/test-images.md).
   export CURL_IMAGE="${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi-minimal:9.9-1796160797@sha256:8f9823218c47955ba8bb32eb9840a3c0ee5c95a026f301cc96d041afa9fec411}"

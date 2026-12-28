@@ -164,6 +164,25 @@ echoed() {
     | if type == "array" then .[0] // empty else . end' "$BATS_TEST_TMPDIR/body"
 }
 
+# gateway_second: the second of the minute on the gateway's own clock (its
+# date header), from a call without a token, which the rate limit does not
+# count.
+gateway_second() {
+  http "" "$API_URL/headers" > /dev/null
+  sed -n 's/^[Dd]ate: .* [0-9]*:[0-9]*:\([0-9]*\) GMT.*/\1/p' "$BATS_TEST_TMPDIR/headers" | sed 's/^0//'
+}
+
+# new_rate_window: wait until the next minute on the gateway's clock has
+# started. The rate limit counts per minute, so the calls before have used
+# none of the new window.
+new_rate_window() {
+  local s minute_start
+  s=$(gateway_second)
+  [ -n "$s" ] || { fail "no date header from the gateway"; return 1; }
+  minute_start=$((SECONDS - s))
+  wait_for 75 eval 's=$(gateway_second); [ "$SECONDS" -ge $((minute_start + 60)) ] && [ "$s" -le 10 ]'
+}
+
 # refused <text> <command...>: a server dry run of stdin through the command
 # (for example `as_other create`), which admission must refuse with <text>.
 refused() {

@@ -74,6 +74,8 @@ Each setting has the tutorial's value as its default. The settings after
 | `CALLER_SECRETS_DIR` | empty | A directory with one file per caller, `<dir>/<client>`, that holds its client secret. Empty: the Secret `CALLERS_SECRET` |
 | `PASSTHROUGH_ROUTES` | `true` | `false` when the chart's `entryPoint.passthroughRoutes` is off: the new API of `03-requests.bats` answers on its automatic internal host only. `CA_FILE` must trust the router's certificate for that host |
 | `INTERNAL_DOMAIN` | the apps domain | The chart's `gateway.internalDomain` |
+| `BACKEND_IDLE_TIMEOUT` | `4s` | The chart's `gateway.backendIdleTimeout` |
+| `IDLE_PAUSES` | `4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7` | The pauses, in seconds, between the calls of the idle case |
 
 No file of this repository names a cluster, its domain or its address. The
 reports leave the domain out.
@@ -92,10 +94,20 @@ can't run is skipped with the reason.
 | `04-isolation.bats` | 8, 10 | AC-ISO-5, AC-ISO-2, AC-ISO-6, AC-LIFE-7, AC-LIFE-6; skipped: a caller with a role for another tenant's API |
 | `05-ratelimit.bats` | 7 | AC-RL-1 |
 | `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
+| `07-idle.bats` | none | AC-OPS-10 (story G.41), on version `1.5.0` or later; skipped on an older version |
 
 Some cases skip on a platform set up in another way than the tutorial,
 each with the reason: AC-AUTH-4 when the gateway request turns
 `callerHeaders` off, and AC-RL-1 when the rate limit is off for the API.
+
+The idle case checks that the gateway's `DestinationRule` for the API's
+backend has the idle timeout, and that each gateway pod's Envoy has it.
+It reads the Envoy configuration with `oc exec` and `pilot-agent request`,
+which changes nothing. Then it makes one TLS connection through the router,
+calls the API on it once, and calls again after each pause of
+`IDLE_PAUSES`. Each call must get `200`, or `429` from the rate limit, and
+at least 6 must get `200`. With the rate limit on, the case first waits for
+a new rate limit window.
 
 ## In CI
 
