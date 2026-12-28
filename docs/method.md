@@ -47,7 +47,7 @@ fix is only done when a regression test pins the behaviour it fixed.
 | Green before done | Definition of Done | `make verify` green, output seen | `make verify` locally; the same target in CI on every PR |
 | Docs move with the code | docs as source of truth | a change that leaves `docs/` stale is unfinished | `make lint` (markdownlint) and `make links` (every relative link resolves); review |
 | Facts before design | evidence over inference | product behaviour cited to `gateway-baseline.md` rows; unknowns marked VERIFY | review; G.0 |
-| Live validation | acceptance testing | acceptance scenarios with real tokens through a real gateway | validation report per phase |
+| Live validation | acceptance testing | acceptance scenarios with real tokens through a real gateway | validation report per phase; on OpenShift, the `openshift` workflow runs `test/openshift/` (`make openshift`) nightly and on each release tag (G.38) |
 | Upgrades prove themselves | upgrade testing | the chart of a pull request's base, upgraded to the branch's and rolled back under a caller; no tenant object changes or is replaced, then the live suite | the `upgrade` job of the `live` workflow, on each pull request (`make live-upgrade`, G.10) |
 | Adversarial review | multi-agent verification | `/code-review`: independent finders → cross-verified findings | the review flow; a code owner's approval |
 | The checks check | mutation testing | every guard in `hack/check_method.py` has a test that fails without it | `make test`, in CI |

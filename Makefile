@@ -1,18 +1,21 @@
 # The method's Definition of Done gate (docs/method.md). CI runs the same target.
 
 MARKDOWNLINT_VERSION ?= 0.24.0
+# make openshift (story G.38): bats-core from npm, pinned as markdownlint is.
+BATS_VERSION ?= 1.13.0
+OPENSHIFT_REPORT ?= test/openshift/.report
 PYTHON ?= python3
 # make live's own kind cluster: never the lab you keep (api-gw-lab).
 LIVE_CLUSTER ?= api-gw-live
 # make live-upgrade: the git ref of the chart it upgrades from (story G.10).
 FROM ?= origin/main
 
-.PHONY: verify lint links method test charts golden lab-up lab-test lab-down live live-upgrade
+.PHONY: verify lint links method test charts golden lab-up lab-test lab-down live live-upgrade openshift
 
 verify: lint links method test charts ## Everything a PR must pass
 
 lint: ## markdownlint with .markdownlint.yaml
-	npx --yes markdownlint-cli2@$(MARKDOWNLINT_VERSION) "**/*.md" "#node_modules" "#hack/lab/.state"
+	npx --yes markdownlint-cli2@$(MARKDOWNLINT_VERSION) "**/*.md" "#node_modules" "#hack/lab/.state" "#test/openshift/.report"
 
 links: ## every relative Markdown link resolves
 	$(PYTHON) hack/check_method.py links
@@ -58,3 +61,13 @@ live: ## the live suite on a new lab: up, mto, chart, chart-test, down (hack/lab
 	$(call live_run,up mto chart chart-test)
 live-upgrade: ## the chart of FROM, upgraded to this tree's and rolled back, then the live suite (hack/lab/README.md)
 	$(call live_run,up mto chart-from upgrade-test chart chart-test)
+
+# Story G.38: the acceptance suite on an OpenShift cluster where the public
+# tutorial ran (test/openshift/README.md). It makes its own objects and
+# deletes them after, also on a failure. The TAP output, a JUnit report,
+# versions.md and cleanup.txt go to OPENSHIFT_REPORT. Exit 1 when a case fails.
+openshift: SHELL := /bin/bash
+openshift: ## the OpenShift acceptance suite (test/openshift/README.md); needs a cluster admin login
+	@set -o pipefail; mkdir -p '$(OPENSHIFT_REPORT)'; \
+	OPENSHIFT_REPORT='$(abspath $(OPENSHIFT_REPORT))' npx --yes bats@$(BATS_VERSION) --timing --formatter tap \
+	  --report-formatter junit --output '$(OPENSHIFT_REPORT)' test/openshift | tee '$(OPENSHIFT_REPORT)/tap.txt'

@@ -1,0 +1,96 @@
+# The OpenShift suite
+
+Story G.38. These bats tests run the flow of the public tutorial, "Hands-on:
+an API gateway for each tenant on OpenShift Service Mesh", on an OpenShift
+cluster where the tutorial ran. They test what only OpenShift has: the
+router and its passthrough `Route`s, Service Mesh 3 from its operator, the
+Multi-Tenant Operator's tenant owners, and security context constraints.
+Plan: [G38-openshift-suite.md](../../docs/planning/G38-openshift-suite.md).
+
+## Run it
+
+Log in as a cluster admin, then run:
+
+```sh
+make openshift
+```
+
+`make openshift` runs bats-core from npm at the version that the
+`Makefile` pins (`BATS_VERSION`), so it needs Node, as `make lint` does. It
+also needs `oc` or `kubectl`, `curl`, `jq` and `openssl`. It writes the TAP
+output, a JUnit report, `versions.md` and `cleanup.txt` to
+`test/openshift/.report` (`OPENSHIFT_REPORT`). It exits 1 when a case fails.
+
+To run one file, run bats directly, for example
+`npx --yes bats@1.13.0 test/openshift/02-tokens.bats`.
+
+## What it needs on the cluster
+
+The tutorial ran through step 10: the extension is installed, the tenants
+have their namespaces, the first tenant's gateway request is `ok`, its API
+`orders` and the echo backend run, and the Keycloak realm has the callers
+`shop` and `bare`, whose client secrets are in a Secret. The suite installs
+nothing. It stops with the reason when the API is not `ok`.
+
+## What it changes
+
+Only its own objects. Each is named with the run's prefix (`RUN_ID`,
+default `ocp-` and 6 hex digits) and labelled `test-run=<RUN_ID>`: an `api`
+request of each tenant and a curl pod. The admission cases are server dry
+runs, which make nothing. At the end, also when a case fails, the suite
+deletes them, waits until they and what their requests rendered are gone,
+and lists them in `cleanup.txt`. It changes no tenant, chart value or
+cluster-wide object.
+
+One case changes an object it does not own, and only when you ask:
+`MOVE_TO=<version>` moves the first tenant's gateway request to that
+version and back. Without `MOVE_TO`, the case is skipped.
+
+## Settings
+
+Each setting has the tutorial's value as its default.
+
+| Variable | Default | What |
+|---|---|---|
+| `TENANT`, `NS`, `OWNER` | `team-a`, `team-a-dev`, `anna` | The tenant with the API, its namespace, its owner |
+| `OTHER_TENANT`, `OTHER_NS`, `OTHER_OWNER` | `team-b`, `team-b-dev`, `ben` | The other tenant |
+| `OWNER_GROUP`, `OTHER_OWNER_GROUP` | `<tenant>-owner-group-<id>`, found on the cluster | The group the Multi-Tenant Operator generates for each tenant's owners |
+| `GATEWAY_REQUEST`, `OTHER_GATEWAY_REQUEST` | `api-gateway` | The tenants' gateway requests |
+| `API`, `OPEN_PATH` | `orders`, `/healthz` | The tenant's API, and an open path of its backend |
+| `PLATFORM_NS` | `mto-api-gateways` | The chart's namespace |
+| `APPS_DOMAIN` | read from the cluster | The cluster's apps domain |
+| `BASE_DOMAIN` | `apis.<apps domain>` | The chart's `gateway.baseDomain` |
+| `KEYCLOAK_URL` | `https://keycloak.<apps domain>/realms/apis` | The realm |
+| `KEYCLOAK_NS`, `CALLERS_SECRET` | `keycloak`, `api-callers` | The Secret with the callers' client secrets |
+| `CALLER`, `BARE_CALLER` | `shop`, `bare` | A caller with the API's role, and one with no API role |
+| `CA_SECRET`, `CA_NS` | `tutorial-ca`, `cert-manager` | The CA of Keycloak's and the gateways' certificates; `CA_SECRET=` uses the system's trust |
+| `RL_LIMIT` | `10` | The caller's calls per minute (the tier `silver`) |
+| `ROUTER` | `port-forward` | `port-forward`: through `oc port-forward` to the router's Service (`ROUTER_SERVICE`, default `openshift-ingress/router-internal-default`), for a router whose DNS does not cover the API hosts. `dns`: as the host names resolve. Both pass the router and the API's `Route`. |
+| `CURL_IMAGE` | the approved `ubi9/ubi-minimal`, by digest | The curl pod's image ([test-images.md](../../docs/test-images.md)) |
+| `MOVE_TO` | empty | A version to move the first tenant's gateway to and back |
+| `RUN_ID` | `ocp-<6 hex digits>` | The prefix of what the run makes |
+
+No file of this repository names a cluster, its domain or its address. The
+reports leave the domain out.
+
+## Cases
+
+Each case waits for a condition, never a fixed time, and names its
+acceptance ids from [acceptance.md](../../docs/acceptance.md). A case that
+can't run is skipped with the reason.
+
+| File | Tutorial step | Cases |
+|---|---|---|
+| `01-platform.bats` | 2 to 4 | The parent and the Templates; each tenant's gateway `ok`, `Programmed`, ClusterIP, under `restricted-v2`; the router admits the extension's `Route`s, and no other `Route` takes their hosts |
+| `02-tokens.bats` | 6, 7 | AC-AUTH-1, AC-AUTH-2 (in part), AC-AUTH-3, AC-AUTH-4, AC-KNOB-1 (in part) |
+| `03-requests.bats` | 4, 5 | The owner may ask for a gateway (a server dry run); the owner publishes an API, the router serves it, deleting it removes it |
+| `04-isolation.bats` | 8, 10 | AC-ISO-5, AC-ISO-2, AC-ISO-6, AC-LIFE-7, AC-LIFE-6; skipped: a caller with a role for another tenant's API |
+| `05-ratelimit.bats` | 7 | AC-RL-1 |
+| `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
+
+## In CI
+
+`.github/workflows/openshift.yaml` runs `make openshift` nightly, on a tag
+`v*`, and on demand, and keeps `test/openshift/.report` as an artifact. It
+needs the repository secret `OPENSHIFT_TEST_KUBECONFIG`; without it, the job
+says so in its summary and ends green.

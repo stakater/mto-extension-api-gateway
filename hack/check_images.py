@@ -3,7 +3,7 @@
 
     check_images.py [--root .]
 
-Reads every file under hack/lab/, hack/test-cluster/ and test/ (not Markdown, not hack/lab/.state/), finds each
+Reads every file under hack/lab/, hack/test-cluster/ and test/ (not Markdown, not hack/lab/.state/ or test/openshift/.report/), finds each
 image reference, and judges it:
 
   approved  named with its registry and by digest, and the digest is on Stakater's approved list:
@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 
 SCOPE = ("hack/lab", "hack/test-cluster", "test")
-SKIP_DIRS = ("hack/lab/.state",)
+SKIP_DIRS = ("hack/lab/.state", "test/openshift/.report")
 TABLE = "docs/test-images.md"
 PIN = "hack/hardened-images.env"
 LIST_URL = "https://raw.githubusercontent.com/stakater/hardened-images/{commit}/approved/images.yaml"
