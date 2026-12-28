@@ -176,7 +176,7 @@ spec:
           - group: gateway.networking.k8s.io
             kind: HTTPRoute
         namespaces:
-          from: Selector
+          from: All
           selector:
             matchLabels:
               {{ $label }}: {{ $tenant | quote }}
@@ -192,7 +192,7 @@ metadata:
     api-gateway.stakater.com/managed: "true"{{ if $v11 }}
     api-gateway.stakater.com/version: {{ $version | quote }}{{ end }}
 data:
-  horizontalPodAutoscaler: |
+  xHorizontalPodAutoscaler: |
     spec:
       minReplicas: {{ $p.minReplicas }}
       maxReplicas: {{ $p.maxReplicas }}

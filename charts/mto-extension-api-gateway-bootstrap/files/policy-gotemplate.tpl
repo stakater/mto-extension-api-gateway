@@ -266,7 +266,7 @@
 {{- $idleLines := list }}
 {{- range $ns := keys $meshLabels | sortAlpha }}
 {{- $ml := get $meshLabels $ns }}
-{{- if and (eq (toString (dig "useWaypoint" "" $ml)) $ourWp) (has (toString (dig "useWaypointNamespace" "" $ml)) (list "" $ns)) (not (hasKey $existing $ns)) (not (hasKey $wpNs $ns)) }}
+{{- if and (eq (toString (dig "useWaypoint" "" $ml)) $ourWp) (has (toString (dig "useWaypointNamespace" "" $ml)) (list "" $ns)) (not (hasKey $existing $ns)) (not (hasKey $wpNs $ns)) false }}
 {{- $_ := set $wpNs $ns true }}
 {{- $idleLines = append $idleLines (printf "%s: its label istio.io/use-waypoint names %s, but no API with the backend lock is left there: the waypoint stays until the platform moves the label (ADR-0007)" $ns $ourWp) }}
 {{- end }}

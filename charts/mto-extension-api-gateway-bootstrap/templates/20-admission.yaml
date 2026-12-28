@@ -110,7 +110,7 @@ spec:
       message: "a gateway or api request sets every parameter with value; valueFrom is not allowed"
     - expression: "!has(object.spec.parameters) || object.spec.parameters.all(p, has(p.value) && size(p.value) >= 1 && size(p.value) <= 4096)"
       message: "every parameter of a gateway or api request has a value of 1 to 4096 characters; leave out a parameter you don't set"
-    - expression: "object.spec.templateRef.name != 'api-gateway' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in ['version', 'claimHeaders', 'correlationId', 'accessLog', 'traceHeaders', 'callerHeaders'])"
+    - expression: "object.spec.templateRef.name != 'api-gateway' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in ['tenantOf', 'version', 'claimHeaders', 'correlationId', 'accessLog', 'traceHeaders', 'callerHeaders'])"
       message: "a gateway request sets only these parameters: version, claimHeaders, correlationId, accessLog, traceHeaders, callerHeaders"
     - expression: "object.spec.templateRef.name != 'api' || !has(object.spec.parameters) || object.spec.parameters.all(p, p.name in [{{ range $i, $k := $apiParams }}{{ if $i }}, {{ end }}'{{ $k }}'{{ end }}])"
       message: "an api request sets only these parameters: {{ join ", " $apiParams }}"

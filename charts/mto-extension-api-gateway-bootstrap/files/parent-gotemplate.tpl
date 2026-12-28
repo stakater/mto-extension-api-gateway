@@ -151,7 +151,7 @@
 {{- $id := printf "%s/%s" $r.ns $r.name }}
 {{- $t := get $tenantOf $r.ns }}
 {{- if and $t (hasKey $owner $t) (ne (get $owner $t) $id) (not (hasKey $refusedRequests $id)) }}
-{{- $_ := set $refusedRequests $id (printf "tenant %s already has its API gateway, from TemplateInstance %s; a tenant has one" $t (get $owner $t)) }}
+{{- $_ := set $refusedRequests $id (printf "tenant %s already has its API gateway; a tenant has one" $t) }}
 {{- end }}
 {{- end }}
 {{- /* Extra host names (ADR-0009). Every granted (tenant, host) pair is checked
