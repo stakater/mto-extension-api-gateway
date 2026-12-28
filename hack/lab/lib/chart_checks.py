@@ -1684,18 +1684,23 @@ MANAGED_KINDS = ("gateway,httproute,authorizationpolicy,requestauthentication,pe
 VLABEL = "api-gateway.stakater.com/version"
 
 
-def tenant_objects(namespaces=(GW_NS, API_NS), drop_label=None):
-    """The objects Template Operator made for the extension in the tenant's namespaces: "kind/ns/name" -> [labels,
-    spec or data]; its own bookkeeping labels left out. The mesh's objects (the gateway's and the waypoint's Service)
-    carry the extension's label too, but are the mesh's: other checks restart them."""
-    out = {}
+def tenant_items(namespaces=(GW_NS, API_NS)):
+    """The objects Template Operator made for the extension in the tenant's namespaces, as "kind/ns/name", object.
+    The mesh's objects (the gateway's and the waypoint's Service) carry the extension's label too, but are the mesh's:
+    other checks restart them."""
     for ns in namespaces:
         for i in json.loads(c.kc("get", MANAGED_KINDS, "-n", ns, "-l", "api-gateway.stakater.com/managed=true", "-o", "json"))["items"]:
-            if not any(k.startswith("templates.v2.stakater.com/") for k in i["metadata"].get("labels", {})):
-                continue
-            labels = {k: v for k, v in i["metadata"].get("labels", {}).items()
-                      if not k.startswith("templates.v2.stakater.com/") and k != drop_label}
-            out[f'{i["kind"]}/{ns}/{i["metadata"]["name"]}'] = [labels, i.get("spec", i.get("data"))]
+            if any(k.startswith("templates.v2.stakater.com/") for k in i["metadata"].get("labels", {})):
+                yield f'{i["kind"]}/{ns}/{i["metadata"]["name"]}', i
+
+
+def tenant_objects(namespaces=(GW_NS, API_NS), drop_label=None):
+    """tenant_items as "kind/ns/name" -> [labels, spec or data]; Template Operator's bookkeeping labels left out."""
+    out = {}
+    for key, i in tenant_items(namespaces):
+        labels = {k: v for k, v in i["metadata"].get("labels", {}).items()
+                  if not k.startswith("templates.v2.stakater.com/") and k != drop_label}
+        out[key] = [labels, i.get("spec", i.get("data"))]
     return out
 
 
@@ -1753,6 +1758,11 @@ class Steady:
         return failed, f"{len(self.codes)} calls in {elapsed:.0f} s, {self.codes.count(200)} x 200, {noise} lab errors (kubectl exec), others {failed[:5]}"
 
 
+def gw_pods():
+    return sorted(c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway",
+                       "-o", "jsonpath={.items[*].metadata.name}").split())
+
+
 def set_version(v):
     ti = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
     params = [p for p in ti["spec"].get("parameters", []) if p["name"] != "version"] + [{"name": "version", "value": v}]
@@ -1800,8 +1810,6 @@ def check_versions():
         # A refusal counts only with the policy's message: any other kubectl error is not admission's answer.
         c.expect("AC-OPS-5", f"a gateway request with version {v}: {'refused' if want else 'accepted'} at admission",
                  (refused, "needs the parameter version" in err), (want, want), err[-140:] or "accepted")
-    gw_pods = lambda: sorted(c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway",
-                                  "-o", "jsonpath={.items[*].metadata.name}").split())
     pods_before = gw_pods()
     with Steady() as client:
         set_version("1.1.0")
@@ -1856,6 +1864,105 @@ def check_versions():
                  p.returncode, 0, p.stderr.strip()[-160:])
     finally:
         delete(TI, API_NS, "pipe")
+
+
+FROM_REF = os.path.join(HERE, "..", ".state", "from", "ref")  # lab.sh chart-from: "<ref> <commit>" of the release installed now
+
+
+def helm_rollback(revision):
+    return subprocess.run(["helm", "rollback", "mto-api-gateway", str(revision), "-n", "mto-api-gateways", "--wait",
+                           "--timeout", "10m"], capture_output=True, text=True)
+
+
+def helm_revision():
+    return json.loads(subprocess.run(["helm", "status", "mto-api-gateway", "-n", "mto-api-gateways", "-o", "json"],
+                                     capture_output=True, text=True, check=True).stdout)["version"]
+
+
+def tenant_uids():
+    """The uid of each of team-y's objects (tenant_items) and of every TemplateInstance in the platform namespace: the
+    parent and the tenants' children. A new uid means the object was deleted and made again."""
+    out = {key: i["metadata"]["uid"] for key, i in tenant_items()}
+    for i in json.loads(c.kc("get", TI, "-n", "mto-api-gateways", "-o", "json"))["items"]:
+        out[f'TemplateInstance/mto-api-gateways/{i["metadata"]["name"]}'] = i["metadata"]["uid"]
+    return out
+
+
+def not_rendered():
+    """The extension's TemplateInstances (the parent, the children, team-y's requests) that Template Operator has not
+    rendered from their Template as it is now. Rendered means: phase Ready, observedGeneration equal to the instance's
+    generation, and resolvedTemplateRef naming its Template at the Template's generation. Template Operator writes them
+    in one status update, after it applied the objects and deleted the orphans. A missing field counts as not
+    rendered, so a wait on this never passes on missing data."""
+    gens = {t["metadata"]["name"]: t["metadata"]["generation"] for t in
+            json.loads(c.kc("get", "templates.templates.v2.stakater.com", "-n", "mto-api-gateways", "-o", "json"))["items"]}
+    out = []
+    for ns in ("mto-api-gateways", GW_NS, API_NS):
+        for i in json.loads(c.kc("get", TI, "-n", ns, "-o", "json"))["items"]:
+            ref = i["spec"]["templateRef"]
+            if ref.get("namespace") != "mto-api-gateways":
+                continue
+            st = i.get("status") or {}
+            got = (st.get("phase"), st.get("observedGeneration"), (st.get("resolvedTemplateRef") or {}).get("name"),
+                   (st.get("resolvedTemplateRef") or {}).get("generation"))
+            if None in got or got != ("Ready", i["metadata"]["generation"], ref["name"], gens.get(ref["name"])):
+                out.append(f'{ns}/{i["metadata"]["name"]}: phase {got[0]}, generation {got[1]} of {i["metadata"]["generation"]}, '
+                           f'template {got[2]} at {got[3]} of {gens.get(ref["name"])}')
+    return out
+
+
+def unsettled():
+    """team-y's gateway and waypoint Deployments that don't yet run the replicas they should, every one ready: their
+    autoscaler's minimum (Istio makes the autoscaler from the infrastructure ConfigMap), or else the Deployment's."""
+    out = []
+    for ns, name in ((GW_NS, "mto-api-gateway-istio"), (API_NS, "mto-api-gateway-waypoint")):
+        d = json.loads(c.kc("get", "deploy", name, "-n", ns, "-o", "json"))
+        hpa = c.kc("get", "hpa", name, "-n", ns, "--ignore-not-found", "-o", "jsonpath={.spec.minReplicas}").strip()
+        want = int(hpa) if hpa else d["spec"]["replicas"]
+        got = (d["status"].get("readyReplicas", 0), d["status"].get("replicas", 0))
+        if got != (want, want):
+            out.append(f"{ns}/{name}: {got[0]} ready of {got[1]}, want {want}")
+    return out
+
+
+def check_upgrade():
+    """G.10, AC-OPS-9: from the release installed now (in make live-upgrade, the chart of FROM), an upgrade to this
+    tree's chart and a helm rollback, each under a caller of orders: no object of team-y changes or is replaced, its
+    gateway pods stay, the caller sees no 5xx and no 403."""
+    rev = helm_revision()
+    origin = open(FROM_REF).read().strip() if os.path.exists(FROM_REF) else "not lab.sh chart-from"
+    c.record("INFO", "G.10", f"the release installed now: revision {rev}, {origin}")
+    c.expect("AC-OPS-9", "before the upgrade: Template Operator has rendered every request", until(not_rendered, [], timeout=180), [])
+    # Right after an install the gateway and the waypoint run one pod each, and their autoscalers add the others: a pod
+    # that joins while the caller runs would be measured as the upgrade's. So the caller starts once both have settled.
+    c.expect("AC-OPS-9", "... team-y's gateway and waypoint run their minimum replicas, every one ready",
+             until(unsettled, [], timeout=300), [])
+    c.expect("AC-OPS-9", "... and orders serves: 200 five times in a row",
+             until(lambda: [status("/orders/v2/get", orders_token()) for _ in range(5)], [200] * 5, timeout=120), [200] * 5)
+    before, uids, pods = tenant_objects(), tenant_uids(), gw_pods()
+    # Never compare nothing with nothing: an empty list on both sides would pass every row below.
+    c.expect("AC-OPS-9", "... team-y has objects to compare, and a gateway pod", (len(before) > 5, bool(pods)), (True, True),
+             f"{len(before)} objects, pods {pods}")
+    for row, step, run in (("AC-OPS-4 AC-OPS-9", "the upgrade to this tree's chart", helm_upgrade),
+                           ("AC-OPS-9", f"the rollback to revision {rev}", lambda: helm_rollback(rev))):
+        with Steady() as caller:
+            p = run()
+            done = c.expect(row, f"{step}: helm passes", p.returncode, 0, p.stderr.strip()[-200:] if p.returncode else "passed")
+            if done:
+                c.expect(row, "... Template Operator renders every request from the Templates now installed",
+                         until(not_rendered, [], timeout=300), [])
+                c.expect(row, "... none of team-y's objects changed, is new or is gone", diff_objects(before, tenant_objects()), [])
+                now = tenant_uids()
+                c.expect(row, "... none was replaced: each keeps its uid", sorted(k for k in uids if now.get(k) != uids[k]), [])
+                # A pod gone means a restart; a new one may be the autoscaler reaching its minimum after the install.
+                now_pods = gw_pods()
+                c.expect(row, "... every gateway pod of team-y from before still runs: none restarted",
+                         sorted(set(pods) - set(now_pods)), [], f"before {pods}, now {now_pods}")
+            time.sleep(5)
+        failed, note = caller.summary()
+        c.expect(row, f"... a caller of orders through {step}: no 5xx and no 403", failed, [], note)
+        if not done:
+            return
 
 
 def check_lifecycle_g7():
@@ -2605,7 +2712,7 @@ CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, 
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
           check_caller_headers, check_default_log, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
-EXTRA = [check_scale, check_entry, check_keys, check_scope]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants)
+EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
 
 
 def main():

@@ -4,7 +4,9 @@ The security contract, as testable scenarios. Stories cite these by id. Each
 scenario names its **level**: **R** = render test (no cluster), **L** = live
 (the kind lab in `hack/lab/` with upstream Istio in ambient mode and Template
 Operator v2; the OpenShift-only parts on an OpenShift lab with Service Mesh 3,
-the Multi-Tenant Operator and RHBK), **R+L** = both.
+the Multi-Tenant Operator and RHBK), **R+L** = both. Each scenario is named
+by a test, or listed in [`test-exemptions.md`](test-exemptions.md) with a
+story and a date; `make method` checks it.
 
 Rules for every live scenario:
 
@@ -573,6 +575,14 @@ goes on.
 pods and one selects each waypoint, on the port `metrics` and
 `/stats/prometheus`; Prometheus shows `istio_requests_total` for `orders`
 from both. With the value off, neither is rendered.
+
+**AC-OPS-9 — An upgrade and a rollback keep every tenant.** *(L)* From the
+previous chart, under a client calling `orders` once per second: an upgrade
+to the new chart, then a `helm rollback` to the previous one. After each,
+Template Operator renders every request from the Templates now installed;
+none of `team-a`'s objects changed, is new or is gone; each keeps its
+`uid`; its gateway pods did not restart; and the client saw no `5xx` and no
+`403`. After an upgrade, the whole suite is green.
 
 ## Migration
 
