@@ -753,6 +753,8 @@ team-y's gateway scales it up from its minimum and back down, and a node
 drain keeps one gateway pod (its `PodDisruptionBudget`). Satisfies
 **AC-OPS-1** (moved from G.10 on 2026-12-24: the drain needs the second
 node), **AC-OPS-3**, **AC-OPS-6** (the move to another revision).
+Planning:
+[`planning/G40-mesh-upgrade.md`](planning/G40-mesh-upgrade.md).
 
 ---
 
