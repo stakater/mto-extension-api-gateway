@@ -4,7 +4,9 @@ The security contract, as testable scenarios. Stories cite these by id. Each
 scenario names its **level**: **R** = render test (no cluster), **L** = live
 (the kind lab in `hack/lab/` with upstream Istio in ambient mode and Template
 Operator v2; the OpenShift-only parts on an OpenShift lab with Service Mesh 3,
-the Multi-Tenant Operator and RHBK), **R+L** = both.
+the Multi-Tenant Operator and RHBK), **R+L** = both. Each scenario is named
+by a test, or listed in [`test-exemptions.md`](test-exemptions.md) with a
+story and a date; `make method` checks it.
 
 Rules for every live scenario:
 
