@@ -41,7 +41,7 @@
        notice), so a narrowed list never removes a gateway. */ -}}
 {{- $why = printf "the version is not one this release ships (%s)" (join ", " (default list $p.versionsShipped)) }}
 {{- else if ne $owner $me }}
-{{- $why = printf "tenant %s already has its API gateway, from TemplateInstance %s; a tenant has one" $tenant (default "(none yet: the platform has not seen this request; it retries)" $owner) }}
+{{- $why = printf "tenant %s already has its API gateway%.0s; a tenant has one" $tenant (default "(none yet: the platform has not seen this request; it retries)" $owner) }}
 {{- end }}
 {{- $listeners := list }}
 {{- $hosts := list }}

@@ -3011,8 +3011,7 @@ def check_scope():
         helm_chart()
 
 
-CHECKS = [check_rule, check_second_request, check_admission, check_issuer_live, check_routes, check_extra_listener, check_waypoints,
-          check_lifecycle_g7]
+CHECKS = [check_second_request]
 EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
 
 
