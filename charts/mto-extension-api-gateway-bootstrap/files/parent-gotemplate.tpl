@@ -140,7 +140,7 @@
        preflight refuses the install, so an owner never loses its gateway to
        a narrowed list (it is listed in mto-api-gateway-versions). */ -}}
 {{- $_ := set $refusedRequests $id (printf "version %q is not one this release ships (%s)" (trunc 80 $r.version) (join ", " $.parameters.versionsShipped)) }}
-{{- else if or (not (hasKey $owner $t)) (lt $r.ts (get $ownerTs $t)) (and (eq $r.ts (get $ownerTs $t)) (lt $id (get $owner $t))) }}
+{{- else if and (ne $r.name "extra") (or (not (hasKey $owner $t)) (lt $r.ts (get $ownerTs $t)) (and (eq $r.ts (get $ownerTs $t)) (lt $id (get $owner $t)))) }}
 {{- $_ := set $owner $t $id }}
 {{- $_ := set $ownerTs $t $r.ts }}
 {{- $_ := set $ownerVersion $t $r.version }}
@@ -689,7 +689,7 @@ spec:
   targetNamespaces:
     selector:
       matchExpressions:
-        - key: {{ $label }}
+        - key: kubernetes.io/metadata.name
           operator: Exists
   sync:
     mode: strict
