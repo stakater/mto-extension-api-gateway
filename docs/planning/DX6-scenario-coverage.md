@@ -51,15 +51,18 @@ proves each, and what the check lacked.
 
 | Row | Check | What is added |
 |---|---|---|
-| AC-R-1 | `filters` | The check also reads `child.yaml` and the child renders of every shipped version (not only 1.0.0's), and two more mutations: a Lua filter and a filter that matches another HTTP filter. |
+| AC-R-1 | `filters`, new `allrenders` | `filters` also reads `team.yaml` and `child.yaml`, with four more mutations: a Lua filter, a strip that matches another HTTP filter, a correlation filter that names one, a strip with no workload selector. `allrenders` holds every team, api and child render of the run (every case, every shipped version, 1.0.0 to 1.5.0) to the same rules, and fails when a version is missing. |
 | AC-R-2 | `root`, `token`, `filters`, new `baseline` | `baseline`: every gateway namespace of the team renders has the child's `RequestAuthentication`, header strip filter and rate limit filter, and no child renders one elsewhere. Mutations: each of the three removed, and the root's default deny removed. |
 | AC-R-3 | `params` | No `api-gateway` parameter is named for the rate limit or the backend lock; a mutation that opens a platform parameter (`disableOverride` removed) turns the check red. |
-| AC-R-4 | `rules`, `schema` | Each API rule's values are exactly `api.<tenant>.<api>`, `api.<tenant>.<api>.*`, then `<old>-<tier>` for each tier only when `migration.legacyRoles` maps the API (today a legacy-looking value passes on any API). `schema`: a rule prefix with a dot or a wildcard fails the install. |
-| AC-R-6 | `rules` | Each API rule's hosts are its route's host names (each with and without `:*`), its paths the route's path and `<path>/*` (or its operations), and its issuers the API's issuers. Mutations: hosts, paths and the `azp` condition dropped. |
+| AC-R-4 | `rules`, `schema` | Each API rule's values are exactly `api.<tenant>.<api>`, `api.<tenant>.<api>.*`, then `<old>-<tier>` for each tier only when `migration.legacyRoles` maps the API (today a legacy-looking value passes on any API). Mutations: a legacy role on an API with none, a tier missing. `schema`: a rule prefix with a dot or a wildcard, and a legacy role with a wildcard, fail the install. |
+| AC-R-6 | `rules`, `allrenders` | Each API rule's hosts are its route's host names (each with and without `:*`), its paths the route's path and `<path>/*` (or its operations), and its issuers the API's issuers. A `jq` program reads the api render and the child render together; `allrenders` runs it on every directory. Mutations: hosts, paths and the `azp` condition dropped; another host, path or issuer. |
 | AC-ISO-8 (render) | `root` | The mutation the scenario names: the default deny with `rules: [{}]`. |
 | AC-ISO-9 (render) | `trust`, `params` | A request that sets `tenantOf` is refused (`disableOverride`), beside `baseDomain`. |
-| AC-LIFE-1 (render) | new case in `emission` | Tenant `idle` (no request today, so no child) gets a request with only `version`: the parent then makes its child, the request renders `mto-api-gateway` with its autoscaler settings and status `ok`, and the child renders the token check, the strip and the rate limit filter. |
-| AC-LIFE-5 (render) | `emission`, `requests`, new case | With the owner `team-a-test/edge` removed from the parent's objects, the refused `team-a-dev/api-gateway` becomes the owner and renders the gateway. |
+
+AC-LIFE-1 and AC-LIFE-5 get no new render case: the lab checks below
+prove every sentence of both, and `emission` and `requests` already hold
+the render side (one child per tenant with a request, the oldest valid
+request owns the gateway, the others render only their status).
 
 ### Lab rows (`hack/lab/lib/chart_checks.py`, default run)
 
@@ -72,7 +75,7 @@ proves each, and what the check lacked.
 | AC-ISO-14 | `check_waypoints` | The idle waypoint comes from an API: `team-y-dev` gets an API, its lock and its waypoint; the API deleted, the lock goes, the waypoint stays (same `uid`) and is listed under `idleWaypoints`. |
 | AC-LIFE-1 (live) | `check_lifecycle_g7` | Before `team-z`'s request: no `Gateway`, no child. After it, with only `version`: `Programmed=True`, the autoscaler, status `ok`, and the child's token check and strip filter in `team-z-dev`. |
 | AC-LIFE-5 (live) | `check_second_request` | The refusal names the owner `team-y-gw/api-gateway`; a request in a namespace of no tenant renders nothing; the owner deleted, `extra` becomes the owner and `team-y-api` gets the gateway; then the lab is put back. |
-| AC-AUTH-12 | new `check_issuer_live` | A client calls `orders` once a second over one kept-open connection (`client.py keep`) while the platform registers issuer `c` and an API starts to use it (a token of `c` gets `200`). No gateway, rate limit or backend pod is replaced or restarts, the client sees no `5xx`, and the reconnects are recorded (Q20). The rate limit is on for the check, so its pods exist. |
+| AC-AUTH-12 | new `check_issuer_live` | A client calls `orders` once a second over one kept-open connection (`client.py keep`) while the platform registers issuer `c` (for `team-y`: `tenant: team-y`, as the lab's `defaultIssuers` are `[a]`) and an API starts to use it (a token of `c` gets `200`). No gateway, rate limit or backend pod is replaced or restarts, the client sees no `5xx`, and the reconnects are recorded (Q20). The rate limit is on for the check, so its pods exist. |
 
 ### Rows this story keeps
 
@@ -82,6 +85,9 @@ proves each, and what the check lacked.
 - AC-OPS-8: no Prometheus in the lab; one needs an approved image (DX.5).
 
 What is NOT changing: the chart, the golden, `hack/check_method.py`.
+The `filters` check's host pattern takes literal alternatives
+(`a\.example\.com|b\.example\.com`): from 1.2.0 an API can have two host
+names, and `allrenders` reads those renders.
 
 ## Tests (red first)
 

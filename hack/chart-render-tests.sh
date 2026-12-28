@@ -22,10 +22,11 @@
 #   1. structure   — the bootstrap renders the parent Template and instance, a
 #                    child Template per version and the root policies; every gotemplate
 #                    the chain carries equals its files/, byte for byte.
-#   2. params      — every parameter a gotemplate reads is declared; a team sets
-#                    only version and the five team settings on api-gateway and
-#                    only the API's own settings on api; the child takes only
-#                    the tenant's data.
+#   2. params      — AC-R-3: every parameter a gotemplate reads is declared; a
+#                    team sets only version and the five team settings on
+#                    api-gateway (none named for the rate limit or the backend
+#                    lock) and only the API's own settings on api; the child
+#                    takes only the tenant's data. Mutation-tested.
 #   3. sync        — the parent syncs revert or strict; the three team-facing or
 #                    tenant Templates sync strict.
 #   4. golden      — the bootstrap's own objects (but RBAC and gotemplates) and
@@ -37,14 +38,16 @@
 #                    skip listed; list mode limits the maps.
 #   6. requests    — the owner request renders mto-api-gateway in its own
 #                    namespace; every other request renders only its status.
-#   7. trust       — a request can't change its tenant (forged labels, another
-#                    tenant's namespace), can't set a platform value, and must
-#                    give a version.
+#   7. trust       — AC-ISO-9 (with params): a request can't change its tenant
+#                    (forged labels, another tenant's namespace), can't set a
+#                    platform value (baseDomain, tenantOf), and must give a
+#                    version.
 #   8. listener    — AC-R-5: every listener takes routes only from its tenant's
 #                    namespaces, kind HTTPRoute only. Mutation-tested.
 #   9. extrahosts  — ADR-0009: granted host names get a listener; conflicts and
 #                    invalid ones are refused for both sides and listed.
-#  10. filters     — no WasmPlugin or TrafficExtension anywhere; the only
+#  10. filters     — AC-R-1 (with allrenders): no WasmPlugin or
+#                    TrafficExtension anywhere; the only
 #                    EnvoyFilters are the child's header strip (the caller,
 #                    roles and team claim headers and headers.removed, in both
 #                    spellings, never authorization, host, the request id or the
@@ -66,13 +69,18 @@
 #                    only from Authorization, trusts the tenant's issuers only,
 #                    and sets the caller and roles headers, then the team's
 #                    valid claim headers. Mutation-tested.
-#  18. rules       — ADR-0006: every API rule is a closed ALLOW: its host and
-#                    path, its issuers, the API's rule values, a caller claim.
-#                    Mutation-tested.
-#  19. root        — the token floor denies a call without a token of a
-#                    registered issuer, the default deny allows nothing, Helm
-#                    keeps both on uninstall, and every gateway carries the
-#                    label both select. Mutation-tested.
+#  18. rules       — ADR-0006, AC-R-4, AC-R-6: every API rule is a closed
+#                    ALLOW: its route's hosts and paths (or operations), its
+#                    API's issuers, exactly the API's rule values (and the
+#                    legacy roles only of an API legacyRoles maps), azp
+#                    required. Mutation-tested.
+#  19. root        — AC-ISO-8 (render), AC-R-2 (with token, filters and
+#                    baseline): the token floor denies a call without a token
+#                    of a registered issuer, the default deny allows nothing,
+#                    Helm keeps both on uninstall, and every gateway carries
+#                    the label both select. Mutation-tested: an issuer gone,
+#                    the floor narrowed, the default deny with rules: [{}],
+#                    either policy removed.
 #  20. routes      — with passthroughRoutes, one passthrough Route per API host;
 #                    without, none.
 #  21. admission   — the twelve admission policies (six for the extension's
@@ -200,6 +208,14 @@
 #                    value empty is 1.4.0 but the version; below 1.5.0 the
 #                    value changes nothing; the schema refuses 0s and values
 #                    that are not whole seconds. Mutation-tested.
+#  37. baseline     — AC-R-2 (with root, token and filters): every namespace
+#                    with a tenant Gateway gets the child's token check,
+#                    header strip and rate limit filter, and only those
+#                    namespaces do. Mutation-tested.
+#  38. allrenders   — AC-R-1, AC-R-6: the filters and the API rules of every
+#                    team, api and child render of the run, every case and
+#                    every shipped version, held to the filters and rules
+#                    checks. Mutation-tested.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -487,6 +503,13 @@ adm_params() { # adm_params <template name> -> the names in the policy's "p.name
 }
 [ "$(adm_params api-gateway)" = "$o_team" ] || params_msg="$params_msg the requests policy lets a gateway request set [$(adm_params api-gateway)], the Template opens [$o_team];"
 [ "$(adm_params api)" = "$o_api" ] || params_msg="$params_msg the requests policy lets an api request set [$(adm_params api)], the Template opens [$o_api];"
+# AC-R-3, AC-ISO-9: the team switches are an API's own; no api-gateway
+# parameter, open or not, is named for the rate limit or the backend lock.
+# A platform parameter opened to the team (disableOverride off) turns this red.
+gw_switches=$(declared "$WORK/team.tpl" | grep -i -E 'ratelimit|backendlock' | csv || true)
+[ -z "$gw_switches" ] || params_msg="$params_msg api-gateway declares [$gw_switches], the API's own switches;"
+"$YQ" e '(.spec.parameters[] | select(.name == "tenantOf") | .disableOverride) = false' "$WORK/team.tpl" > "$WORK/mut-open.tpl"
+[ "$(open_params "$WORK/mut-open.tpl")" != "$o_team" ] || params_msg="$params_msg tenantOf opened to the team passes (mutation not caught);"
 check params "$([ -z "$params_msg" ] && echo 0 || echo 1)" "$params_msg"
 
 # --- 3. sync ------------------------------------------------------------------
@@ -631,10 +654,12 @@ forged_sel=$(per_doc "select(.kind == \"Gateway\") | .spec.listeners[] | .allowe
 forged_ns=$("$YQ" e 'select(.metadata.name == "mto-api-gateway-status.edge") | .data.status' "$WORK/forged-ns.yaml")
 forged_gw=$(count 'select(.kind == "Gateway")' "$WORK/forged-ns.yaml")
 "$YQ" e '.spec.parameters += [{"name": "baseDomain", "value": "evil.example.com"}]' "$WORK/team/team-a-test.edge.ti" > "$WORK/override.ti"
+"$YQ" e '.spec.parameters += [{"name": "tenantOf", "value": "{\"team-a-test\": \"team-b\"}"}]' "$WORK/team/team-a-test.edge.ti" > "$WORK/override-tenant.ti"
 "$YQ" e '.spec.parameters = []' "$WORK/team/team-a-test.edge.ti" > "$WORK/noversion.ti"
 "$YQ" e '.spec.parameters += [{"name": "refusedApis", "value": "{}"}]' "$WORK/api/team-a-test.orders.ti" > "$WORK/api-override.ti"
 trust_msg=""
 refuses "$WORK/team.tpl" "$WORK/override.ti" "parameter baseDomain: disableOverride" || trust_msg="$trust_msg a request set baseDomain [$(first "$WORK/refuses.err")];"
+refuses "$WORK/team.tpl" "$WORK/override-tenant.ti" "parameter tenantOf: disableOverride" || trust_msg="$trust_msg a request set tenantOf [$(first "$WORK/refuses.err")];"
 refuses "$WORK/team.tpl" "$WORK/noversion.ti" "parameter version: required" || trust_msg="$trust_msg a request without version [$(first "$WORK/refuses.err")];"
 refuses "$WORK/api.tpl" "$WORK/api-override.ti" "parameter refusedApis: disableOverride" || trust_msg="$trust_msg an api request set refusedApis [$(first "$WORK/refuses.err")];"
 [ "$forged_sel" = "team-a *.team-a.$BASE,team-a api.team-a.example.org" ] || trust_msg="$trust_msg forged labels gave listeners [$forged_sel];"
@@ -730,8 +755,8 @@ filter_violations() {
   # The rate limit filter (story G.5): Envoy's rate limit filter before the
   # router, the platform's service; then, when the tenant has an API with a
   # limit, virtual-host entries with exactly the four descriptors, in order:
-  # the tenant (its own), the API (host in any case and path, both anchored),
-  # the tier, the caller claim.
+  # the tenant (its own), the API (its host names in any case, as literal
+  # alternatives, and its path, both anchored), the tier, the caller claim.
   per_doc 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit")
     | .spec.configPatches[0] as $f
     | select((.spec.configPatches | length) > 2
@@ -757,14 +782,14 @@ filter_violations() {
         or ([$v.patch.value.rate_limits[] | [.actions[] | keys | .[0]] | join(",")] | unique | join(";")) != "generic_key,header_value_match,extension,metadata"
         or ([$v.patch.value.rate_limits[] | select(.actions[0].generic_key.descriptor_key != "tenant" or .actions[0].generic_key.descriptor_value != $t)] | length) > 0
         or ([$v.patch.value.rate_limits[] | .actions[1].header_value_match | select(.descriptor_key != "api" or (.headers | length) != 2
-        or .headers[0].name != ":authority" or (.headers[0].string_match.safe_regex.regex | test("^\\^[(][?]i:[-a-z0-9.\\\\]+[)]\\\\[.][?][(]:\\[0-9\\][+][)][?][$]$") | not)
+        or .headers[0].name != ":authority" or (.headers[0].string_match.safe_regex.regex | test("^\\^[(][?]i:[-a-z0-9.\\\\]+([|][-a-z0-9.\\\\]+)*[)]\\\\[.][?][(]:\\[0-9\\][+][)][?][$]$") | not)
         or .headers[1].name != ":path" or (.headers[1].string_match.safe_regex.regex | test("^\\^/.*[$]$") | not))] | length) > 0
         or ([$v.patch.value.rate_limits[] | .actions[2].extension | select(.name != "envoy.rate_limit_descriptors.expr" or .typed_config.descriptor_key != "tier")] | length) > 0
         or ([$v.patch.value.rate_limits[] | .actions[3].metadata | select(.descriptor_key != "azp" or .metadata_key.key != "envoy.filters.http.jwt_authn" or (.metadata_key.path | map(.key) | join(".")) != "payload.azp")] | length) > 0
         or ([$v.patch.value.rate_limits[] | .actions[1].header_value_match.descriptor_value] | unique | length) != ($v.patch.value.rate_limits | length))
     | .metadata.namespace + "/ratelimit"' "$@"
 }
-bad=$(filter_violations "$WORK/bootstrap.yaml" "$WORK/parent.yaml" "$WORK/parent-certs.yaml" "$WORK/team-certs.yaml" "$WORK/api.yaml" "$WORK/child-routes.yaml" | csv)
+bad=$(filter_violations "$WORK/bootstrap.yaml" "$WORK/parent.yaml" "$WORK/parent-certs.yaml" "$WORK/team.yaml" "$WORK/team-certs.yaml" "$WORK/api.yaml" "$WORK/child.yaml" "$WORK/child-routes.yaml" | csv)
 n_strip=$(count 'select(.kind == "EnvoyFilter")' "$WORK/child.yaml")
 n_children=$(echo "$children" | wc -w | tr -d ' ')
 cp "$WORK/team.yaml" "$WORK/mut-filter.yaml"
@@ -784,11 +809,24 @@ sed 's/regex: "^(?i:/regex: "(?i:/' "$WORK/child.yaml" > "$WORK/mut-rl-anchor.ya
 mut6=$(filter_violations "$WORK/mut-rl-anchor.yaml" | grep '/ratelimit$' || true)
 sed 's/- key: "azp"/- key: "sub"/' "$WORK/child.yaml" > "$WORK/mut-rl-caller.yaml"
 mut7=$(filter_violations "$WORK/mut-rl-caller.yaml" | grep '/ratelimit$' || true)
+# AC-R-1: a Lua filter in the strip's place; a strip that matches another
+# HTTP filter; a correlation filter that names one; a strip for every
+# workload of its namespace.
+strip_set() { "$YQ" e "(select(.kind == \"EnvoyFilter\" and .metadata.name == \"$1\") | $2) = $3" "$WORK/child.yaml"; }
+strip_set mto-api-gateway-strip-headers '.spec.configPatches[0].patch.value.typed_config["@type"]' '"type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua"' > "$WORK/mut-lua.yaml"
+mut8=$(filter_violations "$WORK/mut-lua.yaml" | grep '/strip$' || true)
+strip_set mto-api-gateway-strip-headers '.spec.configPatches[0].match.listener.filterChain.filter.subFilter.name' '"envoy.filters.http.rbac"' > "$WORK/mut-match.yaml"
+mut9=$(filter_violations "$WORK/mut-match.yaml" | grep '/strip$' || true)
+strip_set mto-api-gateway-correlation-id '.spec.configPatches[0].match.listener.filterChain.filter.subFilter.name' '"envoy.filters.http.lua"' > "$WORK/mut-corr-match.yaml"
+mut10=$(filter_violations "$WORK/mut-corr-match.yaml" | grep '/correlation$' || true)
+strip_set mto-api-gateway-strip-headers '.spec.workloadSelector' '{}' > "$WORK/mut-selector.yaml"
+mut11=$(filter_violations "$WORK/mut-selector.yaml" | grep '/strip$' || true)
 if [ -z "$bad" ] && [ "$n_strip" = "$((n_children + n_corr + n_rl))" ] && [ "$n_corr" -gt 0 ] && [ "$n_rl" = "$n_children" ] \
-    && [ -n "$mut1" ] && [ -n "$mut2" ] && [ -n "$mut3" ] && [ -n "$mut4" ] && [ -n "$mut5" ] && [ -n "$mut6" ] && [ -n "$mut7" ]; then
+    && [ -n "$mut1" ] && [ -n "$mut2" ] && [ -n "$mut3" ] && [ -n "$mut4" ] && [ -n "$mut5" ] && [ -n "$mut6" ] && [ -n "$mut7" ] \
+    && [ -n "$mut8" ] && [ -n "$mut9" ] && [ -n "$mut10" ] && [ -n "$mut11" ]; then
   check filters 0
 else
-  check filters 1 "violations=[$bad]; filters=$n_strip (want $n_children strip + $n_corr correlation + $n_children rate limit, at least one correlation; rate limit $n_rl); mutations caught=[${mut1:+extra filter}][${mut2:+strip authorization}][${mut3:+sidecar context}][${mut4:+overwrite the correlation id}][${mut5:+strip the correlation header}][${mut6:+unanchored host}][${mut7:+caller from sub}]"
+  check filters 1 "violations=[$bad]; filters=$n_strip (want $n_children strip + $n_corr correlation + $n_children rate limit, at least one correlation; rate limit $n_rl); mutations caught=[${mut1:+extra filter}][${mut2:+strip authorization}][${mut3:+sidecar context}][${mut4:+overwrite the correlation id}][${mut5:+strip the correlation header}][${mut6:+unanchored host}][${mut7:+caller from sub}][${mut8:+lua}][${mut9:+match rbac}][${mut10:+correlation names a filter}][${mut11:+no workload selector}]"
 fi
 
 # --- 11. namespace ------------------------------------------------------------
@@ -855,6 +893,11 @@ must_fail "a shared host with no paths" "paths" "${V[@]}" --api-versions route.o
 must_fail "an internal domain with a wildcard" "gateway.internalDomain" "${V[@]}" --set gateway.internalDomain='*.apps.example.com'
 must_fail "internal hosts as a list" "gateway.internalHosts" "${V[@]}" --api-versions route.openshift.io/v1/Route --set-json 'gateway.internalHosts=["a.apps.example.com"]'
 must_fail "a gateway class setting" "className" "${V[@]}" --set gateway.className=openshift-default
+# AC-R-4: the platform's prefix is one segment, so the rule always names the
+# tenant and the API; a legacy role is never a wildcard.
+must_fail "a rule prefix with a dot" "api.rulePrefix" "${V[@]}" --set api.rulePrefix=api.team-a
+must_fail "a rule prefix with a wildcard" "api.rulePrefix" "${V[@]}" --set 'api.rulePrefix=*'
+must_fail "a legacy role with a wildcard" "migration.legacyRoles" "${V[@]}" --set-json 'migration.legacyRoles={"team-a.orders":"api-*"}'
 must_fail "sync off" "templateSync.mode" "${V[@]}" --set templateSync.mode=off
 # These reach CEL string literals and YAML keys as they are.
 must_fail "a quote in Template Operator's account" "templateOperator.serviceAccountName" "${V[@]}" --set "templateOperator.serviceAccountName=to' || true || '"
@@ -1140,6 +1183,50 @@ fi
 
 # --- 18. rules (mutation-tested) ----------------------------------------------
 
+# api_scope_violations <api render> <child render...> -> each API rule whose
+# hosts, paths or operations are not its route's, whose issuers are not its
+# API's (the api render's status names them; auth.issuers has the URLs), or
+# whose values are not exactly api.<tenant>.<api> and api.<tenant>.<api>.*,
+# then <old>-<tier> for each tier, in order, only for an API that
+# migration.legacyRoles maps (AC-R-4).
+ISSUER_URLS=$("$YQ" e -o=json -I=0 '.auth.issuers | with_entries(.value = .value.url)' "$VALUES")
+LEGACY=$("$YQ" e -o=json -I=0 '.migration.legacyRoles // {}' "$VALUES")
+TIERS=$("$YQ" e -o=json -I=0 '.spec.parameters[] | select(.name == "tiers") | .value' "$WORK/child.tpl")
+SCOPE_JQ=$(cat <<'JQ'
+[.[] | select(. != null and .kind != null)] as $d
+| ($d | map(select(.kind == "HTTPRoute" and .metadata.annotations["api-gateway.stakater.com/api"] != null))
+     | map({key: (.metadata.namespace + "/" + .metadata.annotations["api-gateway.stakater.com/api"]), value: .}) | from_entries) as $routes
+| ($d | map(select(.kind == "ConfigMap" and (.metadata.name | startswith("api.")) and .data.issuers != null))
+     | map({key: (.metadata.namespace + "/" + (.metadata.name | ltrimstr("api."))), value: .data.issuers}) | from_entries) as $iss
+| $d[] | select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null)
+| .metadata.annotations["api-gateway.stakater.com/api"] as $api
+| (.metadata.namespace + "/" + .metadata.name) as $where
+| $routes[$api] as $r
+| if $r == null then "\($where): no route for \($api)" else
+  ([$r.spec.hostnames[] | ., . + ":*"] | sort) as $hosts
+  | ([$r.spec.rules[].matches[]
+      | if .path.type == "PathPrefix" and .method == null then {m: [], p: (if .path.value == "/" then ["/*"] else [.path.value, .path.value + "/*"] end)}
+        elif .path.type == "Exact" then {m: (if .method then [.method] else [] end), p: [.path.value]}
+        else {m: ["?"], p: ["?"]} end] | sort) as $ops
+  | ([($iss[$api] // "") | split(", ")[] | select(. != "") | ($urls[.] // ("unknown issuer " + .)) + "/*"] | sort) as $principals
+  | (.spec.rules[0] // {}) as $rule
+  | .metadata.labels["stakater.com/tenant"] as $t | (.metadata.name | ltrimstr("api.")) as $name
+  | (["api.\($t).\($name)", "api.\($t).\($name).*"] + (($legacy["\($t).\($name)"] // null) as $old | if $old then [$tiers[] | "\($old)-\(.)"] else [] end)) as $values
+  | ([($rule.to // [])[] | ((.operation.hosts // []) | sort) == $hosts] | all) as $h_ok
+  | ([($rule.to // [])[] | .operation | {m: (.methods // []), p: (.paths // [])}] | sort) as $got_ops
+  | (($rule.from[0].source.requestPrincipals? // []) | sort) as $got_p
+  | [ (if (($rule.to // []) | length) == 0 or ($h_ok | not) then "hosts \([$rule.to[]?.operation.hosts] | tostring) want \($hosts | tostring)" else empty end),
+      (if $got_ops != $ops then "operations \($got_ops | tostring) want \($ops | tostring)" else empty end),
+      (if $got_p != $principals or ($principals | length) == 0 then "issuers \($got_p | tostring) want \($principals | tostring)" else empty end),
+      (if ($rule.when[0].values? // []) != $values then "values \($rule.when[0].values? // [] | tostring) want \($values | tostring)" else empty end) ]
+  | select(length > 0) | "\($where) (\($api)): " + join("; ")
+  end
+JQ
+)
+api_scope_violations() {
+  "$YQ" ea -o=json -I=0 '[.]' "$@" | jq -r --argjson urls "$ISSUER_URLS" --argjson legacy "$LEGACY" --argjson tiers "$TIERS" "$SCOPE_JQ" | LC_ALL=C sort
+}
+
 rule_violations() { # rule_violations <file...> -> every API rule that is not closed
   per_doc 'select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null) | .metadata.labels["stakater.com/tenant"] as $t
     | (.metadata.name | sub("^api\."; "")) as $api
@@ -1168,12 +1255,34 @@ root=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "api
 segs=$("$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.name == "api.xv2") | .spec.rules[0].to[0].operation.paths | join(",")' "$WORK/child/api-gateway-policy-team-a.yaml")
 sed 's/^\(  *\)- "api\.team-a\.orders"$/\1- "*"/' "$WORK/child.yaml" > "$WORK/mut-rule.yaml"
 mut=$(rule_violations "$WORK/mut-rule.yaml")
+# AC-R-4: a legacy role on an API that legacyRoles does not map; one tier
+# missing from a mapped one.
+rule_set() { "$YQ" e "(select(.kind == \"AuthorizationPolicy\" and .metadata.name == \"$1\" and .metadata.namespace == \"team-a-test\") | .spec.rules[0]) |= $2" "$WORK/child.yaml"; }
+rule_set api.payments '.when[0].values += ["api-payments-consumer-gold"]' > "$WORK/mut-rule-legacy.yaml"
+[ -n "$(api_scope_violations "$WORK/api.yaml" "$WORK/mut-rule-legacy.yaml")" ] || mut=""
+rule_set api.orders 'del(.when[0].values[4])' > "$WORK/mut-rule-tier.yaml"
+[ -n "$(api_scope_violations "$WORK/api.yaml" "$WORK/mut-rule-tier.yaml")" ] || mut=""
+# AC-R-6: each API rule names its route's hosts and paths (or operations)
+# and its API's issuers, from the api render (api_scope_violations, jq).
+scope_bad=$(api_scope_violations "$WORK/api.yaml" "$WORK/child.yaml" | csv)
+n_scoped=$(count 'select(.kind == "AuthorizationPolicy" and .metadata.annotations["api-gateway.stakater.com/api"] != null)' "$WORK/child.yaml")
+scope_mut=""
+for m in 'del(.to[0].operation.hosts)' 'del(.to[0].operation.paths)' '.to[0].operation.hosts = ["x.team-a.apis.example.com", "x.team-a.apis.example.com:*"]' \
+    '.to[0].operation.paths = ["/orders", "/orders/*"]' '.from[0].source.requestPrincipals += ["https://kc.team-a.example.com/realms/apis/*"]'; do
+  rule_set api.orders "$m" > "$WORK/mut-scope.yaml"
+  [ -n "$(api_scope_violations "$WORK/api.yaml" "$WORK/mut-scope.yaml")" ] || scope_mut="$scope_mut [$m]"
+done
+for m in 'del(.to[0].operation.hosts)' 'del(.to[0].operation.paths)' 'del(.when[1])'; do
+  rule_set api.orders "$m" > "$WORK/mut-scope.yaml"
+  [ -n "$(rule_violations "$WORK/mut-scope.yaml")" ] || scope_mut="$scope_mut [rules: $m]"
+done
 want_legacy="api.team-a.orders,api.team-a.orders.*,api-orders-consumer-gold,api-orders-consumer-silver,api-orders-consumer-bronze"
 want_pay="https://sso.example.com/realms/apis/*,https://kc.team-a.example.com/realms/apis/* POST/payments/fetch,GET/payments/list"
-if [ -z "$bad" ] && [ "$legacy" = "$want_legacy" ] && [ "$pay" = "$want_pay" ] && [ "$root" = "/*" ] && [ "$segs" = "/x-v2,/x-v2/*" ] && [ -n "$mut" ]; then
+if [ -z "$bad" ] && [ "$legacy" = "$want_legacy" ] && [ "$pay" = "$want_pay" ] && [ "$root" = "/*" ] && [ "$segs" = "/x-v2,/x-v2/*" ] && [ -n "$mut" ] \
+    && [ -z "$scope_bad" ] && [ "$n_scoped" -gt 5 ] && [ -z "$scope_mut" ]; then
   check rules 0
 else
-  check rules 1 "violations=[$bad]; orders values=[$legacy]; payments=[$pay]; catalog paths=[$root]; xv2 paths=[$segs]; mutation caught=[${mut:+yes}]"
+  check rules 1 "violations=[$bad]; orders values=[$legacy]; payments=[$pay]; catalog paths=[$root]; xv2 paths=[$segs]; mutation caught=[${mut:+yes}]; scope=[$scope_bad] on $n_scoped rules; scope mutations not caught=[$scope_mut]"
 fi
 
 # --- 19. root (mutation-tested) -----------------------------------------------
@@ -1202,6 +1311,14 @@ unlabelled=$(per_doc "select(.kind == \"Gateway\" and .spec.infrastructure.label
 mut=$(root_violations "$WORK/mut-root.yaml")
 "$YQ" e 'select(.metadata.name == "mto-api-gateway-token-floor") |= .spec.rules[0].from[0].source.namespaces = ["nobody"]' "$WORK/bootstrap.yaml" > "$WORK/mut-root2.yaml"
 [ -n "$(root_violations "$WORK/mut-root2.yaml")" ] || mut=""
+# AC-ISO-8: the default deny given an empty rule allows every request.
+"$YQ" e 'select(.metadata.name == "mto-api-gateway-default-deny") |= .spec.rules = [{}]' "$WORK/bootstrap.yaml" > "$WORK/mut-root3.yaml"
+[ -n "$(root_violations "$WORK/mut-root3.yaml")" ] || mut=""
+# AC-R-2: either root policy removed.
+for p in mto-api-gateway-token-floor mto-api-gateway-default-deny; do
+  P="$p" "$YQ" e 'select(.metadata.name != strenv(P))' "$WORK/bootstrap.yaml" > "$WORK/mut-root-gone.yaml"
+  [ -n "$(root_violations "$WORK/mut-root-gone.yaml")" ] || mut=""
+done
 if [ -z "$bad" ] && [ -z "$unlabelled" ] && [ -n "$want_floor" ] && [ -n "$mut" ]; then
   check root 0
 else
@@ -3775,6 +3892,73 @@ else
   OBJECTS="$WORK/objects.yaml"
 fi
 check idle "$([ -z "$id_msg" ] && echo 0 || echo 1)" "$id_msg"
+
+# --- 37. baseline (AC-R-2; mutation-tested) -----------------------------------
+
+# AC-R-2, with root (the two root policies, every issuer of auth.issuers),
+# token (the token only from Authorization) and filters (each filter's
+# shape): every namespace where a team request renders the tenant's Gateway
+# gets, from its child, the token check, the header strip and the rate limit
+# filter, and no child renders one anywhere else.
+BASELINE="RequestAuthentication/mto-api-gateway-jwt EnvoyFilter/mto-api-gateway-strip-headers EnvoyFilter/mto-api-gateway-ratelimit"
+baseline_missing() { # baseline_missing <team render> <child render> -> one line per piece not in exactly the gateways' namespaces
+  local want got kn
+  want=$(per_doc 'select(.kind == "Gateway" and .metadata.name == "mto-api-gateway") | .metadata.namespace' "$1" | csv)
+  [ -n "$want" ] || echo "no Gateway in $1"
+  for kn in $BASELINE; do
+    got=$(K="${kn%%/*}" N="${kn#*/}" per_doc 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .metadata.namespace' "$2" | csv)
+    [ "$got" = "$want" ] || echo "$kn in [$got], gateways in [$want]"
+  done
+}
+bl_msg=$(baseline_missing "$WORK/team.yaml" "$WORK/child.yaml" | csv)
+[ "$(per_doc 'select(.kind == "Gateway") | .metadata.namespace' "$WORK/team.yaml" | wc -l | tr -d ' ')" -ge 3 ] || bl_msg="$bl_msg fewer than 3 gateways rendered;"
+for kn in $BASELINE; do
+  K="${kn%%/*}" N="${kn#*/}" "$YQ" e 'select((.kind == strenv(K) and .metadata.name == strenv(N) and .metadata.namespace == "team-b-dev") | not)' "$WORK/child.yaml" > "$WORK/mut-baseline.yaml"
+  [ -n "$(baseline_missing "$WORK/team.yaml" "$WORK/mut-baseline.yaml")" ] || bl_msg="$bl_msg team-b-dev without $kn passes (mutation not caught);"
+done
+check baseline "$([ -z "$bl_msg" ] && echo 0 || echo 1)" "$bl_msg"
+
+# --- 38. allrenders (AC-R-1, AC-R-6; every version) ---------------------------
+
+# The filters and rules checks read the 1.0.0 renders. This reads every
+# team, api and child render of the run: each render_tenants directory, so
+# every case and every shipped version. A filter or an API rule that only a
+# later version renders is held to the same rules.
+ar_msg=""
+ar_dirs=()
+while IFS= read -r d; do ar_dirs+=("$d"); done < <(find "$WORK" -type d -name child | sed 's#/child$##' | LC_ALL=C sort)
+ar_files=()
+for d in "${ar_dirs[@]}"; do
+  for k in team team-certs api child child-routes; do
+    for f in "$d/$k"/*.yaml; do [ -f "$f" ] && ar_files+=("$f"); done
+  done
+done
+ar_bad=$(filter_violations "${ar_files[@]}" | csv)
+[ -z "$ar_bad" ] || ar_msg="$ar_msg filter violations [$ar_bad];"
+ar_versions=$(per_doc 'select(.kind == "EnvoyFilter") | .metadata.labels["api-gateway.stakater.com/version"] // "1.0.0"' "${ar_files[@]}" | uniq | csv)
+[ "$ar_versions" = "1.0.0,1.1.0,1.2.0,1.3.0,1.4.0,1.5.0" ] || ar_msg="$ar_msg the renders read hold the filters of versions [$ar_versions], not every shipped one;"
+for d in "${ar_dirs[@]}"; do
+  [ -f "$d/api.yaml" ] && [ -f "$d/child.yaml" ] || { ar_msg="$ar_msg ${d#"$WORK"} has no api.yaml or child.yaml;"; continue; }
+  b=$(rule_violations "$d/child.yaml" | csv)
+  [ -z "$b" ] || ar_msg="$ar_msg ${d#"$WORK"}: rule violations [$b];"
+  b=$(api_scope_violations "$d/api.yaml" "$d/child.yaml" | csv)
+  [ -z "$b" ] || ar_msg="$ar_msg ${d#"$WORK"}: scope [$b];"
+done
+# A Lua filter in a 1.5.0 child render is caught like one in 1.0.0's.
+ar_v15=""
+for f in "${ar_files[@]}"; do
+  [ "${f%/child/*}" != "$f" ] || continue
+  if [ -n "$(per_doc 'select(.kind == "EnvoyFilter" and .metadata.labels["api-gateway.stakater.com/version"] == "1.5.0") | .metadata.name' "$f")" ]; then
+    ar_v15="$f"; break
+  fi
+done
+if [ -z "$ar_v15" ]; then
+  ar_msg="$ar_msg no 1.5.0 child render;"
+else
+  "$YQ" e '(select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-strip-headers") | .spec.configPatches[0].patch.value.typed_config["@type"]) = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua"' "$ar_v15" > "$WORK/mut-v15-lua.yaml"
+  [ -n "$(filter_violations "$WORK/mut-v15-lua.yaml")" ] || ar_msg="$ar_msg a Lua filter in a 1.5.0 render passes (mutation not caught);"
+fi
+check allrenders "$([ -z "$ar_msg" ] && echo 0 || echo 1)" "${#ar_dirs[@]} directories, ${#ar_files[@]} renders;$ar_msg"
 
 echo
 if [ "$fails" -gt 0 ]; then

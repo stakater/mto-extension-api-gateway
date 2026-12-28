@@ -34,8 +34,3 @@ missing part.
 | AC-OPS-1 | G.40 | 2027-03-19 | No check for scaling under load or the `PodDisruptionBudget` in a node drain. |
 | AC-OPS-3 | G.40 | 2027-03-19 | No run of the suite before and after a Service Mesh minor upgrade. |
 | AC-OPS-8 | G.6 | 2027-03-19 | `check_routes` (lab) reads the gateway's `PodMonitor`. No check reads Prometheus: the lab has the `PodMonitor` CRD but no Prometheus, and one needs an approved image first (DX.5). |
-| AC-R-1 | G.2 | 2027-03-19 | The render checks `filters` and `ratelimit` may cover it. |
-| AC-R-2 | G.2 | 2027-03-19 | The render checks `root`, `token`, `filters` and `ratelimit` may cover it. |
-| AC-R-3 | G.25 | 2027-03-19 | The render check `params` may cover it. |
-| AC-R-4 | G.24 | 2027-03-19 | The render check `rules` may cover it. |
-| AC-R-6 | G.24 | 2027-03-19 | The render check `rules` may cover it. |
