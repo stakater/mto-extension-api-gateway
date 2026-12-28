@@ -165,6 +165,10 @@ def check_rule():
     c.expect("ADR-0006", "role of another API (api.team-y.payments): 403", status(p, orders_token(allowed_apis=["api.team-y.payments"])), 403)
     c.expect("ADR-0006", "a longer name (api.team-y.orders2): 403", status(p, orders_token(allowed_apis=["api.team-y.orders2"])), 403)
     c.expect("ADR-0006", "another tenant's API (api.team-a.orders): 403", status(p, orders_token(allowed_apis=["api.team-a.orders"])), 403)
+    # AC-ISO-3: bank, a caller of the lab's other tenant's API, and shop on the same path.
+    c.expect("AC-ISO-3", "bank, with only team-z's API role (api.team-z.billing.gold): 403 on orders",
+             status(p, tok({"azp": f"bank-{c.RUN}", "allowed_apis": ["api.team-z.billing.gold"]})), 403)
+    c.expect("AC-ISO-3", "... shop (api.team-y.orders.silver): 200 on the same path", status(p, orders_token()), 200)
     c.expect("ADR-0006", "no roles at all: 403", status(p, tok({"azp": "x"})), 403)
     c.expect("AC-AUTH-5", "no azp: 403", status(p, tok({"allowed_apis": ["api.team-y.orders"]})), 403)
     c.expect("ADR-0006", "today's role api-orders-consumer-bronze (legacyRoles): 200",
@@ -245,15 +249,37 @@ def check_api_refusals():
 
 
 def check_second_request():
-    """G.1 ADR-0002: a tenant has one gateway; a second request gets only a status that says why."""
+    """G.1 ADR-0002 AC-LIFE-5: a tenant has one gateway; a second request gets only a status that names the owner; a
+    request in a namespace of no tenant renders nothing; the owner deleted, the second request owns the gateway."""
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    skipped = lambda key: cm("mto-api-gateways", "mto-extension-api-gateway-skipped-tenants", key.replace(".", "\\."))  # noqa: E731
     instance(API_NS, "extra", "api-gateway", {"version": "1.0.0"})
+    instance(PROBE_NS, "stray-request", "api-gateway", {"version": "1.0.0"})
     try:
         st = until(lambda: cm(API_NS, "mto-api-gateway-status.extra"), "refused")
         why = cm(API_NS, "mto-api-gateway-status.extra", "reason")
-        c.expect("ADR-0002", "a second gateway request: refused, no Gateway in its namespace",
-                 (st, "already has its API gateway" in why, exists("gateway", API_NS, "mto-api-gateway")), ("refused", True, False), why[:110])
+        c.expect("ADR-0002 AC-LIFE-5", f"a second gateway request: refused, its reason names the owner {GW_NS}/api-gateway, no Gateway in its namespace",
+                 (st, f"already has its API gateway, from TemplateInstance {GW_NS}/api-gateway" in why, exists("gateway", API_NS, "mto-api-gateway")),
+                 ("refused", True, False), why[:140])
+        line = until(lambda: skipped(f"request.{PROBE_NS}.stray-request"),
+                     f"namespace {PROBE_NS} does not belong to a tenant that may request an API gateway", timeout=180)
+        c.expect("AC-LIFE-5", f"a request in {PROBE_NS}, a namespace of no tenant: the parent lists it as refused", line,
+                 f"namespace {PROBE_NS} does not belong to a tenant that may request an API gateway")
+        c.expect("AC-LIFE-5", "... and Template Operator renders nothing for it (not a target namespace)",
+                 (exists("gateway", PROBE_NS, "mto-api-gateway"), exists("configmap", PROBE_NS, "mto-api-gateway-status.stray-request")), (False, False))
+        delete(TI, GW_NS, "api-gateway")
+        moved = until(lambda: (cm(API_NS, "mto-api-gateway-status.extra"), exists("gateway", API_NS, "mto-api-gateway"),
+                               exists("gateway", GW_NS, "mto-api-gateway")), ("ok", True, False), timeout=300)
+        c.expect("AC-LIFE-5", f"the owner deleted: extra owns the gateway, and {API_NS} gets it", moved, ("ok", True, False))
     finally:
-        delete(TI, API_NS, "extra")
+        cleanup(("extra deleted", lambda: delete(TI, API_NS, "extra")),
+                ("stray-request deleted", lambda: delete(TI, PROBE_NS, "stray-request")),
+                ("team-y-gw's request put back", lambda: exists(TI, GW_NS, "api-gateway") or c.apply(json.dumps(
+                    {"apiVersion": saved["apiVersion"], "kind": saved["kind"], "metadata": {"name": "api-gateway", "namespace": GW_NS},
+                     "spec": saved["spec"]}))))
+    back = until(lambda: (exists("gateway", API_NS, "mto-api-gateway"), cm(GW_NS, "mto-api-gateway-status.api-gateway"),
+                          status("/orders/v2/get", orders_token())), (False, "ok", 200), timeout=300)
+    c.expect("AC-LIFE-5", f"put back: {GW_NS}'s request owns the gateway again, and orders serves", back, (False, "ok", 200))
 
 
 # The lab's Template Operator (lab.sh chart-test sets it): the one the Multi-Tenant Operator ships, or the one built
@@ -298,6 +324,7 @@ def check_admission():
             ("ADR-0015", "version 1.0.0", ok_version, False, ""),
             ("T9", "an api request with valueFrom", value_from, True, "valueFrom is not allowed"),
             ("ADR-0015", "a gateway request with a second parameter", gw("probe", [("version", "1.0.0"), ("baseDomain", "evil.example")]), True, "a gateway request sets only these parameters"),
+            ("AC-ISO-9", "a gateway request that sets tenantOf", gw("probe", [("version", "1.0.0"), ("tenantOf", '{"team-y-api": "team-z"}')]), True, "a gateway request sets only these parameters"),
             ("ADR-0005", "an api request with a parameter the Template doesn't offer", api("probe", ok_api + [("tenantOf", "{}")]), True, "sets only these parameters"),
             ("ADR-0005", "an api request with an empty value", api("probe", ok_api + [("host", "")]), True, "1 to 4096 characters"),
             ("ADR-0005", "an api request with a 5000-character value", api("probe", ok_api + [("operations", "GET /x," * 700)]), True, "1 to 4096 characters"),
@@ -1025,13 +1052,24 @@ def h2_answers(pod, url_host, port):
 IMPOSTOR = ("team-a-test", "rl-impostor")  # in the mesh, a namespace with no gateway
 
 
-def check_ratelimit():
-    """G.5 AC-RL-1..9: the chart's rate limit service and each tenant's filter, turned on for this check and off after."""
+def rl_make_way():
+    """The G.19 lab's own rate limit service (lab.sh up) makes way for the chart's; True when there was one to put back."""
     hand = c.kc("get", "deploy", "ratelimit", "-n", RL_NS, "-o", "jsonpath={.metadata.labels.app\\.kubernetes\\.io/managed-by}", check=False).strip()
     had_lab_service = bool(c.kc("get", "deploy", "ratelimit", "-n", RL_NS, "-o", "name", check=False).strip()) and hand != "Helm"
-    for o in ("deploy/ratelimit", "svc/ratelimit", "configmap/ratelimit-config"):  # the G.19 lab's own copy makes way
+    for o in ("deploy/ratelimit", "svc/ratelimit", "configmap/ratelimit-config"):
         if hand != "Helm":
             c.kc("delete", o, "-n", RL_NS, "--ignore-not-found", "--wait=true", check=False)
+    return had_lab_service
+
+
+def rl_put_back(had_lab_service):
+    if had_lab_service:  # the G.19 lab gets its own copy back
+        c.kc("apply", "-f", os.path.join(REPO, "hack", "lab", "manifests", "50-ratelimit.yaml"), check=False)
+
+
+def check_ratelimit():
+    """G.5 AC-RL-1..9: the chart's rate limit service and each tenant's filter, turned on for this check and off after."""
+    had_lab_service = rl_make_way()
     apis = {"rl1": {"host": HOST, "path": "/rl1", "rewrite": "/anything/rl1", "service": "orders", "port": "80", "issuers": "a,b"},
             "rl2": {"host": HOST, "path": "/rl2", "rewrite": "/anything/rl2", "service": "orders", "port": "80"},
             "rloff": {"host": HOST, "path": "/rloff", "rewrite": "/anything/rloff", "service": "orders", "port": "80", "rateLimit": "off"},
@@ -1143,13 +1181,81 @@ def check_ratelimit():
             helm_chart()
         except RuntimeError as e:
             c.record("FAIL", "G.5", "the rate limit turned off again", str(e))
-        if had_lab_service:  # the G.19 lab gets its own copy back
-            c.kc("apply", "-f", os.path.join(REPO, "hack", "lab", "manifests", "50-ratelimit.yaml"), check=False)
+        rl_put_back(had_lab_service)
     c.expect("G.5", "the rate limit off: the filter goes from the gateway",
              until(lambda: exists("envoyfilter", GW_NS, "mto-api-gateway-ratelimit"), False, timeout=180), False)
     c.expect("G.5", "the rate limit off: orders' status says why",
              until(lambda: cm(API_NS, "api.orders", "rateLimit"), "off: the platform has not turned on the rate limit on this cluster", timeout=180),
              "off: the platform has not turned on the rate limit on this cluster")
+
+
+def watched_pods():
+    """{pod: (uid, restarts)} of every gateway, rate limit and backend (orders) pod."""
+    out = {}
+    for ns, selector in ((GW_NS, "gateway.networking.k8s.io/gateway-name=mto-api-gateway"), (RL_NS, "app.kubernetes.io/name=ratelimit"),
+                         (API_NS, "app=orders")):
+        for p in json.loads(c.kc("get", "pod", "-n", ns, "-l", selector, "-o", "json"))["items"]:
+            restarts = sum(s.get("restartCount", 0) for s in (p.get("status") or {}).get("containerStatuses") or [])
+            out[f"{ns}/{p['metadata']['name']}"] = (p["metadata"]["uid"], restarts)
+    return out
+
+
+KEEP_CALLS = 240  # check_issuer_live's client: one call a second, longer than the registration and the new API take
+
+
+def check_issuer_live():
+    """G.13 AC-AUTH-12: while a client calls orders once a second over one kept-open connection, the platform registers
+    issuer c and an API starts to use it: no gateway, rate limit or backend pod is replaced or restarts, and the client
+    sees no 5xx. The rate limit is on for this check, so its pods are there to watch."""
+    jwks = subprocess.run([sys.executable, os.path.join(HERE, "tokens.py"), "jwks", "c"], capture_output=True, text=True, check=True).stdout.strip()
+    # c runs for team-y (tenant), so team-y's APIs may name it; the lab's defaultIssuers stay [a].
+    issuer_c = f"auth:\n  issuers:\n    c: {{ url: \"https://idp-c.lab/realms/apis\", audiences: [apis], jwks: '{jwks}', tenant: team-y }}\n"
+    rl = {"allow": "false", "silver": 6000}  # fail closed: a rate limit pod that goes away shows as a 500; no 429 at one call a second
+    t_c = tok({"azp": f"c12-{c.RUN}", "allowed_apis": ["api.team-y.c12"]}, "c")
+    had_lab_service = rl_make_way()
+    try:
+        helm_chart(rl)
+        on = until(lambda: (exists("envoyfilter", GW_NS, "mto-api-gateway-ratelimit"), status("/orders/v2/get", orders_token())), (True, 200), timeout=180)
+        if not c.expect("AC-AUTH-12", "the rate limit on: the gateway has its filter, and orders serves", on, (True, 200)):
+            return
+        c.expect("AC-AUTH-12", "before: issuer c is not trusted (its token on orders: 401)", status("/orders/v2/get", tok({"azp": "c", "allowed_apis": ["api.team-y.orders"]}, "c")), 401)
+        before = watched_pods()
+        got = {}
+
+        def call():
+            got["out"] = c.kc("exec", "-n", c.OUTSIDER[0], c.OUTSIDER[1], "--", "python3", "/lab/client.py", "keep", GW + "/orders/v2/get",
+                              HOST, orders_token(), str(KEEP_CALLS), "1", check=False, timeout=KEEP_CALLS * 2 + 120)
+            got["end"] = time.time()
+        caller = threading.Thread(target=call, daemon=True)
+        t0 = time.time()
+        caller.start()
+        helm_chart(rl, extra=issuer_c)
+        instance(API_NS, "c12", "api", {"path": "/c12", "rewrite": "/anything/c12", "service": "orders", "port": "80", "issuers": "c"})
+        served = until(lambda: status("/c12/get", t_c, host="c12.team-y.apis.example.com"), 200, timeout=240)
+        took = time.time() - t0
+        c.expect("AC-AUTH-12", "issuer c registered and api c12 names it: c's token on c12 gets 200", served, 200,
+                 f"after {took:.0f} s; api c12: {cm(API_NS, 'api.c12')}")
+        caller.join(timeout=KEEP_CALLS * 2 + 180)
+        ran = got.get("end", t0) - t0
+        try:
+            res = json.loads(got.get("out", "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            res = {"counts": {"ERR": got.get("out", "")[-160:]}, "reconnects": None}
+        counts = res["counts"]
+        c.expect("AC-AUTH-12", f"the client called all through it ({KEEP_CALLS} calls over {ran:.0f} s, the change took {took:.0f} s)",
+                 (sum(counts.values()) == KEEP_CALLS, ran > took), (True, True), json.dumps(counts))
+        c.expect("AC-AUTH-12", "... and saw no 5xx, nor any answer but 200", sorted(k for k in counts if k.isdigit() and k != "200"), [],
+                 json.dumps(counts))
+        c.record("INFO", "AC-AUTH-12 Q20", "the client's connection was closed and opened again", f"{res.get('reconnects')} times; answers {json.dumps(counts)}")
+        after = watched_pods()
+        c.expect("AC-AUTH-12", "no gateway, rate limit or backend pod is replaced or restarts",
+                 (len(before) >= 4, {k: (v, after.get(k)) for k, v in before.items() if after.get(k) != v}), (True, {}), f"{len(before)} pods watched")
+    finally:
+        cleanup(("c12 deleted", lambda: delete(TI, API_NS, "c12")), ("the lab values back", helm_chart),
+                ("the lab's rate limit service back", lambda: rl_put_back(had_lab_service)))
+    c.expect("AC-AUTH-12", "the lab values back: issuer c is not trusted, and the rate limit filter goes",
+             until(lambda: (status("/orders/v2/get", tok({"azp": "c", "allowed_apis": ["api.team-y.orders"]}, "c")),
+                            exists("envoyfilter", GW_NS, "mto-api-gateway-ratelimit")), (401, False), timeout=180), (401, False))
 
 
 def check_scale():
@@ -1207,6 +1313,19 @@ def hand_route(ns, name, path, host=HOST, ptype="PathPrefix", gw_ns=GW_NS):
                                "metadata": {"name": name, "namespace": ns}, "spec": spec}))
 
 
+def route_accepted(ns, name, gw_ns=GW_NS):
+    """The Accepted condition of a route's status for the tenant gateway in gw_ns: (status, reason); ("", "") before
+    Istio writes one."""
+    out = c.kc("get", "httproute", name, "-n", ns, "--ignore-not-found", "-o", "json", check=False).strip()
+    for parent in ((json.loads(out).get("status") or {}).get("parents") or []) if out else []:
+        ref = parent.get("parentRef") or {}
+        if ref.get("name") == "mto-api-gateway" and ref.get("namespace", ns) == gw_ns:
+            for cond in parent.get("conditions") or []:
+                if cond.get("type") == "Accepted":
+                    return cond.get("status", ""), cond.get("reason", "")
+    return "", ""
+
+
 def check_routes():
     """G.3, G.6, AC-OPS-2: the child reads its tenant's routes and Services, by the tenant label; a route that no api
     instance made holds back the API whose host and path it shares; a missing Service; an ExternalName backend; the
@@ -1241,6 +1360,14 @@ def check_routes():
         c.expect("G.3", "another tenant's route on this gateway: not read, not listed", "g3other" in apis_cm("notApis"), False)
         delete("httproute", API_NS, "g3shadow")
         c.expect("G.3", "the route gone: g3a serves again", until(lambda: status("/g3a/get", t), 200, timeout=180), 200)
+        # AC-ISO-1: g3other, team-z's route on team-y's gateway, on g3a's host and a longer path than g3a's.
+        acc = until(lambda: route_accepted("team-z-dev", "g3other")[0], "False", timeout=120)
+        c.expect("AC-ISO-1", "team-z's route g3other, with a parentRef to team-y's gateway: not accepted (Accepted=False)", acc, "False",
+                 "reason " + route_accepted("team-z-dev", "g3other")[1])
+        c.expect("AC-ISO-1", "... team-y's own route api.g3a, on the same gateway: accepted", route_accepted(API_NS, "api.g3a")[0], "True")
+        r = req("/g3a/z/get", t)
+        c.expect("AC-ISO-1", "... a call on g3other's host and path goes to g3a, never to g3other (whose backend is not there)",
+                 (r["status"], (r.get("url") or "").split("?")[0].endswith("/anything/g3a/z/get")), (200, True), r.get("url") or str(r)[:140])
         # A copy of g3a's request in the tenant's other namespace. The name is taken, so the parent refuses the copy,
         # but its route exists until the parent has checked it. That route has the extension's label: it is an api
         # instance's route, never a hand route, so g3a keeps serving all the time.
@@ -1280,6 +1407,51 @@ def check_routes():
         delete("service", API_NS, "g3ext")
     c.expect("G.3", "cleaned up: no G.3 line left in the status",
              until(lambda: any("g3" in apis_cm(k) for k in ("notApis", "invalid", "unattached", "refused")), False, timeout=180), False)
+
+
+EXTRA_HOST = "api.team-y.example.org"  # the extra host name check_extra_listener grants team-y
+PLAIN_HOST = "plain.team-y.apis.example.com"
+
+
+def listener_hosts(ns=GW_NS):
+    return c.kc("get", "gateway", "mto-api-gateway", "-n", ns, "-o", "jsonpath={.spec.listeners[*].hostname}").split()
+
+
+def check_extra_listener():
+    """G.2 AC-ISO-8: every listener denies by default. With an extra host name granted to team-y, an API on it is served;
+    then routes that no api instance made, plain-extra on that listener and plain on the tenant's own, get 403 for
+    every caller."""
+    x8 = tok({"azp": f"x8-{c.RUN}", "allowed_apis": ["api.team-y.x8"]})
+    callers = {"no token": "", "shop, orders' caller": orders_token(),
+               "payments' caller": tok({"azp": "p", "allowed_apis": ["api.team-y.payments"]}),
+               "a caller of every API of team-y": tok({"azp": "all", "allowed_apis": ["api.team-y.orders", "api.team-y.payments", "api.team-y.x8"]}),
+               "x8's caller": x8, "today's role (legacyRoles)": orders_token(allowed_apis=["api-orders-consumer-gold"]),
+               "issuer b's caller": tok({"azp": "b", "allowed_apis": ["api.team-y.payments"]}, "b")}
+    try:
+        helm_chart(extra=f"gateway:\n  extraHostnames:\n    team-y: [{EXTRA_HOST}]\n")
+        c.expect("G.2", f"the platform grants team-y {EXTRA_HOST}: its gateway gets a listener for it",
+                 until(lambda: EXTRA_HOST in listener_hosts(), True, timeout=180), True)
+        instance(API_NS, "x8", "api", {"host": EXTRA_HOST, "path": "/x8", "rewrite": "/anything/x8", "service": "orders", "port": "80"})
+        c.expect("G.2", "... the listener serves an API on it: x8's caller gets 200",
+                 until(lambda: status("/x8/get", x8, host=EXTRA_HOST), 200, timeout=300), 200)
+        delete(TI, API_NS, "x8")
+        c.expect("G.2", "... x8 deleted: its rule goes", until(lambda: exists("authorizationpolicy", GW_NS, "api.x8"), False, timeout=180), False)
+        hand_route(API_NS, "plain-extra", "/", host=EXTRA_HOST)
+        hand_route(API_NS, "plain", "/", host=PLAIN_HOST)
+        for name in ("plain-extra", "plain"):
+            c.expect("AC-ISO-8", f"{name}, a route that no api instance made: the listener accepts it",
+                     until(lambda: route_accepted(API_NS, name)[0], "True", timeout=120), "True")
+        for name, host in (("plain-extra", EXTRA_HOST), ("plain", PLAIN_HOST)):
+            for who, t in callers.items():
+                got = [status(path, t, host=host) for path in ("/x8/get", "/anything/x")]
+                c.expect("AC-ISO-8", f"{name} on {host}, {who}: 403 on every path", got, [403, 403])
+        c.expect("AC-ISO-8", "... while orders, on its own host, still gets 200", status("/orders/v2/get", orders_token()), 200)
+    finally:
+        cleanup(("x8 deleted", lambda: delete(TI, API_NS, "x8")),
+                ("plain-extra deleted", lambda: delete("httproute", API_NS, "plain-extra")),
+                ("plain deleted", lambda: delete("httproute", API_NS, "plain")),
+                ("the lab values back", helm_chart))
+    c.expect("G.2", "the lab values back: the extra host name's listener goes", until(lambda: EXTRA_HOST in listener_hosts(), False, timeout=180), False)
 
 
 LOCK_SVC = f"http://orders.{API_NS}.svc.cluster.local"
@@ -1476,17 +1648,17 @@ def check_waypoints():
         c.expect("G.4", "the Tenant labels team-y-api with team-wp",
                  until(lambda: ns_label(API_NS, "istio.io/use-waypoint"), "team-wp", timeout=120), "team-wp")
         helm_chart(extra=f"backendLock:\n  existingWaypoints:\n    {API_NS}: team-wp\n")
-        c.expect("G.4", "existingWaypoints: the extension makes no waypoint in team-y-api",
+        c.expect("G.4 AC-ISO-14", "existingWaypoints: the extension makes no waypoint in team-y-api",
                  until(lambda: exists("gateway", API_NS, "mto-api-gateway-waypoint"), False, timeout=180), False)
-        c.expect("G.4", "... the lock binds to team-wp", until(lambda: accepted("mto-api-gateway-lock-orders", field="message"),
+        c.expect("G.4 AC-ISO-14", "... the lock binds to team-wp", until(lambda: accepted("mto-api-gateway-lock-orders", field="message"),
                                                               f"bound to {API_NS}/team-wp", timeout=120), f"bound to {API_NS}/team-wp")
-        c.expect("G.4 AC-ISO-5", "... intruder through Service orders: refused", until(lambda: intr("/anything/orders/v1"), 403, timeout=90), 403)
-        c.expect("G.4 AC-ISO-5", "... the gateway gets 200", until(lambda: status("/orders/v2/get", t), 200), 200)
+        c.expect("G.4 AC-ISO-5 AC-ISO-14", "... intruder through Service orders: refused", until(lambda: intr("/anything/orders/v1"), 403, timeout=90), 403)
+        c.expect("G.4 AC-ISO-5 AC-ISO-14", "... the gateway gets 200", until(lambda: status("/orders/v2/get", t), 200), 200)
         c.expect("G.4", "... orders is not in outsideMesh", f"{API_NS}/orders" in apis_cm("outsideMesh"), False)
         # The label names the extension's waypoint again, while existingWaypoints still says team-wp.
         tenant_specific(SPECIFIC)
         until(lambda: ns_label(API_NS, "istio.io/use-waypoint"), "mto-api-gateway-waypoint", timeout=120)
-        c.expect("G.4 AC-ISO-7", "a label that names another waypoint than existingWaypoints: held back, in outsideMesh",
+        c.expect("G.4 AC-ISO-7 AC-ISO-14", "a label that names another waypoint than existingWaypoints: held back, in outsideMesh",
                  until(lambda: f"the labels of namespace {API_NS} name the waypoint" in apis_cm("outsideMesh"), True, timeout=180), True)
     finally:
         cleanup(("the Tenant's labels back", lambda: tenant_specific(SPECIFIC)),
@@ -1500,18 +1672,28 @@ def check_waypoints():
         tenant_specific(SPECIFIC + [{"namespaces": ["team-y-dev"], "labels": {"istio.io/use-waypoint": "mto-api-gateway-waypoint"}}])
         c.expect("G.4", "the Tenant labels team-y-dev with the waypoint's name",
                  until(lambda: ns_label("team-y-dev", "istio.io/use-waypoint"), "mto-api-gateway-waypoint", timeout=120), "mto-api-gateway-waypoint")
-        c.expect("G.4", "idle: a waypoint in team-y-dev, whose label names it, with no API there",
-                 until(lambda: gw_programmed("team-y-dev"), "True", timeout=240), "True")
-        c.expect("G.4", "... listed under idleWaypoints",
-                 until(lambda: apis_cm("idleWaypoints").startswith("team-y-dev: its label istio.io/use-waypoint names mto-api-gateway-waypoint"),
-                       True, timeout=120), True)
-        # Another Service there: the idle waypoint has no policy, so a call is never refused by a lock.
+        # AC-ISO-14: team-y-dev's last locked API deleted, its waypoint stays while the label names it.
         c.apply(json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "idlesvc", "namespace": "team-y-dev"},
                             "spec": {"selector": {"app": "none"}, "ports": [{"name": "http", "port": 80, "targetPort": 8080}]}}))
+        instance("team-y-dev", "g4idle", "api", {"path": "/g4idle", "service": "idlesvc", "port": "80"})
+        lock = lambda: exists("authorizationpolicy", "team-y-dev", "mto-api-gateway-lock-idlesvc")  # noqa: E731
+        c.expect("AC-ISO-14", "an API in team-y-dev: its lock, and the waypoint its label names, Programmed",
+                 until(lambda: (lock(), gw_programmed("team-y-dev")), (True, "True"), timeout=240), (True, "True"))
+        wp_uid = lambda: c.kc("get", "gateway", "mto-api-gateway-waypoint", "-n", "team-y-dev", "--ignore-not-found", "-o", "jsonpath={.metadata.uid}").strip()  # noqa: E731
+        uid = wp_uid()
+        delete(TI, "team-y-dev", "g4idle")
+        c.expect("AC-ISO-14", "its last locked API deleted: the lock goes", until(lock, False, timeout=180), False)
+        c.expect("G.4 AC-ISO-14", "idle: the waypoint stays while the label names it (the same object), Programmed",
+                 (bool(uid), wp_uid(), gw_programmed("team-y-dev")), (True, uid, "True"))
+        c.expect("G.4 AC-ISO-14", "... listed under idleWaypoints",
+                 until(lambda: apis_cm("idleWaypoints").startswith("team-y-dev: its label istio.io/use-waypoint names mto-api-gateway-waypoint"),
+                       True, timeout=120), True)
+        # Its Service, now with no API: the idle waypoint has no policy, so a call is never refused by a lock.
         got = c.plain("http://idlesvc.team-y-dev.svc.cluster.local/get", c.INTRUDER).strip()
         c.expect("G.4", "... a call to another Service behind it is not refused by a lock (no endpoints, no 403)", got[-3:] != "403", True, f"got {got[-60:]}")
     finally:
-        cleanup(("idlesvc deleted", lambda: delete("service", "team-y-dev", "idlesvc")),
+        cleanup(("g4idle deleted", lambda: delete(TI, "team-y-dev", "g4idle")),
+                ("idlesvc deleted", lambda: delete("service", "team-y-dev", "idlesvc")),
                 ("the Tenant's labels back", lambda: tenant_specific(SPECIFIC)),
                 ("team-y-dev's label removed", lambda: label_back("team-y-dev", "")))
     # Template Operator removes it at its next render; on this lab its controllers restart often, so allow 10 minutes.
@@ -2120,11 +2302,26 @@ def check_lifecycle_g7():
     tenant = json.loads(c.kc("get", "tenants.tenantoperator.stakater.com", "team-z", "-o", "json"))
     zns = "team-z-dev"
     try:
-        instance(zns, "api-gateway", "api-gateway", {"version": "1.0.0"})
-        c.expect("AC-LIFE-3", "team-z asks for its gateway: Programmed",
+        # AC-LIFE-1: team-z's first gateway request, with only its version. AC-ISO-9: its own label names team-y.
+        c.expect("AC-LIFE-1", "before its request, team-z has no gateway and no child",
+                 (exists("gateway", zns, "mto-api-gateway"), exists(TI, "mto-api-gateways", "api-gateway-policy-team-z")), (False, False))
+        c.apply(json.dumps({"apiVersion": "templates.v2.stakater.com/v2alpha1", "kind": "TemplateInstance",
+                            "metadata": {"name": "api-gateway", "namespace": zns, "labels": {"stakater.com/tenant": "team-y"}},
+                            "spec": {"templateRef": {"name": "api-gateway", "namespace": "mto-api-gateways"},
+                                     "parameters": [{"name": "version", "value": "1.0.0"}]}}))
+        c.expect("AC-LIFE-3 AC-LIFE-1", "team-z asks for its gateway: Programmed",
                  until(lambda: c.kc("get", "gateway", "mto-api-gateway", "-n", zns, "-o",
                                     "jsonpath={.status.conditions[?(@.type=='Programmed')].status}", check=False).strip(), "True", timeout=300), "True")
-        c.expect("AC-LIFE-3", "... with its child", exists(TI, "mto-api-gateways", "api-gateway-policy-team-z"), True)
+        c.expect("AC-LIFE-1", "... its autoscaler, and its status says ok",
+                 until(lambda: (exists("hpa", zns, "mto-api-gateway-istio"), cm(zns, "mto-api-gateway-status.api-gateway")), (True, "ok"), timeout=180), (True, "ok"))
+        c.expect("AC-LIFE-3 AC-LIFE-1", "... with its child, which renders the token check and the header strip in team-z-dev",
+                 until(lambda: (exists(TI, "mto-api-gateways", "api-gateway-policy-team-z"), exists("requestauthentication", zns, "mto-api-gateway-jwt"),
+                                exists("envoyfilter", zns, "mto-api-gateway-strip-headers")), (True, True, True), timeout=180), (True, True, True))
+        gw = json.loads(c.kc("get", "gateway", "mto-api-gateway", "-n", zns, "-o", "json"))
+        listeners = sorted((ln.get("hostname", ""), ln["allowedRoutes"]["namespaces"]["from"],
+                            json.dumps(ln["allowedRoutes"]["namespaces"].get("selector") or {}, sort_keys=True)) for ln in gw["spec"]["listeners"])
+        c.expect("AC-ISO-9", "the request's own label says team-y: its listener still takes only team-z's namespaces, on *.team-z.apis.example.com",
+                 listeners, [("*.team-z.apis.example.com", "Selector", json.dumps({"matchLabels": {"stakater.com/tenant": "team-z"}}, sort_keys=True))])
         before = tenant_objects()
         c.kc("delete", "tenants.tenantoperator.stakater.com", "team-z", "--wait=false")
         # The Multi-Tenant Operator keeps a deleted tenant's namespaces unless the Tenant sets
@@ -2817,8 +3014,9 @@ def check_scope():
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
-          check_caller_headers, check_default_log, check_idle, check_external, check_ratelimit, check_routes,
-          check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
+          check_caller_headers, check_default_log, check_idle, check_external, check_ratelimit, check_issuer_live,
+          check_routes, check_extra_listener, check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7,
+          check_versions, check_gateway_lifecycle]
 EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
 
 

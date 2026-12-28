@@ -245,6 +245,14 @@ takeover without the admission policy, the outsider without STRICT mTLS, and
 the attackers while the tenant's policies are missing. Rows marked `NOTE`
 record a behaviour without judging it.
 
+Two chart checks of story DX.6 change the release's values with `helm
+upgrade` and put the lab values back after, also after a failure.
+`check_issuer_live` (AC-AUTH-12) turns the rate limit on, then registers
+issuer `c` and an API that names it while a client calls `orders` once a
+second over one kept-open connection; it compares the gateway, rate limit
+and backend pods before and after. `check_extra_listener` (AC-ISO-8) grants
+`team-y` the extra host name `api.team-y.example.org`.
+
 | File | What it is |
 |---|---|
 | `lab.sh` | `up`, `test`, `mto`, `chart`, `chart-test`, `chart-from`, `upgrade-test`, `dump`, `down` |
