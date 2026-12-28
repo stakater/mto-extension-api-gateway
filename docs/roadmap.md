@@ -892,6 +892,22 @@ dated exemptions in `docs/test-images.md`, each with its follow-up, at most
 90 days ahead. Planning:
 [`planning/DX5-pinned-images.md`](planning/DX5-pinned-images.md).
 
+**Story DX.6 — The scenarios without a test get one** 📝 *Draft*
+
+As a platform team that takes the extension into use, I want every
+acceptance scenario that a render or lab check can prove to name that
+check, so that the exemption list holds only the scenarios that wait for
+another story, each with its reason.
+
+Done: each row of `docs/test-exemptions.md` is read against its scenario.
+A row goes only when render and lab checks prove every sentence of the
+scenario and name its id; a check that proved only part is extended first,
+and each new guard is seen red on a mutation or a throwaway commit. The
+new live checks run in the default `lab.sh chart-test` and wait on a
+condition, never a fixed time. The kept rows say what is missing. `make
+verify` and the `live` workflow are green. Planning:
+[`planning/DX6-scenario-coverage.md`](planning/DX6-scenario-coverage.md).
+
 ---
 
 ## Not on the roadmap (non-goals)
