@@ -809,6 +809,10 @@ sed 's/regex: "^(?i:/regex: "(?i:/' "$WORK/child.yaml" > "$WORK/mut-rl-anchor.ya
 mut6=$(filter_violations "$WORK/mut-rl-anchor.yaml" | grep '/ratelimit$' || true)
 sed 's/- key: "azp"/- key: "sub"/' "$WORK/child.yaml" > "$WORK/mut-rl-caller.yaml"
 mut7=$(filter_violations "$WORK/mut-rl-caller.yaml" | grep '/ratelimit$' || true)
+# The host pattern takes literal alternatives (two host names, from 1.2.0),
+# never a pattern: an alternative .* matches every host.
+sed 's/regex: "^(?i:/regex: "^(?i:.*|/' "$WORK/child.yaml" > "$WORK/mut-rl-alt.yaml"
+mut12=$(filter_violations "$WORK/mut-rl-alt.yaml" | grep '/ratelimit$' || true)
 # AC-R-1: a Lua filter in the strip's place; a strip that matches another
 # HTTP filter; a correlation filter that names one; a strip for every
 # workload of its namespace.
@@ -823,10 +827,10 @@ strip_set mto-api-gateway-strip-headers '.spec.workloadSelector' '{}' > "$WORK/m
 mut11=$(filter_violations "$WORK/mut-selector.yaml" | grep '/strip$' || true)
 if [ -z "$bad" ] && [ "$n_strip" = "$((n_children + n_corr + n_rl))" ] && [ "$n_corr" -gt 0 ] && [ "$n_rl" = "$n_children" ] \
     && [ -n "$mut1" ] && [ -n "$mut2" ] && [ -n "$mut3" ] && [ -n "$mut4" ] && [ -n "$mut5" ] && [ -n "$mut6" ] && [ -n "$mut7" ] \
-    && [ -n "$mut8" ] && [ -n "$mut9" ] && [ -n "$mut10" ] && [ -n "$mut11" ]; then
+    && [ -n "$mut8" ] && [ -n "$mut9" ] && [ -n "$mut10" ] && [ -n "$mut11" ] && [ -n "$mut12" ]; then
   check filters 0
 else
-  check filters 1 "violations=[$bad]; filters=$n_strip (want $n_children strip + $n_corr correlation + $n_children rate limit, at least one correlation; rate limit $n_rl); mutations caught=[${mut1:+extra filter}][${mut2:+strip authorization}][${mut3:+sidecar context}][${mut4:+overwrite the correlation id}][${mut5:+strip the correlation header}][${mut6:+unanchored host}][${mut7:+caller from sub}][${mut8:+lua}][${mut9:+match rbac}][${mut10:+correlation names a filter}][${mut11:+no workload selector}]"
+  check filters 1 "violations=[$bad]; filters=$n_strip (want $n_children strip + $n_corr correlation + $n_children rate limit, at least one correlation; rate limit $n_rl); mutations caught=[${mut1:+extra filter}][${mut2:+strip authorization}][${mut3:+sidecar context}][${mut4:+overwrite the correlation id}][${mut5:+strip the correlation header}][${mut6:+unanchored host}][${mut7:+caller from sub}][${mut8:+lua}][${mut9:+match rbac}][${mut10:+correlation names a filter}][${mut11:+no workload selector}][${mut12:+a host alternative .*}]"
 fi
 
 # --- 11. namespace ------------------------------------------------------------
