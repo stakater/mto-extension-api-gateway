@@ -33,9 +33,8 @@ telemetry:
   defaultAccessLog: envoy
 headers:
   removed: [x-old-client]
-# The preflight Job (G.28): a kubectl image that runs here, pinned; it runs as
-# root by default, so the lab names a user.
+# The preflight Job (G.28): the approved kubectl image (bash as /bin/sh), pinned
+# (docs/test-images.md). It runs as user 1001, so the lab names no user.
 preflight:
   enabled: true
-  image: docker.io/alpine/k8s:1.33.4@sha256:b0523f0a244ddc4c8e055aa335c040d3d78b3ead5528f4544395f7f9f69c7b68
-  runAsUser: 65534
+  image: ghcr.io/stakater/ubi/kubectl:v1.37.3-9@sha256:a9cc1a8eb063102651b62195461eb4c9fdcf93ba2f7c4d024cefe329e62b75df

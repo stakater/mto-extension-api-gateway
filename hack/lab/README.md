@@ -1,7 +1,7 @@
 # The kind lab (story G.19)
 
 A kind cluster with upstream Istio in ambient mode, the Gateway API, two lab
-token issuers, echo backends, the rate limit service with Redis and, when you
+token issuers, echo backends, the rate limit service with Valkey (a Redis) and, when you
 give it the source, Template Operator v2. It checks the Istio, Envoy and
 Template Operator behaviours the design depends on, on objects written by hand
 in the shapes of [design §3](../../docs/design.md). No chart renders them yet.
@@ -92,6 +92,41 @@ plane request most of them. So `lab.sh` installs Istio with small CPU
 requests (istiod 50m, each gateway and waypoint pod 10m). Requests only
 place pods; no check reads them.
 
+## Images (story DX.5)
+
+The lab runs images that Stakater ships or approves, pinned by digest, and
+the platform under test. `make method` checks every image that a file here
+names (`hack/check_images.py`); the rule, the platform list and the dated
+exemptions are in [`docs/test-images.md`](../../docs/test-images.md).
+
+| What runs | Image | Status |
+|---|---|---|
+| The kind node | `kindest/node` | platform |
+| Istio: istiod, ztunnel, the CNI, gateways and waypoints | `docker.io/istio/*` | platform |
+| The rate limit service's store (Deployment `redis`) | `ghcr.io/stakater/ubi/valkey` | approved |
+| The chart's preflight Job | `ghcr.io/stakater/ubi/kubectl` | approved |
+| Pods that admission refuses, and dry runs | `registry.access.redhat.com/ubi9/ubi-micro` | approved |
+| The client pods `intruder` and `outsider`, and the external echo server | `registry.access.redhat.com/hi/python` | exempt |
+| The API backends (go-httpbin echoes the request) | `ghcr.io/mccutchen/go-httpbin` | exempt |
+| The rate limit service of `lab.sh up` | `envoyproxy/ratelimit` | exempt (story G.39) |
+| Keycloak, for `--only keys` | `quay.io/keycloak/keycloak` | exempt |
+| The OpenShift router, for `--only entry` and `--only scope` | `quay.io/openshift/origin-haproxy-router` | platform |
+| The Template Operator built from `TO_SRC` | `local/template-operator-v2` | platform |
+
+The lint does not see what the platform's releases name: the Multi-Tenant
+Operator's chart and the Template Operator it ships, cert-manager, the
+Gateway API, and the chart's own defaults (in `lab.sh chart`, the rate
+limit service's image: story G.39).
+
+The Python image has no shell and no `sleep`: run `python3` in its pods, as
+every check does. The factory's Valkey and kubectl images are amd64 only, so
+on Apple silicon they run emulated, as the Multi-Tenant Operator does. If
+the preflight Job or the `redis` pod crashes there, run the step again.
+
+On a lab made before story DX.5, `lab.sh up` can't change the command of the
+client pods: delete `intruder` (namespace `team-a-test`) and `outsider`
+(namespace `team-a-outside`) first.
+
 ## The OpenShift router and a Keycloak (drop 4)
 
 Two checks of `lab.sh chart-test` need more than the lab gives by default, so
@@ -128,7 +163,7 @@ The names of [`acceptance.md`](../../docs/acceptance.md):
 | `team-a-dev` | the gateway `mto-api-gateway`, the API `orders`, the waypoint `mto-api-gateway-waypoint` |
 | `team-a-test` | the API `payments` on the same host as `orders`, and `intruder`, a pod in the mesh |
 | `team-a-outside` | `outsider`, a pod outside the mesh; callers come from here, as from the router |
-| `mto-api-gateways` | the rate limit service and Redis |
+| `mto-api-gateways` | the rate limit service and its Redis (Valkey) |
 | `istio-system` | the token floor and the default deny |
 
 Token issuers `a` and `b` are trusted by the floor; the gateway trusts `a`

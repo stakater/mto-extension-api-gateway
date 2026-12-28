@@ -17,6 +17,7 @@ links: ## every relative Markdown link resolves
 
 method: ## roadmap, planning-doc and ADR rules; a test or a dated exemption per scenario
 	$(PYTHON) hack/check_method.py repo
+	$(PYTHON) hack/check_images.py
 
 test: ## tests for the method checks themselves
 	$(PYTHON) -m unittest discover -s hack -p 'test_*.py'
