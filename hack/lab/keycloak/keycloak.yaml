@@ -10,8 +10,8 @@
 #
 # It runs in the namespace default: Multi-Tenant Operator's webhook refuses a new
 # namespace without the label stakater.com/tenant, unless the IntegrationConfig
-# names it privileged (the lab's: default, openshift-*, kube-*). The lab does not
-# change the IntegrationConfig.
+# names it privileged (the lab's: default, openshift-*, kube-*). The lab adds no
+# privileged namespace to the IntegrationConfig.
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: keycloak, namespace: default }

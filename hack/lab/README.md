@@ -37,12 +37,60 @@ lab, before the chart and the Multi-Tenant Operator are installed. On a lab
 with them, their admission refuses those objects and namespaces, and the run
 stops at once and says so. Then run `hack/lab/lab.sh chart-test`.
 
+The chart checks need the Multi-Tenant Operator and a Template Operator:
+
+```sh
+hack/lab/lab.sh mto          # the Multi-Tenant Operator, Basic edition, and the fixture's two tenants
+hack/lab/lab.sh chart        # the bootstrap chart of this branch and the drop-1 fixture
+hack/lab/lab.sh chart-test   # results: hack/lab/.state/results-1.30.8-drop1.md
+```
+
+`lab.sh mto` installs the Multi-Tenant Operator, Basic edition (two tenants,
+no license), from its public chart (`MTO_VERSION`, default 1.11.1). It turns
+on the Template Operator that the Multi-Tenant Operator ships (Managed mode),
+then applies the Quota and the two tenants of `chart/fixture.yaml`, `team-y`
+and `team-z`. With `TO_SRC`, the Template Operator built from the tree stays
+the only one, and Managed mode stays off. `lab.sh chart` and `chart-test` find
+the lab's Template Operator and give its service account to the chart and to
+the checks.
+
 On an arm64 machine (Apple silicon), the Multi-Tenant Operator image is amd64
 and runs emulated. Its pods then crash now and then ("fatal error: fault",
 "concurrent map writes") and restart, and its webhook refuses a Tenant change
 for a moment. The checks that change the Tenant try again for 3 minutes. A
 check that still fails on the Tenant webhook is the lab, not the chart: run it
 again with `hack/lab/lab.sh chart-test --only <check>`.
+
+## In CI (story DX.3)
+
+The workflow `live` (`.github/workflows/live.yaml`) runs `make live` on each
+pull request and on `main`. The same target runs on a laptop:
+
+```sh
+make live    # its own lab: lab.sh up, mto, chart, chart-test, then down
+```
+
+`make live` makes its own kind cluster (`LIVE_CLUSTER`, default `api-gw-live`)
+and deletes it after the run, also after a failure. It refuses a cluster that
+exists, so it never deletes a lab that you keep. It runs the default checks,
+not the `--only` ones. It fails when a step fails, when a check fails, or when
+the run has no results. Before it deletes the lab, a failed run prints the
+cluster state (`lab.sh dump`).
+
+The job summary gives the versions that ran and each failed check with its
+name: `hack/lab/lab.sh chart-test --only <name>` runs one again on your lab.
+The artifact `live-results` keeps the results file, the versions and the log.
+The job needs no secret: every chart and image it pulls is public.
+
+One run takes about 15 minutes on `ubuntu-latest` (amd64, so nothing runs
+emulated): 14 minutes 41 seconds, measured on pull request #24. A run with
+failed checks takes longer (28 minutes with the backend lock removed),
+because each failed check waits for its timeout.
+
+The runner has 4 CPUs, and the Multi-Tenant Operator and the kind control
+plane request most of them. So `lab.sh` installs Istio with small CPU
+requests (istiod 50m, each gateway and waypoint pod 10m). Requests only
+place pods; no check reads them.
 
 ## The OpenShift router and a Keycloak (drop 4)
 
@@ -66,7 +114,7 @@ certificate with it, as the service CA would on OpenShift.
 
 `keycloak/keycloak.yaml` runs Keycloak in the namespace `default`: the
 Multi-Tenant Operator's webhook refuses a new namespace without a tenant
-label, and the lab does not change its IntegrationConfig. `lib/keycloak.py`
+label, and the lab adds no privileged namespace to its IntegrationConfig. `lib/keycloak.py`
 imports the realm `apis` (with a pinned key or with Keycloak's own), mints
 tokens and rotates the keys; `keycloak.py proof` runs the Keycloak side of
 story G.27 alone.
@@ -99,7 +147,8 @@ record a behaviour without judging it.
 
 | File | What it is |
 |---|---|
-| `lab.sh` | `up`, `test`, `down` |
+| `lab.sh` | `up`, `test`, `mto`, `chart`, `chart-test`, `dump`, `down` |
+| `mto.sh` | `lab.sh mto`: the Multi-Tenant Operator and the Template Operator it ships (story DX.3) |
 | `lib/tokens.py` | the issuers' keys, their JWKS, RS256 tokens |
 | `lib/client.py` | the HTTP client in `intruder` and `outsider` (from a ConfigMap) |
 | `lib/ratelimit_filter.py` | the rate limit `EnvoyFilter` of design §3.3 |
