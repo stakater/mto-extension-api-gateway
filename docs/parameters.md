@@ -156,7 +156,7 @@ Names of planned values are proposals. Each story fixes the names it builds.
 | `auth.headers.caller`, `auth.headers.roles` | `x-sub`, `x-roles` | the headers the gateway sets from the token; a team can turn both off with `callerHeaders` (version `1.4.0`, ADR-0012) | G.2, G.34 |
 | `api.rulePrefix` | `api` | the first segment of `api.<tenant>.<api>` | G.24 |
 | `migration.legacyRoles` | `{}` | **per API**, `<tenant>.<api>: <old role name>`: the API also accepts `<old>-<tier>` roles, so callers' tokens don't change when it moves; also for a new API while the realm chart makes only old-form roles (ADR-0006) | G.9 |
-| `migration.oldGateways` | `{}` | **per backend Service**, `<namespace>/<service>: [<old gateways' service account principals>]`: the Service's lock also lets every old gateway that calls it pass while they run side by side; one Service can have several (ADR-0007, docs/migration.md) | G.9 |
+| `migration.oldGateways` | `{}` | **per backend Service**, `<namespace>/<service>: [<principal>, ...]`, each principal `<istio.trustDomain>/ns/<namespace>/sa/<service account>` (never a pattern; the install fails on another trust domain): the Service's lock also lets every old gateway that calls it pass while they run side by side; one Service can have several. Every template version; `{}` changes no render. It matters only where a gateway's calls pass the waypoint (`istio.io/ingress-use-waypoint=true`, M4) (ADR-0007, docs/migration.md) | G.9 |
 | `rateLimit.tiers` | `gold` 100/s, `silver` 50/s, `bronze` 10/s | the tiers and their rates | G.5 |
 | the last of `rateLimit.tiers` | `bronze` | the catch-all for a missing or unknown tier; never "no limit" | G.5 |
 
