@@ -176,9 +176,10 @@ host_log() { "$OC" logs -n "$EXT_NS" deployment/echo 2> /dev/null; }
 # each of its pods. With the mesh's access log on, the gateway logs each
 # call with its path, its code, and why the connection to the backend
 # failed. A string with the shape of a token shows as <token>, in case the
-# log format names a header that holds one.
+# log format names a header that holds one. --ignore-errors: a container
+# that does not run does not stop the read of the others.
 gateway_log() {
-  "$OC" logs -n "$NS" -l gateway.networking.k8s.io/gateway-name=mto-api-gateway --all-containers --since=5m --tail=-1 2> /dev/null |
+  "$OC" logs -n "$NS" -l gateway.networking.k8s.io/gateway-name=mto-api-gateway --all-containers --ignore-errors --since=5m --tail=-1 2> /dev/null |
     sed -E 's/eyJ[[:alnum:]_-]+\.[[:alnum:]_-]+\.[[:alnum:]_-]*/<token>/g'
 }
 
@@ -240,7 +241,7 @@ EOF
 
 @test "AC-EXT-1: with a wrong CA in the Secret, the gateway refuses the host's certificate (503, CERTIFICATE_VERIFY_FAILED in its access log) and the call never reaches the host; with the right CA, 200" {
   need_api
-  local tok url tag got seen proof deadline=$((SECONDS + 150))
+  local tok url tag got seen proof i deadline=$((SECONDS + 150))
   role_token
   url=$(cm "$NS" "api.$EXT_API" url)
   # The call's path is new in each run of the case, so a log line of an
@@ -261,13 +262,25 @@ EOF
   # access log does, some seconds later. A line for the call without the
   # certificate's error fails: the connection failed for another reason,
   # as with the host down. No line at all: the access log is off, and the
-  # right CA's 200 and the host's log below are the proof.
+  # same call again, the right CA's 200 and the host's log are the proof.
   if wait_for 30 eval 'gateway_log | grep -F "$tag" | grep -q CERTIFICATE_VERIFY_FAILED' 2> /dev/null; then
     proof="the gateway's access log shows CERTIFICATE_VERIFY_FAILED for the call"
   else
     seen=$(gateway_log | grep -F "$tag" | tail -3)
     [ -z "$seen" ] || fail "with a wrong CA: the gateway's access log shows the call, but not CERTIFICATE_VERIFY_FAILED: $seen" || return 1
-    proof="the gateway's log has no line for the call (access log off); the proof is the right CA's 200"
+    # The first 503 may have had a short-lived cause other than the CA. The
+    # same call, 5 more times about 2 seconds apart, must get the 503 each
+    # time. A 429 (the caller's rate limit) does not count, for up to 120 s.
+    i=0 deadline=$((SECONDS + 120))
+    while [ "$i" -lt 5 ]; do
+      sleep 2
+      got=$(http "$tok" "$url/$tag")
+      if [ "$got" = 429 ] && [ "$SECONDS" -lt "$deadline" ]; then continue; fi
+      [ "$got" = 503 ] && grep -q '^upstream connect error' "$BATS_TEST_TMPDIR/body" ||
+        fail "with a wrong CA, and no line for the call in the gateway's log: call $((i + 1)) of 5 more got $got, want 503 (upstream connect error): $(head -c 300 "$BATS_TEST_TMPDIR/body")" || return 1
+      i=$((i + 1))
+    done
+    proof="the gateway's log has no line for the call (access log off); the proof is the 503 on 5 more calls, the right CA's 200"
     [ -n "$EXTERNAL_HOST" ] || proof="$proof and the host's log"
   fi
   { printf '# with a wrong CA: %s\n' "$proof" >&3; } 2> /dev/null || true
