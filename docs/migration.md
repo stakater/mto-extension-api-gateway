@@ -250,10 +250,25 @@ takes calls for the API, roll the bootstrap chart forward, never back to a
 version from before `migration.oldGateways` (story G.9). That chart's lock
 is a `DENY` for every caller but the tenant gateway, and Istio applies a
 `DENY` before any `ALLOW` (M12). So the old gateway gets `403` wherever its
-calls pass the waypoint, even with the old `ALLOW` back. To roll back,
-first take the new lock off the Service: set `backendLock: "off"` on the
-`api` instance (where `backendLock.lockedTenants` allows it), or delete the
-instance. Then put the old `ALLOW` back, so the backend still has a lock.
+calls pass the waypoint, even with the old `ALLOW` back.
+
+To roll back anyway, do these steps in this order for each Service in
+`migration.oldGateways` whose old gateway still takes calls. In this order
+the backend always has a lock:
+
+1. Put the old `ALLOW` back: turn the lock of each old release on again.
+   The new lock still lets the old gateway pass, because
+   `migration.oldGateways` lists it. From now on the tenant gateway gets
+   `403`.
+1. Take the new lock off the Service: set `backendLock: "off"` on **every**
+   `api` instance of that Service (the lock is per Service), where
+   `backendLock.lockedTenants` allows it, or delete those instances.
+1. Roll the chart back. `helm rollback` restores the old values. For
+   `helm upgrade` or a GitOps sync, first remove `migration.oldGateways`
+   from the values: the old chart's schema refuses the key.
+
+If the chart is already back, do step 2 first. It brings the old gateway
+back fastest, but the backend has no lock until step 1 is done.
 
 ### 3.e Test through the new gateway
 

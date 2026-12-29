@@ -181,8 +181,10 @@ for AC-MIG-1:
    same without the key as with `{}`. `docs/migration.md` step 3.d warns
    that, once the `api` instance exists, a chart before G.9 refuses the
    old gateway even with the old `ALLOW` back, because its lock is a
-   `DENY`: take the new lock off the Service first, then put the old
-   `ALLOW` back. In `check_old_gateways`, a row whose verdict a change of
+   `DENY`. Its rollback steps keep a lock at every moment: put the old
+   `ALLOW` back first (the new lock still lets the listed old gateway
+   pass), then take the new lock off every `api` instance of the Service,
+   then roll back, without `migration.oldGateways` in the values. In `check_old_gateways`, a row whose verdict a change of
    the lock alters waits until 18 calls in a row give it, so that every
    waypoint pod has the change; every other row makes 18 calls once, with
    no retry. One row failed once in CI with `403`.
