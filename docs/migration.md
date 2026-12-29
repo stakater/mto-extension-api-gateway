@@ -245,10 +245,15 @@ Service Mesh). So:
 From then on the new lock guards the backend for both gateways, with the same
 open paths; there is no moment without a lock.
 
-Do not roll the bootstrap chart back to a version from before
-`migration.oldGateways` (story G.9) while the move runs: after the old
-`ALLOW` is off, that chart's lock lets only the tenant gateway pass, so the
-old gateway gets `403`. Roll forward, or put the old `ALLOW` back first.
+Once the `api` instance exists (step 3.a), and while the old gateway still
+takes calls for the API, roll the bootstrap chart forward, never back to a
+version from before `migration.oldGateways` (story G.9). That chart's lock
+is a `DENY` for every caller but the tenant gateway, and Istio applies a
+`DENY` before any `ALLOW` (M12). So the old gateway gets `403` wherever its
+calls pass the waypoint, even with the old `ALLOW` back. To roll back,
+first take the new lock off the Service: set `backendLock: "off"` on the
+`api` instance (where `backendLock.lockedTenants` allows it), or delete the
+instance. Then put the old `ALLOW` back, so the backend still has a lock.
 
 ### 3.e Test through the new gateway
 
