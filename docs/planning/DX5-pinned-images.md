@@ -205,6 +205,9 @@ the last error, and exits 2. It never passes without the list.
   try fails after four tries, with the URL and the `503`.
 - Out of scope: the timeout of one try (60 seconds), and the other network
   calls of `make verify` (npm, Go modules).
+- Review fix: a body cut short (`http.client.IncompleteRead`, which is not
+  an `OSError`) is a network error too. It is tried again, and after the
+  last try the lint exits 2, not 1 with a traceback. A test, red first.
 
 ### Exemptions and the platform list: `docs/test-images.md`
 

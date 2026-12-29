@@ -175,6 +175,14 @@ for AC-MIG-1:
    deleted after.
 1. The golden (`make golden`) changes: the `backendLock` parameter of each
    child Template has `oldGateways`. `golden-1.0.0.yaml` does not change.
+1. Review fixes. The schema made `migration.oldGateways` required, so
+   `helm upgrade --reuse-values` from a release before G.9 fails. The key
+   becomes optional; check 13 shows, red first, that the chart renders the
+   same without the key as with `{}`. `docs/migration.md` step 3.d warns
+   that a rollback to a chart before G.9, after the old `ALLOW` is off,
+   refuses the old gateway. In `check_old_gateways`, a row that wants
+   `200` after a change of the list waits for it, as the other rows do:
+   one such row failed once in CI with `403`.
 
 ## Out of scope
 
