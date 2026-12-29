@@ -245,6 +245,11 @@ Service Mesh). So:
 From then on the new lock guards the backend for both gateways, with the same
 open paths; there is no moment without a lock.
 
+Do not roll the bootstrap chart back to a version from before
+`migration.oldGateways` (story G.9) while the move runs: after the old
+`ALLOW` is off, that chart's lock lets only the tenant gateway pass, so the
+old gateway gets `403`. Roll forward, or put the old `ALLOW` back first.
+
 ### 3.e Test through the new gateway
 
 Before the switch, call the API through the tenant gateway with real tokens,
