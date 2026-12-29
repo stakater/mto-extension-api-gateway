@@ -184,7 +184,7 @@ gateway_log() {
 }
 
 @test "AC-EXT-1: the tenant's owner publishes an API with a backend outside the cluster; its status lists it as external, and the router admits its Route" {
-  local what
+  local what routes
   # The Secret holds a wrong CA first. The wrong CA case then comes before
   # any call reaches the host, as a connection that the gateway opened with
   # the right CA could stay open and serve after the change.
@@ -237,6 +237,12 @@ EOF
   [ "$what" = "ExternalName $EXT_HOST" ] || fail "the Service: [$what]"
   wait_for 120 eval '[ "$("$OC" get httproutes.gateway.networking.k8s.io "api.$EXT_API" -n "$NS" -o "jsonpath={.status.parents[0].conditions[?(@.type==\"Accepted\")].status}/{.status.parents[0].conditions[?(@.type==\"ResolvedRefs\")].status}")" = True/True ]'
   wait_for 120 eval '[ "$(route_admitted "$EXT_PUBLIC")" = True ]'
+  # The cleanup waits for the API's Route by its name: with
+  # PASSTHROUGH_ROUTES=false, neither its name nor its host has RUN_ID.
+  routes=$("$OC" get routes.route.openshift.io -n "$NS" -o json |
+    jq -r --arg h "$EXT_PUBLIC" '.items[] | select(.spec.host == $h) | "routes.route.openshift.io/\(.metadata.name)"')
+  [ -n "$routes" ] || fail "can't read the Route of $EXT_PUBLIC in $NS"
+  rendered "$NS" $routes
 }
 
 @test "AC-EXT-1: with a wrong CA in the Secret, the gateway refuses the host's certificate (503, CERTIFICATE_VERIFY_FAILED in its access log) and the call never reaches the host; with the right CA, 200" {
