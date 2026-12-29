@@ -240,13 +240,16 @@ EOF
 
 @test "AC-EXT-1: with a wrong CA in the Secret, the gateway refuses the host's certificate (503, CERTIFICATE_VERIFY_FAILED in its access log) and the call never reaches the host; with the right CA, 200" {
   need_api
-  local tok url got seen proof deadline=$((SECONDS + 150))
+  local tok url tag got seen proof deadline=$((SECONDS + 150))
   role_token
   url=$(cm "$NS" "api.$EXT_API" url)
+  # The call's path is new in each run of the case, so a log line of an
+  # earlier run with the same RUN_ID can't be taken for this call's.
+  tag="wrong-ca-$RUN_ID-$(openssl rand -hex 3)"
   # Until the router and the gateway know the API: no answer, 403, 404,
   # 429, or a 503 that the gateway did not give for its connection to the
   # host (no route, no healthy upstream). A 200 fails at once.
-  until got=$(http "$tok" "$url/wrong-ca-$RUN_ID") && [ "$got" = 503 ] && grep -q '^upstream connect error' "$BATS_TEST_TMPDIR/body"; do
+  until got=$(http "$tok" "$url/$tag") && [ "$got" = 503 ] && grep -q '^upstream connect error' "$BATS_TEST_TMPDIR/body"; do
     case $got in
       000 | 403 | 404 | 429 | 503) ;;
       *) fail "with a wrong CA: want 503, got $got: $(head -c 300 "$BATS_TEST_TMPDIR/body")" || return 1 ;;
@@ -259,10 +262,10 @@ EOF
   # certificate's error fails: the connection failed for another reason,
   # as with the host down. No line at all: the access log is off, and the
   # right CA's 200 and the host's log below are the proof.
-  if wait_for 30 eval 'gateway_log | grep -F "wrong-ca-$RUN_ID" | grep -q CERTIFICATE_VERIFY_FAILED' 2> /dev/null; then
+  if wait_for 30 eval 'gateway_log | grep -F "$tag" | grep -q CERTIFICATE_VERIFY_FAILED' 2> /dev/null; then
     proof="the gateway's access log shows CERTIFICATE_VERIFY_FAILED for the call"
   else
-    seen=$(gateway_log | grep -F "wrong-ca-$RUN_ID" | tail -3)
+    seen=$(gateway_log | grep -F "$tag" | tail -3)
     [ -z "$seen" ] || fail "with a wrong CA: the gateway's access log shows the call, but not CERTIFICATE_VERIFY_FAILED: $seen" || return 1
     proof="the gateway's log has no line for the call (access log off); the proof is the right CA's 200"
     [ -n "$EXTERNAL_HOST" ] || proof="$proof and the host's log"
@@ -274,7 +277,7 @@ EOF
   # with the wrong CA.
   [ -n "$EXTERNAL_HOST" ] || {
     wait_for 30 eval 'host_log | grep -qF "/anything/$EXT_API/right-ca-$RUN_ID"' || fail "the host's log does not show the call that reached it"
-    ! host_log | grep -qF "wrong-ca-$RUN_ID" || fail "a call with the wrong CA reached the host"
+    ! host_log | grep -qF "$tag" || fail "a call with the wrong CA reached the host"
   }
 }
 
