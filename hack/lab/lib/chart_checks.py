@@ -1683,17 +1683,19 @@ def check_old_gateways():
         c.expect("G.9 AC-MIG-1", "through the tenant gateway: 200", until(new, 200, timeout=180), 200)
         c.expect("G.9 AC-MIG-1", "control, no old gateway listed: lab-old-a is refused by the lock (its calls pass the waypoint)",
                  until(lambda: old("lab-old-a"), 403, timeout=120), 403)
+        # After a change of the list, a row that wants 200 waits for it: each of the waypoint's pods takes the new
+        # lock on its own. A row that wants 403 is one call: no version of the lock lets that caller pass.
         listed("lab-old-a")
         c.expect("G.9 AC-MIG-1", "... lab-old-a reaches the backend", until(lambda: old("lab-old-a"), 200, timeout=120), 200)
         c.expect("G.9 AC-MIG-1", "... lab-old-b, not listed, is refused", old("lab-old-b"), 403)
-        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", new(), 200)
+        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", until(new, 200), 200)
         c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), 403)
         s = intr("/healthz")
         c.expect("G.9 AC-MIG-1", "... intruder on the open path /healthz reaches the backend", isinstance(s, int) and s != 403, True, f"got {s}")
         listed(*olds)
         c.expect("G.9 AC-MIG-1", "two old gateways listed: lab-old-b reaches the backend", until(lambda: old("lab-old-b"), 200, timeout=120), 200)
-        c.expect("G.9 AC-MIG-1", "... and lab-old-a", old("lab-old-a"), 200)
-        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", new(), 200)
+        c.expect("G.9 AC-MIG-1", "... and lab-old-a", until(lambda: old("lab-old-a"), 200, timeout=120), 200)
+        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", until(new, 200), 200)
         c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), 403)
     finally:
         cleanup(("the values back", helm_chart),
