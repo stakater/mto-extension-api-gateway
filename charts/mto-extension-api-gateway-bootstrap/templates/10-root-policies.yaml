@@ -1,0 +1,57 @@
+# The security baseline that holds before any gateway exists (ADR-0004, design
+# §3.1), in the Istio root namespace, on every pod with the gateway label:
+#   - the token floor: DENY every request without a valid token from one of
+#     the platform's issuers;
+#   - the default deny: an ALLOW with no rules, so whatever no API rule allows
+#     is refused.
+# DENY wins over ALLOW, so no other policy can let in a call without a token.
+#
+# Helm keeps both on uninstall (resource-policy keep). Template Operator keeps
+# what a TemplateInstance rendered when its Template is gone, so a team's
+# Gateway and routes can outlive the chart; with these two kept, such a gateway
+# refuses every call instead of serving without a token check. Delete them by
+# hand once no gateway is left (docs/test-cluster.md).
+{{- /* The release namespace holds the rate limit service and its policies,
+       which select pods by label. In the root namespace, such a policy would
+       apply to every pod of the mesh with those labels, and the admission
+       policy not-root refuses the tenants' rate limit policies there. */ -}}
+{{- if eq .Release.Namespace .Values.istio.rootNamespace }}
+{{- fail (printf "the release namespace %s is the Istio root namespace (istio.rootNamespace): install the chart in its own namespace, for example mto-api-gateways" .Release.Namespace) }}
+{{- end }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mto-api-gateway-token-floor
+  namespace: {{ .Values.istio.rootNamespace }}
+  labels:
+    api-gateway.stakater.com/managed: "true"
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  selector:
+    matchLabels:
+      api-gateway.stakater.com/gateway: "true"
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notRequestPrincipals:
+              {{- range $name := keys .Values.auth.issuers | sortAlpha }}
+              - {{ printf "%s/*" (get $.Values.auth.issuers $name).url | quote }}
+              {{- end }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mto-api-gateway-default-deny
+  namespace: {{ .Values.istio.rootNamespace }}
+  labels:
+    api-gateway.stakater.com/managed: "true"
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  selector:
+    matchLabels:
+      api-gateway.stakater.com/gateway: "true"
+  action: ALLOW

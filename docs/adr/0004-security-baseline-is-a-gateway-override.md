@@ -5,7 +5,8 @@
   policies instead of Kuadrant overrides; amended the same day after an
   independent design review; on 2026-11-19, issuers per tenant and per API,
   and the rate limit exemption per API; the same day, the team's rate limit
-  switch per API)
+  switch per API; on 2026-11-26, self-service issuers recorded as the
+  direction, G.30)
 
 ## Context
 
@@ -37,17 +38,20 @@ allowed-API claim of another tenant's API.
        only from the `Authorization` header.
     1. **Allowed-API rule per API:** an `ALLOW` scoped to the API route's
        host and path (ADR-0005), accepting only the API's issuers, with the
-       closed claim condition of ADR-0006 and every mapped claim (`azp` at
-       least) required (M10).
-    1. **Claim headers:** `x-sub` and `x-roles` set from the token, after the
+       closed claim condition of ADR-0006 and `azp` required (M10); other
+       mapped claims are optional (ADR-0012).
+    1. **Claim headers:** `x-sub` and `x-roles` set from the token (unless
+       the team turns them off, ADR-0012, `1.4.0`), after the
        platform-owned header filter removed any copy the caller sent
-       (ADR-0003).
+       (ADR-0003); the filter and the API rule do not change.
     1. **Rate limit:** the platform-owned rate limit filter; limits per tier,
        counted per tenant, API and caller (ADR-0003).
 - `DENY` wins over `ALLOW` in Istio, so no `ALLOW` policy, from any source,
   can let in a request without a valid token from a trusted issuer.
 - **Issuers are registered by the platform: one, many, one per tenant, or
-  one per API.**
+  one per API.** In v1 only the platform adds an issuer; a team with its own
+  Keycloak asks once per Keycloak. Self-service within a platform allowlist
+  is the direction for later (G.30, Alternatives).
 
 ```yaml
 auth:
@@ -79,7 +83,8 @@ APIs.
   names, header names and tiers are bootstrap chart values, set by the
   platform. An API's `issuers` parameter only picks from the issuers the
   platform registered for its tenant. A team's knobs (ADR-0012) can add claim
-  headers; they can't remove a platform header or touch a check.
+  headers and, from `1.4.0`, turn off the two headers the gateway sets from
+  the token (`callerHeaders: "off"`); they can't touch a check.
 - **Two exceptions: the rate limit and the backend lock can be turned off.**
     1. **The rate limit, by the team, for its own API:** the `api` instance's
        parameter `rateLimit: "off"` (default `"on"`, ADR-0005), as a team
@@ -96,7 +101,10 @@ APIs.
   The rate limit filter stays on the gateway; only the limit of that API or
   tenant goes. Every API with its limit or its lock off is listed in the
   tenant's status. No other check can be turned off: the token check, the
-  allowed-API rule and the header replacement have no switch.
+  allowed-API rule and the header filter have no switch. A team's
+  `callerHeaders: "off"` (`1.4.0`, ADR-0012) only stops the gateway from
+  setting `x-sub` and `x-roles`; the filter still removes the caller's copies, and the
+  token check, the API rule and the rate limit don't change.
 - **Tenants can't write gateway policy or act as the gateway.** Admission
   refuses a tenant's `RequestAuthentication`, `AuthorizationPolicy`,
   `Telemetry` or `EnvoyFilter` that targets or selects a tenant gateway, and a
@@ -136,9 +144,14 @@ APIs.
   Istio's default is 20, M19). When it can't be reached, its tokens fail with
   `401`; the other issuers' tokens must keep working (Q19).
 - When an issuer gets new signing keys (for example a Keycloak realm imported
-  again), its tokens are refused for a few minutes until the keys are
-  reloaded and callers get new tokens. Stable signing keys remove this; that
-  is a later enhancement (G.27).
+  again without its own key), its tokens are refused for a few minutes until
+  the keys are reloaded and callers get new tokens. A signing key pinned in
+  the realm import, and a new key brought in by overlap, remove this: no
+  token was refused on the kind lab (G.27,
+  [issuer-keys.md](../issuer-keys.md)).
+- A team that runs its own Keycloak waits for one platform change per
+  Keycloak, not per API. When many teams do, self-service (G.30) removes that
+  wait.
 - Every issuer must issue the same claims: `azp`, and the allowed-APIs claim
   with the caller's roles, one per API and tier (ADR-0003, ADR-0006).
 - The guarantee depends on admission (ADR-0008) more than the Kuadrant form
@@ -152,6 +165,15 @@ APIs.
   tokens carry no roles). Not supported: the customer is retiring that issuer.
   An API that still accepts such tokens stays on its old gateway until its
   callers use the identity provider's tokens (docs/migration.md).
+
+- **Self-service issuers, within a platform allowlist.** Not in v1; the
+  direction for later (G.30, decided in its own ADR then, because a team would
+  name a security setting). The safe shape: the platform lists, per tenant,
+  the issuer URL prefixes it allows (`https://kc.team-b.example.com/`), and
+  the token floor lists those prefixes; a team names an issuer under one of
+  them on its own request, and only its tenant's token check and API rules
+  trust it. Istio fetches keys only from allowed addresses, and another
+  tenant's gateway still refuses those tokens (Q18).
 
 - **Kuadrant gateway-level `overrides` (`strategy: merge`) and a listener-level
   `defaults` deny (the first version of this ADR).** Not chosen with

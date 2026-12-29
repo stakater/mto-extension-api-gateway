@@ -1,0 +1,222 @@
+# The OpenShift router (HAProxy) on the kind lab, set up as the ingress
+# operator sets up `router-default` (story G.0: R1, R2, R4 of
+# docs/gateway-baseline.md). Applied by setup.sh, which first makes the
+# Secret `router-certs-default` (the default certificate, *.apps.lab) and the
+# ConfigMap `service-ca-bundle` (the lab CA, in place of OpenShift's service
+# CA). Keys and certificates live in hack/lab/.state/router/ only.
+#
+# Mirrors cluster-ingress-operator release-4.18
+# (pkg/manifests/assets/router/deployment.yaml, cluster-role.yaml and
+# pkg/operator/controller/ingress/deployment.go): the same environment, the
+# service CA at /var/run/configmaps/service-ca/service-ca.crt named by
+# DEFAULT_DESTINATION_CA_PATH, the default certificate in
+# /etc/pki/tls/private. Differences, for kind: the namespace ownership check
+# is off (the IngressController's `InterNamespaceAllowed`), no metrics
+# authentication, no SCC, the ports below 1024 are opened with a sysctl
+# instead of the haproxy binary's file capability, and a reload wrapper for
+# emulation (ConfigMap router-lab-bin).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-ingress
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: router
+  namespace: openshift-ingress
+---
+# The least the router needs, from its logs: it lists and watches Routes,
+# Services and EndpointSlices, and updates the Route status. It reads
+# Namespaces only with NAMESPACE_LABELS or PROJECT_LABELS set, and Endpoints
+# only with ROUTER_WATCH_ENDPOINTS; without metrics authentication it needs
+# no tokenreviews or subjectaccessreviews.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lab-openshift-router
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [list, watch]
+  - apiGroups: [route.openshift.io]
+    resources: [routes]
+    verbs: [list, watch]
+  - apiGroups: [route.openshift.io]
+    resources: [routes/status]
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lab-openshift-router
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lab-openshift-router
+subjects:
+  - kind: ServiceAccount
+    name: router
+    namespace: openshift-ingress
+---
+# Lab only. Emulated (the amd64 image on an arm64 node), every process is
+# named qemu-x86_64, so the image's reload script (/var/lib/haproxy/
+# reload-haproxy) finds no HAProxy with `pidof` and starts the new one beside
+# the old: each old HAProxy keeps listening, and a connection may reach an old
+# configuration. Handing `-x` the old pids does not help: the socket transfer
+# fails under emulation ("Failed to get the sockets from the old process!").
+# This wrapper runs the image's script unchanged, then soft-stops (SIGUSR1)
+# the HAProxy processes that ran before it. On an amd64 node the image's
+# script has already done that, and the signal changes nothing.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: router-lab-bin
+  namespace: openshift-ingress
+data:
+  reload-haproxy: |
+    #!/bin/bash
+    old=$(pgrep -f '^(/usr/bin/qemu-x86_64 /usr/sbin/haproxy )?/usr/sbin/haproxy -f')
+    /var/lib/haproxy/reload-haproxy
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$old" ]; then
+      kill -USR1 $old 2>/dev/null
+      echo " - lab: soft stop sent to the previous HAProxy:" $old
+    fi
+    exit "$rc"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: router-default
+  namespace: openshift-ingress
+  labels:
+    app: router-default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: router-default
+  template:
+    metadata:
+      labels:
+        app: router-default
+    spec:
+      serviceAccountName: router
+      securityContext:
+        # HAProxy binds 80 and 443 as user 1001.
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: router
+          # The tag 4.18 is amd64 only, so a pull by tag or by the index digest
+          # (sha256:a6910d95...) fails on an arm64 node ("no match for
+          # platform in manifest"). This is the amd64 manifest of 4.18; on
+          # arm64 it runs emulated.
+          image: quay.io/openshift/origin-haproxy-router@sha256:2f699154bd111046803c77e2a33234e5b0479f05ede1e214a14767c1d952e3a0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RELOAD_SCRIPT
+              value: /usr/local/lab-bin/reload-haproxy
+            - name: ROUTER_SERVICE_NAME
+              value: default
+            - name: ROUTER_SERVICE_NAMESPACE
+              value: openshift-ingress
+            - name: ROUTER_DOMAIN
+              value: apps.lab
+            - name: ROUTER_CANONICAL_HOSTNAME
+              value: router-default.apps.lab
+            # A Route with no host gets <name>-<namespace>.apps.lab, as the
+            # OpenShift API server would give it.
+            - name: ROUTER_SUBDOMAIN
+              value: ${name}-${namespace}.apps.lab
+            # The IngressController's routeAdmission: namespaceOwnership
+            # InterNamespaceAllowed, wildcardPolicy WildcardsDisallowed.
+            - name: ROUTER_DISABLE_NAMESPACE_OWNERSHIP_CHECK
+              value: "true"
+            - name: ROUTER_ALLOW_WILDCARD_ROUTES
+              value: "false"
+            - name: DEFAULT_CERTIFICATE_DIR
+              value: /etc/pki/tls/private
+            # What the router trusts for a reencrypt Route without
+            # destinationCACertificate. The router has no default path: the
+            # ingress operator sets this one.
+            - name: DEFAULT_DESTINATION_CA_PATH
+              value: /var/run/configmaps/service-ca/service-ca.crt
+            # Health on 1936, for the probes.
+            - name: ROUTER_METRICS_TYPE
+              value: haproxy
+            - name: STATS_PORT
+              value: "1936"
+          ports:
+            - name: http
+              containerPort: 80
+            - name: https
+              containerPort: 443
+            - name: metrics
+              containerPort: 1936
+          startupProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 1936
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 1936
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 1936
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: default-certificate
+              mountPath: /etc/pki/tls/private
+              readOnly: true
+            - name: service-ca-bundle
+              mountPath: /var/run/configmaps/service-ca
+              readOnly: true
+            - name: lab-bin
+              mountPath: /usr/local/lab-bin
+              readOnly: true
+      volumes:
+        - name: lab-bin
+          configMap:
+            name: router-lab-bin
+            defaultMode: 0555
+        - name: default-certificate
+          secret:
+            secretName: router-certs-default
+        - name: service-ca-bundle
+          configMap:
+            name: service-ca-bundle
+            items:
+              - key: service-ca.crt
+                path: service-ca.crt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: router-default
+  namespace: openshift-ingress
+spec:
+  selector:
+    app: router-default
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: https
+      port: 443
+      targetPort: https

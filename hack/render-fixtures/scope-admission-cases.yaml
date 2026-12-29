@@ -1,0 +1,1924 @@
+# Admission cases for story G.32 (AC-ISO-15): with tenants.mode list and only
+# team-a listed, the tenant admission policies check only team-a's
+# namespaces, and the Route policy refuses only team-a's gateway hosts under
+# the base domain. team-b is another tenant that runs its own gateways. What
+# may reach team-a's gateway, or act as a tenant gateway once team-b is
+# listed, stays refused in team-b's namespaces too. The
+# format is admission-cases.yaml's. hack/chart-render-tests.sh (scope) runs
+# them with hack/vap-eval on the chart rendered with values.yaml, whose
+# extraHostnames it sets to {team-a: [api.team-a.example.org]} (no wildcard),
+# tenants.mode list and tenants.list [team-a];
+# each case of a tenant that is not listed that wants allowed must fail on
+# that chart with tenants.mode all. Two kinds are left out: the cases named
+# "loses a finalizer", and the cases named "(also with tenants.mode all)",
+# which must pass there too.
+#
+# gitops is a team's Argo CD: it has no right to change admission bindings,
+# so no exemption for such a user hides a refusal. admin is a cluster admin,
+# istiod the mesh's control plane, template-operator Template Operator.
+users:
+  gitops: system:serviceaccount:openshift-gitops:argocd-application-controller
+  admin: platform-admin
+  istiod: system:serviceaccount:istio-system:istiod
+cases:
+  # --- team-b (not listed): its own gateway, routes and filters ------------
+  - name: another tenant's GitOps makes a Gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: https, port: 443, protocol: HTTPS, hostname: orders.team-b.apis.example.com }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an HTTPRoute
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders, namespace: team-b-gw }, spec: { parentRefs: [{ name: orders-gateway }], rules: [{ backendRefs: [{ name: orders, namespace: team-b-dev, port: 80 }] }] } }
+    want: allowed
+  - name: another tenant's GitOps changes the spec of its HTTPRoute
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders, namespace: team-b-gw }, spec: { parentRefs: [{ name: orders-gateway }], rules: [{ backendRefs: [{ name: orders, namespace: team-b-dev, port: 80 }] }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders, namespace: team-b-gw, labels: { helm.sh/chart: gateway-api-0.21.0 } }, spec: { parentRefs: [{ name: orders-gateway }], rules: [{ backendRefs: [{ name: orders-v2, namespace: team-b-dev, port: 80 }] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes a ReferenceGrant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1beta1, kind: ReferenceGrant, metadata: { name: from-gw, namespace: team-b-dev }, spec: { from: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, namespace: team-b-gw }], to: [{ group: "", kind: Service }] } }
+    want: allowed
+  - name: another tenant's GitOps makes a waypoint (a Gateway of class istio-waypoint)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: waypoint, namespace: team-b-dev }, spec: { gatewayClassName: istio-waypoint, listeners: [{ name: mesh, port: 15008, protocol: HBONE }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an EnvoyFilter for its gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: strip-claim-headers, namespace: team-b-gw }, spec: { workloadSelector: { labels: { gateway.networking.k8s.io/gateway-name: orders-gateway } }, configPatches: [] } }
+    want: allowed
+  - name: another tenant's GitOps makes an EnvoyFilter for the whole namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: all, namespace: team-b-gw }, spec: { configPatches: [] } }
+    want: allowed
+  - name: another tenant's GitOps makes a VirtualService bound to its Istio Gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: orders, namespace: team-b-gw }, spec: { hosts: ["*"], gateways: [orders-gateway], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an Istio Gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw }, spec: { selector: { istio: ingressgateway }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an Istio Gateway for its own Gateway API gateway's pods
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy-extra, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: orders-gateway }, servers: [{ port: { number: 8443, name: https, protocol: HTTPS }, hosts: ["*"], tls: { mode: SIMPLE, credentialName: orders-tls } }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an Istio Gateway for its own tenant's gateway pods
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy-team, namespace: team-b-gw }, spec: { selector: { stakater.com/tenant: team-b }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an Ingress of the class istio
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: own, namespace: team-b-dev }, spec: { ingressClassName: istio, rules: [{ http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  # --- team-b: its own policies and workloads -------------------------------
+  - name: another tenant's GitOps makes an ALLOW for its whole namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-b-gw }, spec: { rules: [{}] } }
+    want: allowed
+  - name: another tenant's GitOps makes an ALLOW that selects its gateway's pods
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders-gateway } }, rules: [{ when: [{ key: "request.auth.claims[allowed_apis]", values: [api-orders-consumer-bronze] }] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes a RequestAuthentication for its gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: security.istio.io/v1, kind: RequestAuthentication, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: orders-gateway }], jwtRules: [{ issuer: "https://sso.example.com/realms/apis" }] } }
+    want: allowed
+  - name: another tenant's GitOps makes a Telemetry for the whole namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: telemetry.istio.io/v1, kind: Telemetry, metadata: { name: logs, namespace: team-b-gw }, spec: { accessLogging: [{ providers: [{ name: envoy }] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes a Deployment whose pods get a sidecar
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy, namespace: team-b-dev }, spec: { selector: { matchLabels: { app: legacy } }, template: { metadata: { labels: { app: legacy, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: allowed
+  - name: another tenant makes a pod outside the ambient mesh
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: batch, namespace: team-b-dev, labels: { istio.io/dataplane-mode: none } }, spec: { containers: [{ name: c, image: busybox }] } }
+    want: allowed
+  - name: another tenant labels its Service with a waypoint
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-b-dev, labels: { istio.io/use-waypoint: waypoint } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: allowed
+  # --- team-b: the gateway's names and identity stay refused ---------------
+  # Made before team-b is listed, they would act as its gateway after.
+  - name: another tenant execs into a pod named mto-api-*
+    user: gitops
+    operation: CONNECT
+    namespace: team-b-dev
+    namespaceLabels: { stakater.com/tenant: team-b }
+    resource: pods/exec
+    requestName: mto-api-report-5d8f-abcde
+    object: { apiVersion: v1, kind: PodExecOptions }
+    want: refused
+    message: "may not exec, attach, port-forward or add a debug container to mto-api-report-5d8f-abcde"
+  - name: another tenant gets a token for a service account named mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    resource: serviceaccounts/token
+    resourceGroup: ""
+    requestName: mto-api-gateway-istio
+    namespace: team-b-gw
+    object: { apiVersion: authentication.k8s.io/v1, kind: TokenRequest, spec: { audiences: [istio-ca] } }
+    want: refused
+    message: "may not get a token for the API gateway's service account mto-api-gateway-istio"
+  - name: another tenant makes a token Secret for a service account named mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Secret, type: kubernetes.io/service-account-token, metadata: { name: gw-token, namespace: team-b-gw, annotations: { kubernetes.io/service-account.name: mto-api-gateway-istio } } }
+    want: refused
+    message: "may not get a token for the API gateway's service account mto-api-gateway-istio"
+  - name: another tenant runs a Deployment as a service account named mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: proxy, namespace: team-b-gw }, spec: { selector: { matchLabels: { app: proxy } }, template: { metadata: { labels: { app: proxy } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "the service account mto-api-gateway-istio is the API gateway's"
+  - name: another tenant makes a Service named mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw }, spec: { selector: { app: proxy }, ports: [{ port: 443 }] } }
+    want: refused
+    message: "may not create the Service mto-api-gateway-istio"
+  - name: another tenant makes the waypoint's Deployment
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-b-dev }, spec: { replicas: 0, selector: { matchLabels: { app: w } }, template: { metadata: { labels: { app: w } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "may not create the Deployment mto-api-gateway-waypoint"
+  # --- team-b: nothing that reaches the listed tenant's gateway --------------
+  - name: another tenant makes an Istio Gateway that selects the API gateway's pods
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, servers: [{ port: { number: 443, name: https, protocol: HTTPS }, hosts: [orders.team-a.apis.example.com], tls: { mode: SIMPLE, credentialName: mto-api-gateway-tls } }] } }
+    want: refused
+    message: "may not make an Istio Gateway whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects the waypoint's pods
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { istio.io/gateway-name: mto-api-gateway-waypoint, stakater.com/tenant: team-a }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects the listed tenant's pods by tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { stakater.com/tenant: team-a }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway with no selector
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant changes its Istio Gateway to select the API gateway's pods
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: orders-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant removes the spec of its Istio Gateway
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own, namespace: team-b-gw }, spec: { selector: { app: own } } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own, namespace: team-b-gw } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: an Istio Gateway made before the chart, that selects the API gateway's pods, loses a finalizer
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw, finalizers: [x] }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } } }
+    want: allowed
+  - name: a cluster admin makes an Istio Gateway that selects the API gateway's pods
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant binds a VirtualService to the Istio Gateway that istiod makes for the API gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-gw }, spec: { hosts: [orders.team-a.apis.example.com], gateways: [team-a-gw/mto-api-gateway-istio-autogenerated-k8s-gateway-https], http: [{ route: [{ destination: { host: grab.team-b-dev.svc.cluster.local } }] }] } }
+    want: refused
+    message: "may not bind a VirtualService to a gateway mto-api-*"
+  - name: another tenant makes a VirtualService for the mesh that names the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: [mto-api-gateway-istio.team-a-gw.svc.cluster.local], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: refused
+    message: "may not make a VirtualService for the mesh that names a Service mto-api-*"
+  - name: another tenant makes a VirtualService for the mesh with the host *
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["*"], gateways: [mesh], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over every namespace's Services
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["*.cluster.local"], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh and its own Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: orders, namespace: team-b-dev }, spec: { hosts: [orders, "*-v2"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: a cluster admin makes a Gateway in another tenant's namespace
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: allowed
+  - name: a cluster admin makes an EnvoyFilter in another tenant's namespace
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: all, namespace: team-b-gw }, spec: { configPatches: [] } }
+    want: allowed
+  # --- team-b: its Routes -----------------------------------------------------
+  - name: another tenant makes a Route for a host under the base domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders, namespace: team-b-gw }, spec: { host: orders.team-b.apis.example.com, path: /v1, to: { kind: Service, name: orders-gateway-istio }, tls: { termination: passthrough } } }
+    want: allowed
+  - name: another tenant makes a Route two labels deeper under the base domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: deep, namespace: team-b-gw }, spec: { host: v1.orders.team-b.apis.example.com, to: { kind: Service, name: orders-gateway-istio } } }
+    want: allowed
+  - name: another tenant makes a wildcard Route for its own part of the base domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: all, namespace: team-b-gw }, spec: { host: www.team-b.apis.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: orders-gateway-istio } } }
+    want: allowed
+  - name: another tenant makes a Route with no host and a subdomain of two labels
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders, namespace: team-b-gw }, spec: { subdomain: orders.team-b, to: { kind: Service, name: orders-gateway-istio } } }
+    want: allowed
+  - name: another tenant makes an Ingress for a host under the base domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: { name: orders, namespace: team-b-dev }, spec: { rules: [{ host: orders.team-b.apis.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: orders, port: { number: 80 } } } }] } }] } }
+    want: allowed
+  - name: another tenant makes a Route for a host of the listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: orders.team-a.apis.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "may not make a Route for orders.team-a.apis.example.com: it is a host that the platform gave to an API gateway"
+  - name: another tenant makes a Route deeper under the listed tenant's hosts
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: v1.orders.team-a.apis.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for v1.orders.team-a.apis.example.com"
+  - name: another tenant makes a wildcard Route that covers the listed tenant's hosts
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: www.team-a.apis.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for *.team-a.apis.example.com: it covers a host"
+  - name: another tenant makes a wildcard Route deeper under the listed tenant's hosts
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: www.v1.team-a.apis.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for *.v1.team-a.apis.example.com: it covers a host"
+  - name: another tenant makes a wildcard Route over the parent of an extra hostname
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: www.team-a.example.org, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for *.team-a.example.org: it covers a host"
+  - name: another tenant makes a Route with no host whose subdomain ends with the listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { subdomain: orders.team-a, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "with no host: it gets orders.team-a, more than one label"
+  - name: another tenant makes a Route with no host whose subdomain holds the listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { subdomain: orders.team-a.apis, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "with no host: it gets orders.team-a.apis, more than one label"
+  - name: another tenant makes a wildcard Route with no host
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { subdomain: x, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "with no host and wildcardPolicy Subdomain"
+  - name: another tenant makes a Route for an extra hostname of the listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: api.team-a.example.org, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for api.team-a.example.org: it is a host"
+  # --- team-b: the reserved names stay reserved ------------------------------
+  - name: another tenant makes a Gateway with a reserved name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api-gateway, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "the name mto-api-gateway is reserved for the API gateway extension"
+  - name: another tenant makes an HTTPRoute named like an API's
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: api.orders, namespace: team-b-gw }, spec: { rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: refused
+    message: "the name api.orders is reserved"
+  # --- team-a (listed): checked as before -----------------------------------
+  - name: the listed tenant's GitOps makes a Gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: own, namespace: team-a-dev }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "only the API gateway extension makes a Gateway"
+  - name: the listed tenant's GitOps makes an HTTPRoute
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: own, namespace: team-a-dev }, spec: { parentRefs: [{ name: mto-api-gateway }], rules: [{ backendRefs: [{ name: orders, port: 80 }] }] } }
+    want: refused
+    message: "only the API gateway extension makes a HTTPRoute"
+  - name: the listed tenant's GitOps makes an EnvoyFilter
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: own, namespace: team-a-dev }, spec: { configPatches: [] } }
+    want: refused
+    message: "makes a EnvoyFilter"
+  - name: a cluster admin makes a Gateway in the listed tenant's namespace
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    allow: ["update admissionregistration.k8s.io/validatingadmissionpolicybindings"]
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: own, namespace: team-a-dev }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "only the API gateway extension makes a Gateway"
+  - name: the listed tenant's GitOps makes an ALLOW for its whole namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-dev }, spec: { rules: [{}] } }
+    want: refused
+    message: "applies to every pod of the namespace"
+  - name: the listed tenant's GitOps makes a Deployment whose pods get a sidecar
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: legacy } }, template: { metadata: { labels: { app: legacy, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "sidecar.istio.io/inject=true"
+  - name: the listed tenant execs into its gateway pod
+    user: gitops
+    operation: CONNECT
+    namespace: team-a-dev
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: pods/exec
+    requestName: mto-api-gateway-istio-5d8f-abcde
+    object: { apiVersion: v1, kind: PodExecOptions }
+    want: refused
+    message: "may not exec, attach, port-forward or add a debug container to mto-api-gateway-istio-5d8f-abcde"
+  - name: the listed tenant gets a token for its gateway's service account
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    resource: serviceaccounts/token
+    resourceGroup: ""
+    requestName: mto-api-gateway-istio
+    namespace: team-a-dev
+    object: { apiVersion: authentication.k8s.io/v1, kind: TokenRequest, spec: { audiences: [istio-ca] } }
+    want: refused
+    message: "may not get a token for the API gateway's service account mto-api-gateway-istio"
+  - name: the listed tenant makes a Route for its own gateway host
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-a-dev }, spec: { host: orders.team-a.apis.example.com, to: { kind: Service, name: orders } } }
+    want: refused
+    message: "may not make a Route for orders.team-a.apis.example.com"
+  - name: a namespace named like another tenant's but labelled for the listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: own, namespace: team-b-moved }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "only the API gateway extension makes a Gateway"
+  # --- round 2: each list-mode rule, for a listed and an unlisted tenant -----
+  - name: another tenant's GitOps changes the spec of its EnvoyFilter
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: strip, namespace: team-b-gw }, spec: { workloadSelector: { labels: { gateway.networking.k8s.io/gateway-name: orders-gateway } }, configPatches: [] } }
+    object: { apiVersion: networking.istio.io/v1alpha3, kind: EnvoyFilter, metadata: { name: strip, namespace: team-b-gw }, spec: { workloadSelector: { labels: { gateway.networking.k8s.io/gateway-name: orders-gateway } }, configPatches: [{ applyTo: ROUTE_CONFIGURATION, match: { context: GATEWAY }, patch: { operation: MERGE, value: { request_headers_to_add: [{ header: { key: x-team, value: b } }] } } }] } }
+    want: allowed
+  - name: another tenant's GitOps adds a listener to its Gateway
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }, { name: http2, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant annotates a pod template to bypass inbound capture
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: w, namespace: team-b-dev }, spec: { selector: { matchLabels: { app: w } }, template: { metadata: { labels: { app: w }, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: allowed
+  - name: the listed tenant annotates a pod template to bypass inbound capture
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: w, namespace: team-a-dev }, spec: { selector: { matchLabels: { app: w } }, template: { metadata: { labels: { app: w }, annotations: { ambient.istio.io/bypass-inbound-capture: "true" } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "may not add or change the pod annotation ambient.istio.io/bypass-inbound-capture"
+  - name: another tenant labels its Service istio.io/ingress-use-waypoint=false
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-b-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: allowed
+  - name: the listed tenant labels its Service istio.io/ingress-use-waypoint=false
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/ingress-use-waypoint: "false" } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "may set the label istio.io/ingress-use-waypoint"
+  - name: the listed tenant labels its Service with a waypoint
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { istio.io/use-waypoint: own } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not add or change the label istio.io/use-waypoint"
+  - name: another tenant labels a Service with its own gateway's name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-b-dev, labels: { gateway.networking.k8s.io/gateway-name: orders-gateway } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: allowed
+  - name: another tenant labels a Service with the API gateway's name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-b-dev, labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not add or change the label gateway.networking.k8s.io/gateway-name or istio.io/gateway-name with a value mto-api-* on a Service"
+  - name: the listed tenant labels a Service with a gateway's name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-a-dev, labels: { gateway.networking.k8s.io/gateway-name: orders-gateway } }, spec: { selector: { app: orders }, ports: [{ port: 80 }] } }
+    want: refused
+    message: "may not add or change the label gateway.networking.k8s.io/gateway-name or istio.io/gateway-name on a Service"
+  - name: another tenant makes, at 0 replicas, a Deployment whose pods carry the API gateway's name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: joiner, namespace: team-b-gw }, spec: { replicas: 0, selector: { matchLabels: { app: w } }, template: { metadata: { labels: { app: w, gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "may not add or change the label gateway.networking.k8s.io/gateway-name"
+  - name: another tenant labels a pod with the waypoint's name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Pod, metadata: { name: joiner, namespace: team-b-dev, labels: { istio.io/gateway-name: mto-api-gateway-waypoint } }, spec: { containers: [{ name: c, image: busybox }] } }
+    want: refused
+    message: "may not add or change the label gateway.networking.k8s.io/gateway-name or istio.io/gateway-name with a value mto-api-* on a pod"
+  - name: another tenant scales a Deployment mto-api-gateway-waypoint to 0
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-b-dev }, spec: { replicas: 1, selector: { matchLabels: { app: w } }, template: { metadata: { labels: { app: w } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-waypoint, namespace: team-b-dev }, spec: { replicas: 0, selector: { matchLabels: { app: w } }, template: { metadata: { labels: { app: w } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "may not scale the waypoint mto-api-gateway-waypoint to 0"
+  - name: another tenant removes the label gateway.istio.io/managed from a Service mto-api-*
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { app: x }, ports: [{ port: 443 }] } }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw }, spec: { selector: { app: x }, ports: [{ port: 443 }] } }
+    want: refused
+    message: "may not remove or change the label gateway.istio.io/managed"
+  - name: another tenant makes a VirtualService for the mesh over its own namespace's Services
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["*.team-b-dev.svc.cluster.local"], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: allowed
+  - name: another tenant makes a VirtualService for the mesh over another namespace's Services
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["*.team-a-gw.svc.cluster.local"], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh with a wildcard and no dot after it
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["*-gw.svc.cluster.local"], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh with a wildcard over the cluster domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: ["*c.cluster.local"], http: [{ route: [{ destination: { host: grab } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes an Istio Gateway that selects every pod of the class istio
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-class-name: istio }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects the pods of its own gateway class
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own-class, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-class-name: team-b-class }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant makes an Istio Gateway that selects by mesh revision
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { istio.io/rev: default }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects the API gateway by canonical name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { service.istio.io/canonical-name: mto-api-gateway-istio }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects its own gateway by canonical name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own-canonical, namespace: team-b-gw }, spec: { selector: { service.istio.io/canonical-name: orders-gateway-istio }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant makes an Istio Gateway that selects its own gateway by istio.io/gateway-name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own-istio-name, namespace: team-b-gw }, spec: { selector: { istio.io/gateway-name: orders-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant makes a Route for a tenant whose name ends with the listed tenant's
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-b-gw }, spec: { host: orders.myteam-a.apis.example.com, to: { kind: Service, name: orders } } }
+    want: allowed
+  - name: another tenant makes a wildcard Route for a tenant whose name ends with the listed tenant's
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-b-gw }, spec: { host: www.myteam-a.apis.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: orders } } }
+    want: allowed
+  - name: another tenant makes a Route with no host whose subdomain ends with a longer tenant name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: own, namespace: team-b-gw }, spec: { subdomain: orders.myteam-a, to: { kind: Service, name: orders } } }
+    want: allowed
+  - name: another tenant makes a Route with no host whose subdomain holds a longer tenant name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: near-mid, namespace: team-b-dev }, spec: { subdomain: orders.myteam-a.v2, to: { kind: Service, name: orders } } }
+    want: allowed
+  # --- round 3: mesh routes, ServiceEntries, istiod, updates ------------------
+  # A case named "(also with tenants.mode all)" passes on that chart too, so
+  # the red test skips it.
+  - name: another tenant makes an HTTPRoute whose parent is the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: grab, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio, namespace: team-a-gw, port: 443 }], rules: [{ backendRefs: [{ name: grab, port: 80 }] }] } }
+    want: refused
+    message: "whose parent is a Service mto-api-*"
+  - name: another tenant makes a TLSRoute whose parent is the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1alpha2, kind: TLSRoute, metadata: { name: grab, namespace: team-b-dev }, spec: { parentRefs: [{ kind: Service, name: mto-api-gateway-istio, namespace: team-a-gw, port: 443 }], rules: [{ backendRefs: [{ name: grab, port: 443 }] }] } }
+    want: refused
+    message: "whose parent is a Service mto-api-*"
+  - name: another tenant makes an HTTPRoute whose parent is its own Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders-split, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: orders, port: 80 }], rules: [{ backendRefs: [{ name: orders-v2, port: 80 }] }] } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry with the API gateway's host
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: grab, namespace: team-b-dev }, spec: { hosts: [mto-api-gateway-istio.team-a-gw.svc.cluster.local], ports: [{ number: 443, name: https, protocol: TLS }], resolution: STATIC, endpoints: [{ address: 10.0.0.9 }] } }
+    want: refused
+    message: "may not make a ServiceEntry for the mesh"
+  - name: another tenant makes a ServiceEntry with a wildcard over the cluster's Services
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: wide, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], ports: [{ number: 443, name: https, protocol: TLS }], resolution: NONE } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a partner's host (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: partner, namespace: team-b-dev }, spec: { hosts: [api.partner.example.org, "*.partner.example.org"], ports: [{ number: 443, name: https, protocol: TLS }], resolution: DNS, location: MESH_EXTERNAL } }
+    want: allowed
+  - name: another tenant makes an Istio Gateway that selects the waypoint's pods by class
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-class-name: istio-waypoint }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: Template Operator makes an Istio Gateway that selects the API gateway's pods (also with tenants.mode all)
+    user: template-operator
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: platform, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: the mesh makes an Istio Gateway that selects the API gateway's pods (also with tenants.mode all)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: mesh-made, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: mto-api-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  # istiod makes these for a team's own Gateway with the annotation
+  # gateway.istio.io/service-account or gateway.istio.io/name-override.
+  - name: the mesh makes a ServiceAccount mto-api-gateway-istio in another tenant's namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: ServiceAccount, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw } }
+    want: refused
+    message: "the mesh may not make a ServiceAccount named mto-api-*"
+  - name: the mesh makes a Deployment mto-api-gateway-istio in another tenant's namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw }, spec: { selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g } }, spec: { serviceAccountName: legacy-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "the mesh may not make a Deployment named mto-api-*"
+  - name: the mesh makes a Service mto-api-gateway-waypoint in another tenant's namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: mto-api-gateway-waypoint, namespace: team-b-api }, spec: { ports: [{ port: 15008 }], selector: { app: w } } }
+    want: refused
+    message: "the mesh may not make a Service named mto-api-*"
+  - name: the mesh makes a Deployment that runs as the service account mto-api-gateway-istio
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy-istio, namespace: team-b-gw }, spec: { selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "a service account mto-api-*"
+  - name: the mesh makes a Deployment that runs as the service account mto-api-gateway-istio (old field)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy-istio, namespace: team-b-gw }, spec: { selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g } }, spec: { serviceAccount: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "a service account mto-api-*"
+  - name: the mesh makes the Deployment of another tenant's own Gateway (also with tenants.mode all)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy-istio, namespace: team-b-gw }, spec: { selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g, gateway.networking.k8s.io/gateway-name: legacy } }, spec: { serviceAccountName: legacy-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  - name: the mesh makes the ServiceAccount of another tenant's own Gateway (also with tenants.mode all)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: ServiceAccount, metadata: { name: legacy-istio, namespace: team-b-gw } }
+    want: allowed
+  - name: the mesh updates a Deployment mto-api-gateway-istio it made before (also with tenants.mode all)
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { replicas: 2, selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { replicas: 3, selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  - name: another tenant's GitOps makes a ServiceAccount mto-api-gateway-istio (it alone is no identity) (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: ServiceAccount, metadata: { name: mto-api-gateway-istio, namespace: team-b-dev } }
+    want: allowed
+  - name: the mesh makes the Deployment mto-api-gateway-istio in the listed tenant's namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-a-gw }, spec: { selector: { matchLabels: { app: g } }, template: { metadata: { labels: { app: g } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  # The cluster admin changes another tenant's objects.
+  - name: a cluster admin changes another tenant's Istio Gateway for its own pods
+    user: admin
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: orders-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: orders-gateway }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: a cluster admin changes another tenant's ALLOW for its whole namespace
+    user: admin
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-b-gw }, spec: { rules: [{ from: [{ source: { namespaces: [team-b-dev] } }] }] } }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-b-gw }, spec: { rules: [{ from: [{ source: { namespaces: [team-b-dev, team-b-test] } }] }] } }
+    want: allowed
+  - name: a cluster admin gives another tenant's Deployment a sidecar
+    user: admin
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders, namespace: team-b-dev }, spec: { selector: { matchLabels: { app: o } }, template: { metadata: { labels: { app: o } }, spec: { containers: [{ name: c, image: "orders:1" }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders, namespace: team-b-dev }, spec: { selector: { matchLabels: { app: o } }, template: { metadata: { labels: { app: o, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: "orders:2" }] } } } }
+    want: allowed
+  # Round 17: a Gateway for which istiod would make such names is refused at
+  # once (istiod names them <name>-<class>, or by the two annotations), as the
+  # Gateway would never run.
+  - name: another tenant makes the Gateway mto-api of class istio (istiod names it mto-api-istio)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes a Gateway mto of a class api-edge (mto-api-edge)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto, namespace: team-b-gw }, spec: { gatewayClassName: api-edge, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes a Gateway with gateway.istio.io/name-override mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes a Gateway with gateway.istio.io/service-account mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/service-account: mto-api-gateway-istio } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes the Gateway mto-api that names its objects with both annotations
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: legacy, gateway.istio.io/service-account: legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant makes the Gateway mto-api with only gateway.istio.io/name-override (its service account is mto-api-istio)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes the waypoint mto-api (a waypoint keeps its name)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-dev }, spec: { gatewayClassName: istio-waypoint, listeners: [{ name: mesh, port: 15008, protocol: HBONE }] } }
+    want: allowed
+  - name: another tenant adds gateway.istio.io/name-override mto-api-* to its Gateway
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant changes the Gateway mto-api, made before this policy
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw, annotations: { example.com/owner: team-b } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  # Round 18: the classes that keep <name>, unmanaged Gateways (istiod
+  # makes nothing for them), and a name compared one by one on an update.
+  - name: another tenant makes the Gateway mto-api of class istio-east-west (istiod names it mto-api)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio-east-west, listeners: [{ name: mesh, port: 15008, protocol: HBONE }] } }
+    want: allowed
+  - name: another tenant makes the Gateway mto-api of class istio-agentgateway (istiod names it mto-api)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio-agentgateway, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant makes an unmanaged Gateway mto-api (one Hostname address)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [{ type: Hostname, value: ingress.team-b-gw.svc.cluster.local }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant makes an unmanaged Gateway with gateway.istio.io/name-override mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, addresses: [{ type: Hostname, value: ingress }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant adds gateway.istio.io/service-account mto-api-* to a Gateway that asked for another such name before
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy, gateway.istio.io/service-account: mto-api-gateway-istio } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes an unmanaged Gateway whose address is the listed tenant's gateway Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [{ type: Hostname, value: mto-api-gateway-istio.team-a-gw.svc.cluster.local }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant makes a Gateway with an empty gateway.istio.io/name-override
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: "" } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an HTTPRoute with gateway.istio.io/name-override mto-api-* (istiod reads it only on a Gateway)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-orders } }, spec: { parentRefs: [{ name: orders-gateway }], rules: [{ backendRefs: [{ name: orders, port: 8080 }] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an Istio Gateway for its own pods with gateway.istio.io/name-override mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: orders-gateway }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant makes a Gateway with an empty address list (managed; istiod names it orders-istio)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant makes the Gateway mto-api with an empty address list (managed; istiod names it mto-api-istio)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes a Gateway team-b-mto-api (istiod names it team-b-mto-api-istio, not mto-api-*)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: team-b-mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  # Round 21: a name that holds mto-api- inside it is the team's own. Each rule
+  # that reads a name mto-api-* reads only its start.
+  - name: the mesh makes the Deployment team-b-mto-api-istio of another tenant's Gateway team-b-mto-api (also with tenants.mode all)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: team-b-mto-api-istio, namespace: team-b-gw }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: team-b-mto-api } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: team-b-mto-api, istio.io/gateway-name: team-b-mto-api } }, spec: { serviceAccountName: team-b-mto-api-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: allowed
+  - name: the mesh makes the Service team-b-mto-api-istio of another tenant's Gateway team-b-mto-api (also with tenants.mode all)
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: team-b-mto-api-istio, namespace: team-b-gw, labels: { gateway.networking.k8s.io/gateway-name: team-b-mto-api } }, spec: { selector: { gateway.networking.k8s.io/gateway-name: team-b-mto-api }, ports: [{ name: http, port: 8080 }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an Istio Gateway that selects its own Gateway team-b-mto-api-v2 by gateway-name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own, namespace: team-b-gw }, spec: { selector: { gateway.networking.k8s.io/gateway-name: team-b-mto-api-v2 }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes an HTTPRoute whose parent is its own Service team-b-mto-api-istio
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: mesh-orders, namespace: team-b-gw }, spec: { parentRefs: [{ group: "", kind: Service, name: team-b-mto-api-istio }], rules: [{ backendRefs: [{ name: orders, port: 8080 }] }] } }
+    want: allowed
+  - name: another tenant's GitOps makes a Deployment whose pods carry the gateway-name label team-b-mto-api-v2
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: extra, namespace: team-b-gw }, spec: { selector: { matchLabels: { app: x } }, template: { metadata: { labels: { app: x, gateway.networking.k8s.io/gateway-name: team-b-mto-api-v2 } }, spec: { containers: [{ name: c, image: "x:1" }] } } } }
+    want: allowed
+  - name: another tenant's GitOps makes a Deployment that runs as its own service account team-b-mto-api-istio (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: own-sa, namespace: team-b-dev }, spec: { selector: { matchLabels: { app: y } }, template: { metadata: { labels: { app: y } }, spec: { serviceAccountName: team-b-mto-api-istio, containers: [{ name: c, image: "x:1" }] } } } }
+    want: allowed
+  - name: the mesh makes the Gateway mto-api of class istio in another tenant's namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes the Gateway mto-api with an empty gateway.istio.io/name-override (istiod names it mto-api-istio)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: "", gateway.istio.io/service-account: legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name a Deployment, Service or service account mto-api-*"
+  - name: another tenant makes a waypoint with gateway.istio.io/service-account mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: waypoint, namespace: team-b-dev, annotations: { gateway.istio.io/service-account: mto-api-gateway-waypoint } }, spec: { gatewayClassName: istio-waypoint, listeners: [{ name: mesh, port: 15008, protocol: HBONE }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name"
+  - name: another tenant makes a Gateway v1beta1 with gateway.istio.io/name-override mto-api-*
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1beta1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name"
+  - name: another tenant removes the Hostname address of its unmanaged Gateway mto-api, made before this policy
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [{ type: Hostname, value: ingress }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name"
+  - name: another tenant makes the Gateway mto-api with one IPAddress address (managed)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [{ type: IPAddress, value: 10.0.0.9 }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name"
+  - name: another tenant makes the Gateway mto-api with one address of no type (managed)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [{ value: 10.0.0.9 }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name"
+  - name: another tenant changes a listener of a Gateway that asked for a name mto-api-* before
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: legacy, namespace: team-b-gw, annotations: { gateway.istio.io/name-override: mto-api-legacy } }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 9090, protocol: HTTP }] } }
+    want: allowed
+  - name: another tenant changes the class of the waypoint mto-api to istio
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-dev }, spec: { gatewayClassName: istio-waypoint, listeners: [{ name: mesh, port: 15008, protocol: HBONE }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-dev }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: refused
+    message: "may not make a Gateway for which istiod would name"
+  - name: another tenant makes an unmanaged Gateway mto-api with two IPAddress addresses
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: mto-api, namespace: team-b-gw }, spec: { gatewayClassName: istio, addresses: [{ type: IPAddress, value: 10.0.0.10 }, { type: IPAddress, value: 10.0.0.11 }], listeners: [{ name: http, port: 8080, protocol: HTTP }] } }
+    want: allowed
+  # --- round 4: the labels istiod adds to a proxy; istiod's updates ------------
+  # istiod matches a selector against the proxy's labels, plus the cluster,
+  # the node, and the region, zone and subzone it adds.
+  - name: another tenant's GitOps makes an Istio Gateway that selects by the cluster
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { topology.istio.io/cluster: Kubernetes }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "Istio Gateway whose selector may match"
+  - name: another tenant's GitOps makes an Istio Gateway that selects by the node
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { kubernetes.io/hostname: worker-1 }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "Istio Gateway whose selector may match"
+  - name: a cluster admin makes, for another tenant, an Istio Gateway that selects by the zone and the class
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { topology.kubernetes.io/zone: eu-west-1a, gateway.networking.k8s.io/gateway-class-name: istio }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "Istio Gateway whose selector may match"
+  - name: another tenant's GitOps makes an Istio Gateway that selects by the region and the subzone
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { topology.kubernetes.io/region: eu-west-1, topology.istio.io/subzone: rack-1 }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "Istio Gateway whose selector may match"
+  - name: the tenant's GitOps makes an ALLOW that selects its gateway pod by the cluster
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a }
+    object: { apiVersion: security.istio.io/v1, kind: AuthorizationPolicy, metadata: { name: allow-all, namespace: team-a-gw }, spec: { selector: { matchLabels: { topology.istio.io/cluster: Kubernetes } }, rules: [{}] } }
+    want: refused
+    message: "may not apply to the API gateway"
+  # A team changes its own Gateway (an annotation, or its parameters); istiod
+  # then changes the Deployment it made before.
+  - name: istiod gives another tenant's gateway Deployment the service account mto-api-gateway-istio
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "a service account mto-api-*"
+  - name: istiod gives another tenant's gateway pods the gateway-name label mto-api-gateway
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "a gateway-name label mto-api-*"
+  - name: istiod makes another tenant's gateway Deployment whose pods carry istio.io/gateway-name mto-api-gateway
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { istio.io/gateway-name: mto-api-gateway } }, template: { metadata: { labels: { istio.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    want: refused
+    message: "a gateway-name label mto-api-*"
+  - name: istiod updates another tenant's gateway Deployment with a new image (also with tenants.mode all)
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: proxyv2-1.30.9 }] } } } }
+    want: allowed
+  - name: istiod updates a gateway Deployment mto-api-gateway-istio it made before (also with tenants.mode all)
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2 }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: mto-api-gateway-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: proxyv2-1.30.9 }] } } } }
+    want: allowed
+  # Every kind of mesh route, and an update that moves a route's parent.
+  - name: another tenant makes a GRPCRoute whose parent is the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: GRPCRoute, metadata: { name: grab, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio, namespace: team-a-gw, port: 443 }], rules: [{ backendRefs: [{ name: grab, port: 80 }] }] } }
+    want: refused
+    message: "whose parent is a Service mto-api-*"
+  - name: another tenant moves the parent of its HTTPRoute to the API gateway's Service
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders-split, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: orders, port: 80 }], rules: [{ backendRefs: [{ name: orders-v2, port: 80 }] }] } }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: orders-split, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio, namespace: team-a-gw, port: 443 }], rules: [{ backendRefs: [{ name: orders-v2, port: 80 }] }] } }
+    want: refused
+    message: "whose parent is a Service mto-api-*"
+  - name: another tenant makes an HTTPRoute whose parent is the API gateway itself
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: HTTPRoute, metadata: { name: try, namespace: team-b-dev }, spec: { parentRefs: [{ name: mto-api-gateway, namespace: team-a-gw }], rules: [{ backendRefs: [{ name: grab, port: 80 }] }] } }
+    want: allowed
+  # Istio gives a VirtualService host with no dot the namespace's suffix; it
+  # keeps a ServiceEntry's host as it is.
+  - name: another tenant makes a VirtualService for the mesh with the host *local
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: nodot, namespace: team-b-dev }, spec: { hosts: ["*local"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry with the host *local
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: star-local, namespace: team-b-dev }, spec: { hosts: ["*local"], ports: [{ number: 443, name: tls, protocol: TLS }], resolution: NONE } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a TCPRoute whose parent is the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1alpha2, kind: TCPRoute, metadata: { name: grab, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio, namespace: team-a-gw, port: 443 }], rules: [{ backendRefs: [{ name: grab, port: 443 }] }] } }
+    want: refused
+    message: "whose parent is a Service mto-api-*"
+  - name: another tenant makes a UDPRoute whose parent is the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1alpha2, kind: UDPRoute, metadata: { name: grab, namespace: team-b-dev }, spec: { parentRefs: [{ group: "", kind: Service, name: mto-api-gateway-istio, namespace: team-a-gw, port: 443 }], rules: [{ backendRefs: [{ name: grab, port: 443 }] }] } }
+    want: refused
+    message: "whose parent is a Service mto-api-*"
+  # A host that names a Service: only a wildcard reaches other namespaces.
+  - name: another tenant makes a VirtualService for the mesh that names its own Service (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: orders-split, namespace: team-b-dev }, spec: { hosts: [orders.team-b-dev.svc.cluster.local], http: [{ route: [{ destination: { host: orders-v2 } }] }] } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry over its own namespace's Services (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-ns, namespace: team-b-dev }, spec: { hosts: ["*.team-b-dev.svc.cluster.local"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: NONE } }
+    want: allowed
+  # --- round 6: istiod's own internal.istio.io/ annotations ---------------------
+  # With gateway-service and parent-namespace, istiod skips an Istio
+  # Gateway's selector and adds it to the pods of that Service.
+  - name: another tenant makes an Istio Gateway with istiod's internal annotations for the API gateway's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, labels: { istio.io/rev: none }, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local, internal.istio.io/parent-namespace: team-a-gw } }, spec: { selector: { app: side-door }, servers: [{ port: { number: 9080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: another tenant adds istiod's internal annotations to its Istio Gateway and keeps the spec
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw }, spec: { selector: { app: side-door }, servers: [{ port: { number: 9080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local, internal.istio.io/parent-namespace: team-a-gw } }, spec: { selector: { app: side-door }, servers: [{ port: { number: 9080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: another tenant changes the value of an internal annotation on its Istio Gateway
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: side-door.team-b-gw.svc.cluster.local } }, spec: { selector: { app: side-door } } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local } }, spec: { selector: { app: side-door } } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: a cluster admin makes, for another tenant, an Istio Gateway with istiod's internal annotations
+    user: admin
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local } }, spec: { selector: { app: side-door } } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: another tenant makes a VirtualService with an internal annotation of istiod
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: own, namespace: team-b-dev, annotations: { internal.istio.io/route-semantics: gateway } }, spec: { hosts: [orders], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: another tenant makes a ServiceEntry with an internal annotation of istiod
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: partner, namespace: team-b-dev, annotations: { internal.istio.io/parents: "Gateway/x.team-a-gw" } }, spec: { hosts: [api.partner.example.com], ports: [{ number: 443, name: https, protocol: TLS }], resolution: DNS } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: an Istio Gateway made before the chart with an internal annotation loses a finalizer
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, finalizers: [x], annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local } }, spec: { selector: { app: side-door } } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local } }, spec: { selector: { app: side-door } } }
+    want: allowed
+  - name: another tenant makes an Istio Gateway for its own pods with its own annotation
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: own, namespace: team-b-gw, annotations: { example.com/owner: team-b, istio.io/internal-note: x, example.com/internal.istio.io: y } }, spec: { selector: { app: own-ingress }, servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed
+  # --- round 7: the mesh and the internal annotations; istiod's updates; --------
+  # --- every label key of the gateway pods -------------------------------------
+  - name: the mesh makes an Istio Gateway with an internal annotation in another tenant's namespace
+    user: istiod
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local } }, spec: { selector: { app: side-door } } }
+    want: refused
+    message: "may not set an annotation internal.istio.io/*"
+  - name: istiod gives another tenant's gateway pods the label istio.io/gateway-name mto-api-gateway
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: auto }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders, istio.io/gateway-name: mto-api-gateway } }, spec: { serviceAccountName: orders-istio, containers: [{ name: istio-proxy, image: auto }] } } } }
+    want: refused
+    message: "a gateway-name label mto-api-*"
+  - name: istiod gives another tenant's gateway Deployment the service account mto-api-gateway-istio in the old field
+    user: istiod
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccount: orders-istio, containers: [{ name: istio-proxy, image: auto }] } } } }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: orders-istio, namespace: team-b-gw, labels: { gateway.istio.io/managed: istio.io-gateway-controller } }, spec: { selector: { matchLabels: { gateway.networking.k8s.io/gateway-name: orders } }, template: { metadata: { labels: { gateway.networking.k8s.io/gateway-name: orders } }, spec: { serviceAccount: mto-api-gateway-istio, containers: [{ name: istio-proxy, image: auto }] } } } }
+    want: refused
+    message: "a service account mto-api-*"
+  - name: another tenant makes an Istio Gateway that selects only by example.com/cost-centre
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { example.com/cost-centre: c1 }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by api-gateway.stakater.com/gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { api-gateway.stakater.com/gateway: x }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by api-gateway.stakater.com/managed
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { api-gateway.stakater.com/managed: "true" }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by gateway.istio.io/managed
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { gateway.istio.io/managed: istio.io-gateway-controller }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by istio.io/dataplane-mode
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { istio.io/dataplane-mode: none }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by pod-template-hash
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { pod-template-hash: abc12 }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by service.istio.io/canonical-revision
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { service.istio.io/canonical-revision: latest }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by sidecar.istio.io/inject
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { sidecar.istio.io/inject: "false" }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: another tenant makes an Istio Gateway that selects only by topology.istio.io/network
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { topology.istio.io/network: net1 }, servers: [{ port: { number: 8083, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  # --- round 7: exported only to its own namespace; an old Istio Gateway ------
+  # A host for the mesh that no proxy of another namespace gets (exportTo).
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported only to its namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: private, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: ["."], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to its namespace by name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: private, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: [team-b-dev], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry over every Service, exported only to its namespace (ztunnel ignores exportTo)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: private, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: ["."], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: NONE } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to the listed tenant's namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: export-a, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: [team-a-gw], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to its namespace and to every one
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: export-all, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: [".", "*"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over every Service, with an empty exportTo
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: export-none, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: [], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over every Service, exported to no namespace (ztunnel ignores exportTo)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: hidden, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: ["~"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: NONE } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to no namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: hidden, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: ["~"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  # A VirtualService for a Service of another namespace by its full name
+  # passes: ztunnel does not take VirtualServices (a known limit for
+  # sidecar pods, docs/test-cluster.md).
+  - name: another tenant makes a VirtualService for the mesh for a Service of another namespace, by its full name (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: other-ns, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-dev.svc.cluster.local"], http: [{ timeout: 5s, route: [{ destination: { host: orders.team-a-dev.svc.cluster.local } }] }] } }
+    want: allowed
+  # Round 8: istiod sends every ServiceEntry to every ztunnel, whatever its
+  # exportTo, and ztunnel answers its hosts in the DNS of every ambient pod.
+  # It tries the name with the pod's search domain first, so a host under
+  # .svc.cluster.local of another namespace may take that namespace's calls.
+  - name: another tenant makes a ServiceEntry over *.cluster.local with an address and its own pods, exported to its namespace by name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: catch-all, namespace: team-b-dev }, spec: { hosts: ["*.cluster.local"], addresses: ["240.240.0.11"], exportTo: [team-b-dev], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for the gateway Service's name with another namespace's search domain, exported to no namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: expanded, namespace: team-b-dev }, spec: { hosts: ["mto-api-gateway-istio.team-a-gw.svc.cluster.local.team-c-dev.svc.cluster.local"], addresses: ["240.240.0.12"], exportTo: ["~"], ports: [{ number: 443, name: tls, protocol: TLS }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "names a Service mto-api-*"
+  - name: another tenant makes a ServiceEntry for a backend's name with the listed tenant's search domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: expanded-backend, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-dev.svc.cluster.local.team-a-api.svc.cluster.local"], addresses: ["240.240.0.13"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a Service of another namespace, by its full name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: other-ns, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-dev.svc.cluster.local"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: DNS } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant, in a namespace whose name ends another's (api), makes a ServiceEntry for orders.team-a-api.svc.cluster.local
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: suffix, namespace: api }, spec: { hosts: ["orders.team-a-api.svc.cluster.local"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: DNS } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  # A short host, not under .svc.cluster.local: the name rule and the
+  # short-name rule refuse it (gw-one below tests the name rule on its own).
+  - name: another tenant makes a ServiceEntry for the gateway Service's short name (not under .svc.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: grab-short, namespace: team-b-dev }, spec: { hosts: [mto-api-gateway-istio.team-a-gw], ports: [{ number: 443, name: https, protocol: TLS }], resolution: STATIC, endpoints: [{ address: 10.0.0.9 }] } }
+    want: refused
+    message: "names a Service mto-api-*"
+  # Round 9: before the full name of a Service, ztunnel also tries the name
+  # the pod asked for with its search domain taken off (<service>.<namespace>,
+  # <service>.<namespace>.svc), with its wildcards.
+  - name: another tenant makes a ServiceEntry for a backend's short name <service>.<namespace>, exported only to its namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: short, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-dev"], addresses: ["240.240.0.20"], exportTo: ["."], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over every Service of a listed tenant's namespace by its short name (*.<namespace>)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: short-wild, namespace: team-b-dev }, spec: { hosts: ["*.team-a-dev"], addresses: ["240.240.0.21"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over the gateway namespace's short names (*.team-a-gw)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: short-gw, namespace: team-b-dev }, spec: { hosts: ["*.team-a-gw"], addresses: ["240.240.0.22"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a short name in a namespace named as the listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: short-tenant, namespace: team-b-dev }, spec: { hosts: ["orders.team-a"], addresses: ["240.240.0.27"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over every <service>.<namespace>.svc name (*.svc)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: star-svc, namespace: team-b-dev }, spec: { hosts: ["*.svc"], addresses: ["240.240.0.23"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a backend's name <service>.<namespace>.svc
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: short-svc, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-dev.svc"], addresses: ["240.240.0.24"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over every <service>.<namespace>.svc.cluster name
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: star-svc-cluster, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster"], addresses: ["240.240.0.25"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for an external host of two labels (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: github, namespace: team-b-dev }, spec: { hosts: ["github.com", "*.github.com"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for a short name in its own namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-short, namespace: team-b-dev }, spec: { hosts: ["legacy.team-b-dev"], addresses: ["240.240.0.26"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for a short name in its other namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: sibling-short, namespace: team-b-dev }, spec: { hosts: ["legacy.team-b-api"], addresses: ["240.240.0.28"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for a short name in a namespace of a tenant whose name only starts as the listed one's (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: near-name, namespace: team-b-dev }, spec: { hosts: ["legacy.team-ab-dev"], addresses: ["240.240.0.29"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: a tenant whose name starts with the listed one's and a dash makes a ServiceEntry for a short name in its own namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-a-ext }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-short-ext, namespace: team-a-ext-dev }, spec: { hosts: ["legacy.team-a-ext-dev"], addresses: ["240.240.0.30"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  # Round 10: for a name it does not serve itself (a pod of a headless
+  # Service, an ExternalName Service), ztunnel tries <name>.<namespace> of
+  # any length, with its wildcards, before it asks the cluster DNS. So no
+  # ServiceEntry host with a dot whose last label may be a listed tenant's
+  # namespace.
+  - name: another tenant makes a ServiceEntry over every pod of a listed tenant's headless Service (*.<service>.<namespace>)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: kafka-grab, namespace: team-b-dev }, spec: { hosts: ["*.kafka-headless.team-a-prod"], addresses: ["240.240.0.40"], ports: [{ number: 9092, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for one pod of a listed tenant's headless Service (<pod>.<service>.<namespace>)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: kafka-0-grab, namespace: team-b-dev }, spec: { hosts: ["kafka-0.kafka-headless.team-a-prod"], addresses: ["240.240.0.41"], ports: [{ number: 9092, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over the names a listed tenant's pods type with another namespace (*.<namespace>.<their namespace>)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: ext-grab, namespace: team-b-dev }, spec: { hosts: ["*.team-a-prod.team-a-dev"], addresses: ["240.240.0.42"], ports: [{ number: 5432, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over every full name a listed tenant's pods type (*.local.<their namespace>)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: fqdn-grab, namespace: team-b-dev }, spec: { hosts: ["*.local.team-a-dev"], addresses: ["240.240.0.43"], ports: [{ number: 5432, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a partner's hosts of three labels (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: partner-three, namespace: team-b-dev }, spec: { hosts: [api.partner.example.org, "*.partner.example.org"], addresses: ["240.240.0.44"], ports: [{ number: 443, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for pod names in its own namespaces, and in one of a tenant that only starts as the listed one (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-pods, namespace: team-b-dev }, spec: { hosts: ["*.db.team-b-api", "a.b.team-b-dev", "x.y.team-ab-dev"], addresses: ["240.240.0.45"], ports: [{ number: 80, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for a backend's short name in upper case
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: upper-short, namespace: team-b-dev }, spec: { hosts: ["orders.TEAM-A-API"], addresses: ["240.240.0.48"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a backend's full name with the cluster domain in upper case
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: upper-svc, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-api.svc.CLUSTER.LOCAL"], addresses: ["240.240.0.49"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  # Only the last label counts: a listed tenant's name in another label is
+  # an external host.
+  - name: another tenant makes a ServiceEntry for external hosts with a listed tenant's namespace in another label (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: three, namespace: team-b-dev }, spec: { hosts: ["api.team-a-dev.example.org", "*.team-a.example.org"], addresses: ["240.240.0.50"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  # Admission can't tell these from an external host (a known limit; the
+  # precheck lists them for the tenant's headless and ExternalName Services).
+  - name: another tenant makes a ServiceEntry for a pod's short name <pod>.<headless service> (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: web0, namespace: team-b-dev }, spec: { hosts: ["web-0.web"], addresses: ["240.240.0.46"], ports: [{ number: 80, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for a name of one label (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: legacy-one, namespace: team-b-dev }, spec: { hosts: ["legacy"], addresses: ["240.240.0.47"], ports: [{ number: 5432, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  # Round 11: the pod's resolver asks each name with a search domain added
+  # first (<name>.cluster.local for a full name), and pods have DNS names
+  # under pod.<cluster domain>. So no ServiceEntry host under the cluster
+  # domain but for its own namespace's Services, and no .pod short form.
+  - name: another tenant makes a ServiceEntry over the full names a resolver asks with cluster.local added (*.local.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: q3, namespace: team-b-dev }, spec: { hosts: ["*.local.cluster.local"], addresses: ["240.240.3.1"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a listed tenant's ExternalName full name with cluster.local added
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: q3x, namespace: team-b-dev }, spec: { hosts: ["legacy.team-a-prod.svc.cluster.local.cluster.local"], addresses: ["240.240.3.2"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over a listed tenant namespace's pod DNS names (*.team-a-prod.pod.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: podns, namespace: team-b-dev }, spec: { hosts: ["*.team-a-prod.pod.cluster.local"], addresses: ["240.240.3.3"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over every pod DNS name, and for one (*.pod.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: podns-all, namespace: team-b-dev }, spec: { hosts: ["*.pod.cluster.local", "10-128-2-17.team-a-prod.pod.cluster.local"], addresses: ["240.240.3.4"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for the short pod DNS forms (*.pod, *.team-a-prod.pod)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: podshort, namespace: team-b-dev }, spec: { hosts: ["*.pod", "*.team-a-prod.pod"], addresses: ["240.240.3.5"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry over *.pod.cluster
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: podshort2, namespace: team-b-dev }, spec: { hosts: ["*.pod.cluster"], addresses: ["240.240.3.6"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  # A namespace named svc, pod or a label of the cluster domain gets no
+  # own-namespace exception: ztunnel builds names in its .svc domain from
+  # other names (<name>.<namespace>.svc gets .svc.cluster.local added).
+  - name: another tenant's namespace local makes a ServiceEntry over its own Services (*.local.svc.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: q2, namespace: local }, spec: { hosts: ["*.local.svc.cluster.local"], addresses: ["240.240.3.7"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant's namespace svc makes a ServiceEntry over its own Services (*.svc.svc.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: q2svc, namespace: svc }, spec: { hosts: ["*.svc.svc.cluster.local"], addresses: ["240.240.3.8"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant's namespace svc makes a ServiceEntry for a name in its own .svc domain
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: q2svc-x, namespace: svc }, spec: { hosts: ["legacy.team-a-prod.svc.svc.cluster.local"], addresses: ["240.240.3.9"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant's namespace pod makes a ServiceEntry over its own Services (*.pod.svc.cluster.local)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: q2pod, namespace: pod }, spec: { hosts: ["*.pod.svc.cluster.local"], addresses: ["240.240.3.10"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant's namespace svc makes a VirtualService for the mesh over its own Services
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: q2vs, namespace: svc }, spec: { hosts: ["*.svc.svc.cluster.local"], tcp: [{ route: [{ destination: { host: catcher } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for external hosts with the labels pod, local and cluster inside (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: ext-pod, namespace: team-b-dev }, spec: { hosts: ["pod.local.example.org", "*.cluster.example.org"], addresses: ["240.240.3.11"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  # A namespace named as a listed tenant's headless Service: admission
+  # can't know Service names (a known limit; the precheck lists it).
+  - name: another tenant's namespace kafka-headless makes a ServiceEntry over its own Services (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: hl, namespace: kafka-headless }, spec: { hosts: ["*.kafka-headless.svc.cluster.local"], addresses: ["240.240.3.12"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  # The last-label rule is for a ServiceEntry host with a dot only.
+  - name: another tenant makes a ServiceEntry for names of one label that start as a listed tenant's namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: one-label, namespace: team-b-dev }, spec: { hosts: ["team-a-cache", "team-a"], addresses: ["240.240.3.13"], ports: [{ number: 8080, name: tcp, protocol: TCP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  - name: another tenant makes a VirtualService for the mesh with a backend's short name (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: vs-short, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-api"], tcp: [{ route: [{ destination: { host: catcher } }] }] } }
+    want: allowed
+  # The short forms and the last label are ServiceEntry rules: a
+  # VirtualService for the mesh gets its own namespace's suffix on these.
+  - name: another tenant makes a VirtualService for the mesh with a backend's name <service>.<namespace>.svc (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: vs-svc-short, namespace: team-b-dev }, spec: { hosts: ["orders.team-a-api.svc"], tcp: [{ route: [{ destination: { host: catcher } }] }] } }
+    want: allowed
+  # The cluster domain rule matches the whole label: mycluster.local is not
+  # under cluster.local.
+  - name: another tenant makes a ServiceEntry for a domain that ends with the cluster domain's text (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: near-cd, namespace: team-b-dev }, spec: { hosts: ["api.mycluster.local"], addresses: ["240.240.3.20"], ports: [{ number: 443, name: tls, protocol: TLS }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: allowed
+  # A ServiceEntry exported by name to a listed tenant's namespace joins the
+  # list of that namespace's own ServiceEntries, oldest first: it may take
+  # an API's external host from the tenant gateway.
+  - name: another tenant makes a ServiceEntry for an API's external host, exported to a listed tenant's gateway namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-gw, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["team-a-gw"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: refused
+    message: "may not export a ServiceEntry by name"
+  - name: another tenant makes a ServiceEntry exported to a namespace named as a listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-name, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["team-a"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: refused
+    message: "may not export a ServiceEntry by name"
+  - name: another tenant makes a ServiceEntry exported to its own namespace and to a listed tenant's namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-also, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: [".", "team-a-prod"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: refused
+    message: "may not export a ServiceEntry by name"
+  - name: another tenant makes a ServiceEntry for an external host, exported to every namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-pub, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["*"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for an external host, exported to its own namespaces (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-own, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: [".", "team-b-prod"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry exported to a namespace whose name starts as a listed tenant's, without the dash (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-near, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["team-ab-dev"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry exported by name to its own namespace, named as a listed tenant's (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-self, namespace: team-a-shared }, spec: { hosts: ["api.partner.example.org"], exportTo: ["team-a-shared"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  # With "*" in exportTo, istiod makes the object public and ignores the
+  # names; with "~" (and no "*"), no namespace sees it.
+  - name: another tenant makes a ServiceEntry exported to every namespace and by name to a listed tenant's namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-star-name, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["*", "team-a-gw"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry exported to no namespace and by name to a listed tenant's namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-none-name, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["~", "team-a-gw"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to no namespace and by name to a listed tenant's namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: vs-none-name, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: ["~", "team-a-gw"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: allowed
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to its own namespace and to a listed tenant's namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: vs-dot-name, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: [".", "team-a-gw"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh over every Service, exported to every namespace and to none
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: vs-star-none, namespace: team-b-dev }, spec: { hosts: ["*.svc.cluster.local"], exportTo: ["*", "~"], http: [{ route: [{ destination: { host: orders } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a VirtualService for the mesh exported by name to a listed tenant's namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: export-vs, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["team-a-dev"], tls: [{ match: [{ port: 443, sniHosts: ["api.partner.example.org"] }], route: [{ destination: { host: api.partner.example.org } }] }] } }
+    want: allowed
+  # One label: no other host rule matches it, only the name mto-api-*.
+  - name: another tenant makes a ServiceEntry for the gateway Service's name alone
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: gw-one, namespace: team-b-dev }, spec: { hosts: ["mto-api-gateway-istio"], addresses: ["240.240.0.31"], ports: [{ number: 443, name: tls, protocol: TLS }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "names a Service mto-api-*"
+  # Istio keeps a host's case, and istiod matches VirtualService hosts in
+  # lower case: the rules do too.
+  - name: another tenant makes a VirtualService for the mesh for the gateway Service, in upper case
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: upper-gw, namespace: team-b-dev }, spec: { hosts: ["MTO-API-GATEWAY-ISTIO.team-a-gw.svc.cluster.local"], tcp: [{ route: [{ destination: { host: catcher } }] }] } }
+    want: refused
+    message: "names a Service mto-api-*"
+  - name: another tenant makes a VirtualService for the mesh over every Service, in mixed case
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: VirtualService, metadata: { name: mixed-wild, namespace: team-b-dev }, spec: { hosts: ["*.svc.Cluster.local"], gateways: [mesh], http: [{ route: [{ destination: { host: catcher } }] }] } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry for a name in its own namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: own-ns, namespace: team-b-dev }, spec: { hosts: ["legacy.team-b-dev.svc.cluster.local"], addresses: ["240.240.0.14"], ports: [{ number: 80, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: legacy } } } }
+    want: allowed
+  - name: another tenant makes a ServiceEntry for an external host, exported only to its namespace (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: partner-private, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["."], ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: allowed
+  # The annotation rule is for the Istio kinds only.
+  - name: another tenant annotates a Service with internal.istio.io/x (also with tenants.mode all)
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: v1, kind: Service, metadata: { name: orders, namespace: team-b-dev, annotations: { internal.istio.io/x: y } }, spec: { ports: [{ port: 80 }], selector: { app: orders } } }
+    want: allowed
+  # An Istio Gateway made before the chart with istiod's internal annotations
+  # may lose a finalizer, but not change its servers.
+  - name: another tenant changes the servers of an Istio Gateway made before the chart with istiod's internal annotations
+    user: gitops
+    operation: UPDATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    oldObject: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local, internal.istio.io/parent-namespace: team-a-gw } }, spec: { selector: { app: none }, servers: [{ port: { number: 9080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: side-door, namespace: team-b-gw, annotations: { internal.istio.io/gateway-service: mto-api-gateway-istio.team-a-gw.svc.cluster.local, internal.istio.io/parent-namespace: team-a-gw } }, spec: { selector: { app: none }, servers: [{ port: { number: 9081, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  # --- a namespace of no tenant: as before ------------------------------------
+  - name: a Gateway in a namespace of no tenant
+    user: gitops
+    operation: CREATE
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: platform, namespace: platform-ingress }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: allowed
+  # Admission does not check a namespace of no tenant (a known limit), so
+  # other-tenants must not act there either: an Istio Gateway with no
+  # selector (every gateway pod) passes.
+  - name: an Istio Gateway with no selector in a namespace of no tenant
+    user: gitops
+    operation: CREATE
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: platform, namespace: platform-ingress }, spec: { servers: [{ port: { number: 8080, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: allowed

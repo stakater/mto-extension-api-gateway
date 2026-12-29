@@ -1,0 +1,115 @@
+# The OpenShift suite (story G.38): `make openshift` runs test/openshift/*.bats
+# on the OpenShift test cluster where the public tutorial ran. Nightly, on a
+# release tag, and on demand. It needs the repository secret
+# OPENSHIFT_TEST_KUBECONFIG, a cluster admin's kubeconfig of that cluster
+# (docs/planning/G38-openshift-suite.md). Without the secret, the job says so
+# in its summary and ends green.
+name: OpenShift
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time: two runs would share the cluster's tenants.
+concurrency:
+  group: openshift
+  cancel-in-progress: false
+
+jobs:
+  openshift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      KUBECTL_VERSION: v1.34.3
+      REPORT: test/openshift/.report
+    steps:
+      - name: The kubeconfig secret
+        id: secret
+        env:
+          KUBECONFIG_DATA: ${{ secrets.OPENSHIFT_TEST_KUBECONFIG }}
+        run: |
+          if [ -n "$KUBECONFIG_DATA" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### OpenShift suite"
+              echo "Not run: the repository has no secret \`OPENSHIFT_TEST_KUBECONFIG\`."
+              echo "A repository admin adds it: a cluster admin's kubeconfig of the OpenShift test cluster (docs/planning/G38-openshift-suite.md)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secret.outputs.ready == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.secret.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Install kubectl
+        if: steps.secret.outputs.ready == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Log in
+        if: steps.secret.outputs.ready == 'true'
+        env:
+          KUBECONFIG_DATA: ${{ secrets.OPENSHIFT_TEST_KUBECONFIG }}
+        run: |
+          umask 077
+          printf '%s\n' "$KUBECONFIG_DATA" > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          # The log is public: hide the cluster's address and domain in it.
+          server=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+          [ -z "$server" ] || echo "::add-mask::$server"
+          domain=$(kubectl get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}')
+          [ -z "$domain" ] || echo "::add-mask::$domain"
+          echo "APPS_DOMAIN=$domain" >> "$GITHUB_ENV"
+
+      - name: make openshift
+        if: steps.secret.outputs.ready == 'true'
+        run: make openshift
+
+      - name: Job summary
+        if: always() && steps.secret.outputs.ready == 'true'
+        run: |
+          # The report is kept as an artifact: leave the cluster's domain out of it.
+          if [ -n "$APPS_DOMAIN" ] && [ -d "$REPORT" ]; then
+            find "$REPORT" -type f -exec sed -i "s/${APPS_DOMAIN//./\\.}/<apps domain>/g" {} +
+          fi
+          {
+            echo "### OpenShift suite"
+            cat "$REPORT/versions.md" 2>/dev/null || echo "No versions: the suite stopped before it read them."
+            echo
+            grep -E '^1\.\.[0-9]+' "$REPORT/tap.txt" 2>/dev/null | sed 's/^1\.\./Cases: /' || true
+            failed=$(grep -E '^not ok ' "$REPORT/tap.txt" 2>/dev/null | sed 's/^/- /')
+            echo "${failed:-No failed case.}"
+            skipped=$(grep -E '^ok .* # skip' "$REPORT/tap.txt" 2>/dev/null | sed 's/^/- /')
+            [ -z "$skipped" ] || { echo; echo "Skipped:"; echo "$skipped"; }
+            echo
+            sed 's/^/    /' "$REPORT/cleanup.txt" 2>/dev/null || echo "No cleanup.txt: the suite stopped before it made anything."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        if: always() && steps.secret.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openshift-report
+          path: ${{ env.REPORT }}/
+          if-no-files-found: warn
+          # The report folder starts with a dot: upload-artifact v4 skips hidden folders unless told.
+          include-hidden-files: true

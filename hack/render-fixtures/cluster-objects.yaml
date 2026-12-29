@@ -1,0 +1,99 @@
+# The routes and Services in the cluster besides those the api renders make
+# (story G.3). The children read them as Template Operator does, by the
+# tenant label (hack/render -objects): a backend Service for each API on a
+# Service, with its port; a route on team-b's gateway that no api instance
+# made (listed as not an API, on its own host, so no API is held back); and
+# routes the child must not see or must ignore: one in a namespace that only
+# looks like team-a's, one on another gateway, one whose parent has no
+# namespace (so its own namespace, where team-a has no gateway), and one an
+# api instance made
+# (the extension's label) for an API the parent has not checked yet, on
+# orders' host and path: orders stays served.
+apiVersion: v1
+kind: Service
+metadata: { name: orders, namespace: team-a-dev }
+spec: { type: ClusterIP, selector: { app: orders }, ports: [{ name: http, port: 80, targetPort: 8080 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: x, namespace: team-a-dev }
+spec: { type: ClusterIP, selector: { app: x }, ports: [{ name: http, port: 80 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: e, namespace: team-a-dev }
+spec: { type: ClusterIP, selector: { app: e }, ports: [{ name: http, port: 80 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rl, namespace: team-a-dev }
+spec: { type: ClusterIP, selector: { app: rl }, ports: [{ name: http, port: 80 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: payments, namespace: team-a-test }
+spec: { type: ClusterIP, selector: { app: payments }, ports: [{ name: http, port: 8080 }, { name: admin, port: 9090 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: catalog, namespace: team-b-dev }
+spec: { type: ClusterIP, selector: { app: catalog }, ports: [{ name: http, port: 8080 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rl, namespace: team-b-dev }
+spec: { type: ClusterIP, selector: { app: rl }, ports: [{ name: http, port: 80 }] }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: legacy-route, namespace: team-b-dev }
+spec:
+  parentRefs: [{ name: mto-api-gateway, namespace: team-b-dev }]
+  hostnames: [legacy.team-b.apis.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /legacy } }]
+      backendRefs: [{ name: catalog, port: 8080 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: sneaky, namespace: lookalike }
+spec:
+  parentRefs: [{ name: mto-api-gateway, namespace: team-a-test }]
+  hostnames: [orders.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /orders/v2/x } }]
+      backendRefs: [{ name: sneaky, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: elsewhere, namespace: team-a-dev }
+spec:
+  parentRefs: [{ name: another-gateway, namespace: team-a-test }]
+  hostnames: [orders.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /orders } }]
+      backendRefs: [{ name: orders, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api.pending
+  namespace: team-a-dev
+  labels: { api-gateway.stakater.com/managed: "true", stakater.com/tenant: team-a }
+  annotations: { api-gateway.stakater.com/api: pending }
+spec:
+  parentRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: mto-api-gateway, namespace: team-a-test }]
+  hostnames: [orders.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /orders } }]
+      backendRefs: [{ name: orders, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: ownns, namespace: team-a-dev }
+spec:
+  parentRefs: [{ name: mto-api-gateway }]
+  hostnames: [orders.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /orders } }]
+      backendRefs: [{ name: orders, port: 80 }]

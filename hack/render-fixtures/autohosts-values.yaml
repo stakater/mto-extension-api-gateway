@@ -1,0 +1,19 @@
+# Automatic internal hosts (story G.35), on top of values.yaml: the switch
+# on, and one grant of each kind that an automatic host may meet. check 33
+# (autohosts) reads it.
+gateway:
+  automaticInternalHosts: true
+  internalDomain: apps.cluster.example.com
+  # granted-team-b-dev is also the automatic host of the API granted in
+  # team-b-dev: that API gets no automatic host, and the grant stays.
+  internalHosts:
+    team-b: [billing-team-b.apps.cluster.example.com, granted-team-b-dev.apps.cluster.example.com]
+  # The automatic host of the API sharedhost in team-b-dev: refused.
+  sharedHosts:
+    - host: sharedhost-team-b-dev.apps.cluster.example.com
+      paths:
+        team-a: [/s]
+  # values.yaml's extra host names of tenant team, and the automatic host of
+  # the API extrahost in team-b-dev: refused.
+  extraHostnames:
+    team: [shared.example.org, x.wild.example.org, orders.apis.example.com, extrahost-team-b-dev.apps.cluster.example.com]

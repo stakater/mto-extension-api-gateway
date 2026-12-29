@@ -1,0 +1,39 @@
+{{- /* The waypoint alert (ADR-0007), with monitoring.waypointAlert.enabled:
+       one PrometheusRule in the release namespace. It fires when the
+       extension's waypoint in a namespace has no ready pod. Then every other
+       pod's call to the namespace's Services fails, while calls through the
+       tenant's gateway still work (measured on the kind lab, Istio 1.30.8).
+       The tenant's status can't show this: Istio keeps the Service's
+       condition istio.io/WaypointBound True.
+       It reads kube-state-metrics (kube_deployment_status_replicas_available)
+       for the Deployment that Istio makes for each waypoint Gateway, named
+       like it. The Prometheus that evaluates the rule must read that metric
+       for every tenant namespace. A team's own waypoint
+       (backendLock.existingWaypoints) is not covered. */ -}}
+{{- $a := .Values.monitoring.waypointAlert }}
+{{- if $a.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+{{- fail "monitoring.waypointAlert.enabled is true, but the cluster has no PrometheusRule API (monitoring.coreos.com/v1, from the Prometheus Operator; OpenShift has it). With helm template, add --api-versions monitoring.coreos.com/v1/PrometheusRule. Or set monitoring.waypointAlert.enabled=false" }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mto-api-gateway-waypoints
+  namespace: {{ .Release.Namespace }}
+  {{- with $a.labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  groups:
+    - name: mto-api-gateway-waypoints
+      rules:
+        - alert: MtoApiGatewayWaypointDown
+          expr: max by (namespace) (kube_deployment_status_replicas_available{deployment="mto-api-gateway-waypoint"}) < 1
+          for: {{ $a.for }}
+          labels:
+            severity: {{ $a.severity }}
+          annotations:
+            summary: {{ `The API gateway waypoint in {{ $labels.namespace }} has no ready pod` | quote }}
+            description: {{ `The waypoint mto-api-gateway-waypoint in namespace {{ $labels.namespace }} has no ready pod. Calls from other pods to the Services of that namespace fail until it is back; calls through the tenant's API gateway still work. See its pods: oc get pods -n {{ $labels.namespace }} -l gateway.networking.k8s.io/gateway-name=mto-api-gateway-waypoint` | quote }}
+{{- end }}

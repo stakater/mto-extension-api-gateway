@@ -1,0 +1,81 @@
+# Admission cases for story G.32 (AC-ISO-15) with two tenants listed:
+# tenants.list [team-a, team-c]. Both are checked as listed tenants; team-b,
+# not listed, keeps its own gateways and routes. hack/chart-render-tests.sh
+# (scope) runs them on the chart rendered with that list.
+users:
+  gitops: system:serviceaccount:openshift-gitops:argocd-application-controller
+cases:
+  - name: the second listed tenant's GitOps makes a Gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: own, namespace: team-c-dev }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: refused
+    message: "only the API gateway extension makes a Gateway"
+  - name: the second listed tenant's GitOps makes a Deployment whose pods get a sidecar
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-c }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy, namespace: team-c-dev }, spec: { selector: { matchLabels: { app: legacy } }, template: { metadata: { labels: { app: legacy, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: refused
+    message: "sidecar.istio.io/inject=true"
+  - name: a tenant that is not listed makes a Gateway
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: { name: orders-gateway, namespace: team-b-gw }, spec: { gatewayClassName: istio, listeners: [{ name: http, port: 80, protocol: HTTP }] } }
+    want: allowed
+  - name: a tenant that is not listed makes a Deployment whose pods get a sidecar
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: apps/v1, kind: Deployment, metadata: { name: legacy, namespace: team-b-dev }, spec: { selector: { matchLabels: { app: legacy } }, template: { metadata: { labels: { app: legacy, sidecar.istio.io/inject: "true" } }, spec: { containers: [{ name: c, image: busybox }] } } } }
+    want: allowed
+  - name: a tenant that is not listed makes a Route for a host of the second listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: orders.team-c.apis.example.com, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for orders.team-c.apis.example.com: it is a host"
+  - name: a tenant that is not listed makes a wildcard Route over the second listed tenant's hosts
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { host: www.team-c.apis.example.com, wildcardPolicy: Subdomain, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "for *.team-c.apis.example.com: it covers a host"
+  - name: a tenant that is not listed makes a Route with no host whose subdomain ends with the second listed tenant
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: grab, namespace: team-b-gw }, spec: { subdomain: orders.team-c, to: { kind: Service, name: grab } } }
+    want: refused
+    message: "with no host: it gets orders.team-c, more than one label"
+  - name: a tenant that is not listed makes a Route with no host and a subdomain of its own two labels
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: route.openshift.io/v1, kind: Route, metadata: { name: orders, namespace: team-b-gw }, spec: { subdomain: orders.team-b, to: { kind: Service, name: orders-gateway-istio } } }
+    want: allowed
+  - name: a tenant that is not listed makes an Istio Gateway that selects the second listed tenant's pods
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: Gateway, metadata: { name: grab, namespace: team-b-gw }, spec: { selector: { stakater.com/tenant: team-c }, servers: [{ port: { number: 80, name: http, protocol: HTTP }, hosts: ["*"] }] } }
+    want: refused
+    message: "whose selector may match the pods of an API gateway"
+  - name: a tenant that is not listed makes a ServiceEntry for a short name of the second listed tenant's Service
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: short-c, namespace: team-b-dev }, spec: { hosts: ["orders.team-c-dev"], addresses: ["240.240.0.51"], ports: [{ number: 8080, name: http, protocol: HTTP }], resolution: STATIC, workloadSelector: { labels: { app: catcher } } } }
+    want: refused
+    message: "matches the Services of other namespaces"
+  - name: another tenant makes a ServiceEntry exported to the second listed tenant's namespace
+    user: gitops
+    operation: CREATE
+    namespaceLabels: { stakater.com/tenant: team-b }
+    object: { apiVersion: networking.istio.io/v1, kind: ServiceEntry, metadata: { name: export-c, namespace: team-b-dev }, spec: { hosts: ["api.partner.example.org"], exportTo: ["team-c-dev"], location: MESH_EXTERNAL, ports: [{ number: 443, name: tls, protocol: TLS }], resolution: DNS } }
+    want: refused
+    message: "may not export a ServiceEntry by name"

@@ -1,0 +1,4 @@
+# What Template Operator would read for the valueFrom setting of the gateway
+# request n1234/a (parent-params.yaml). The tests check that it never shows.
+parameters:
+  claimHeaders: Secret-Text-From-Another-Namespace=x-leak

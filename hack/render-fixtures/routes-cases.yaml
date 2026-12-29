@@ -1,0 +1,55 @@
+# Story G.3, render check 25: routes and Services that change what team-a's
+# and team-b's children serve. Added to the cluster fixture; the check also
+# drops the Services team-a-dev/e and team-a-dev/rl and changes the port of
+# team-b-dev/catalog and the status of two API routes.
+#   - shadow: on xv2's host, a longer path: xv2 is held back;
+#   - exactop: on payments' host, the exact path of one of its operations:
+#     payments is held back;
+#   - catchall: no host names (every host of the listener), a path over
+#     orders' path: orders is held back;
+#   - free: a regular expression, on a host with no API: listed only;
+#   - rl: an ExternalName Service the extension did not make, rloff's
+#     backend: rloff is held back.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: shadow, namespace: team-a-dev }
+spec:
+  parentRefs: [{ name: mto-api-gateway, namespace: team-a-test }]
+  hostnames: [x.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /x-v2/admin } }]
+      backendRefs: [{ name: admin, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: exactop, namespace: team-a-test }
+spec:
+  parentRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: mto-api-gateway, namespace: team-a-test }]
+  hostnames: [orders.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: Exact, value: /payments/list } }]
+      backendRefs: [{ name: other, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: catchall, namespace: team-a-dev }
+spec:
+  parentRefs: [{ name: mto-api-gateway, namespace: team-a-test }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /orders } }]
+      backendRefs: [{ name: other, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: free, namespace: team-a-dev }
+spec:
+  parentRefs: [{ name: mto-api-gateway, namespace: team-a-test }]
+  hostnames: [free.team-a.apis.example.com]
+  rules:
+    - matches: [{ path: { type: RegularExpression, value: "/.*" } }]
+      backendRefs: [{ name: other, port: 80 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rl, namespace: team-a-dev }
+spec: { type: ExternalName, externalName: elsewhere.example.net }

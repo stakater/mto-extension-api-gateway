@@ -1,0 +1,23 @@
+{{- if .Values.teamAccess.templateInstances }}
+# Teams ask for their gateway and publish APIs with TemplateInstances. The
+# Multi-Tenant Operator binds a tenant's owners and editors to Kubernetes'
+# admin and edit roles in each tenant namespace, which give no right on
+# TemplateInstances (T11). This role is aggregated into both, so they may
+# create, change and delete TemplateInstances in their own namespaces, and
+# viewers may not. Admission (mto-api-gateway-requests) checks every request
+# to this extension's Templates; a Template accepts an instance only from the
+# namespaces its targetNamespaces allow. Turn it off when the platform already
+# grants this right.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mto-api-gateway-templateinstance-edit
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+  - apiGroups: ["templates.v2.stakater.com"]
+    resources: ["templateinstances"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+{{- end }}

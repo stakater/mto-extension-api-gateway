@@ -1,0 +1,121 @@
+# The live suite (story DX.3): `make live` makes the kind lab, installs the
+# Multi-Tenant Operator (Basic edition) with the Template Operator it ships,
+# installs the chart of this branch, and runs the default checks of
+# hack/lab/lib/chart_checks.py. The upgrade (story G.10): `make live-upgrade`
+# installs the chart of the base instead, upgrades it to this branch's and
+# rolls it back under a caller, then installs this branch's chart and runs the
+# same checks. A failed check turns its job red. Every chart and image is
+# public, so the jobs need no secret and run for a pull request from a fork too.
+name: Live
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    # Two jobs, each on its own runner and lab, named as its check.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: live
+            target: live
+          - name: upgrade
+            target: live-upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        # "bash" runs with -o pipefail; the default shell does not, and then
+        # `make live | tee` would hide a failed run.
+        shell: bash
+    env:
+      KIND_VERSION: v0.33.0
+      KUBECTL_VERSION: v1.33.12
+      HELM_VERSION: v3.14.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit and its first parent: on a pull request the merge commit and the base branch's tip, on a
+          # push the commit before. The upgrade starts from the first parent's chart.
+          fetch-depth: 2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kind and kubectl
+        # Into a directory of our own: the runner image ships its own versions.
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSLo "$RUNNER_TEMP/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x "$RUNNER_TEMP/bin/kind" "$RUNNER_TEMP/bin/kubectl"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          kind version
+          kubectl version --client
+          helm version --short
+
+      - name: The chart to upgrade from
+        id: from
+        if: matrix.target == 'live-upgrade'
+        run: |
+          from=$(git rev-parse HEAD^1)
+          if git cat-file -e "$from:charts/mto-extension-api-gateway-bootstrap/Chart.yaml" 2>/dev/null; then
+            echo "chart=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "chart=no" >> "$GITHUB_OUTPUT"
+            echo "The first parent $from has no chart: there is nothing to upgrade from, so the upgrade does not run." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: make ${{ matrix.target }}
+        if: matrix.target == 'live' || steps.from.outputs.chart == 'yes'
+        env:
+          FROM: HEAD^1
+        run: |
+          mkdir -p hack/lab/.state
+          make ${{ matrix.target }} 2>&1 | tee hack/lab/.state/live.log
+
+      - name: Job summary
+        if: always() && (matrix.target == 'live' || steps.from.outputs.chart == 'yes')
+        run: |
+          {
+            echo "### make ${{ matrix.target }}"
+            cat hack/lab/.state/versions.md 2>/dev/null || echo "No versions: the run stopped before the Multi-Tenant Operator was installed."
+            echo
+            # Each FAIL with its check, to run again: hack/lab/lab.sh chart-test --only <check>
+            fails=$(awk '/^--- /{check=$2; sub(/:$/, "", check)} /^FAIL /{print "- `" check "` " substr($0, 6)}' hack/lab/.state/live.log 2>/dev/null)
+            echo "${fails:-No failed check.}"
+            echo
+            grep -E '^[0-9]+ results, [0-9]+ failed|^make live(-upgrade)?: ' hack/lab/.state/live.log 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the results
+        if: always() && (matrix.target == 'live' || steps.from.outputs.chart == 'yes')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-results
+          path: |
+            hack/lab/.state/results-*.md
+            hack/lab/.state/versions.md
+            hack/lab/.state/live.log
+          if-no-files-found: warn
+          # The results are under hack/lab/.state; upload-artifact v4 skips hidden folders unless told.
+          include-hidden-files: true

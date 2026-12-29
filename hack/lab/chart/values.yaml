@@ -1,0 +1,40 @@
+# The bootstrap chart's values in the kind lab (lab.sh chart). __JWKS_A__ and
+# __JWKS_B__ are replaced with the lab issuers' key sets at install time, and
+# __TO_SA__ and __TO_NAMESPACE__ with the lab's Template Operator: the one the
+# Multi-Tenant Operator ships (lab.sh mto) or the one built from TO_SRC.
+templateOperator:
+  serviceAccountName: __TO_SA__
+  namespace: __TO_NAMESPACE__
+# The lab's tenant owner (dave) makes requests with the chart's role.
+teamAccess:
+  templateInstances: true
+gateway:
+  baseDomain: apis.example.com
+  autoscaling: { minReplicas: 2, maxReplicas: 3 }   # the lab node is small
+  tls:
+    certManager:
+      issuerRef: { kind: ClusterIssuer, name: lab-selfsigned }
+auth:
+  issuers:
+    a: { url: "https://idp-a.lab/realms/apis", audiences: [apis], jwks: '__JWKS_A__' }
+    # run for team-y: only an API of team-y that names it trusts it
+    b: { url: "https://idp-b.lab/realms/apis", audiences: [apis], jwks: '__JWKS_B__', tenant: team-y }
+  defaultIssuers: [a]
+migration:
+  legacyRoles:
+    team-y.orders: api-orders-consumer
+# Team settings (G.25): Istio's built-in "envoy" access log provider, and one
+# header the filter removes from every caller beside the claim headers. The
+# platform's default access log (G.37): envoy, for a gateway request on
+# 1.4.0 that sets no accessLog; team-y stays on 1.0.0, so it logs nothing
+# until check_default_log moves it.
+telemetry:
+  accessLogProviders: [envoy]
+  defaultAccessLog: envoy
+headers:
+  removed: [x-old-client]
+# The preflight Job (G.28): the approved kubectl image (bash as /bin/sh), pinned
+# (docs/test-images.md). It runs as user 1001, so the lab names no user.
+preflight:
+  enabled: true
+  image: ghcr.io/stakater/ubi/kubectl:v1.37.3-9@sha256:a9cc1a8eb063102651b62195461eb4c9fdcf93ba2f7c4d024cefe329e62b75df

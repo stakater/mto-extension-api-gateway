@@ -1,7 +1,8 @@
 # ADR-0013: Gateway policy is rendered by a per-tenant child, not by the team's request
 
 - **Status:** Proposed
-- **Date:** 2026-11-17
+- **Date:** 2026-11-17 (the parent's checks made exact on 2026-12-05, as
+  built)
 
 ## Context
 
@@ -36,15 +37,26 @@ same way.
   tenant's status ConfigMap `mto-api-gateway-apis` in
   the gateway's namespace (APIs, routes that are not APIs, duplicates, path
   conflicts, unlocked and external APIs, refused knobs).
+- **The parent checks the requests, and never fails on them.** It reads
+  every tenant's requests anyway, to pick each tenant's owner request and to
+  find API names and paths that clash across namespaces. So it runs the API
+  checks (`files/api-check.tpl`, the same as the `api` Template's) and the
+  checks of the team settings on the owner request. A bad value never stops
+  its render: it becomes a refusal of that one API or setting, which the
+  parent gives as data to the tenant's child and to the `api` Template
+  (`refusedApis`). The child renders the policy from these results.
 - **The team's request keeps** the `Gateway`, its scaling ConfigMap, its
   certificates and its own status ConfigMap.
 - The child syncs `strict`, like the team's Template.
 
 ## Consequences
 
-- One tenant's bad input fails only that tenant's child; other tenants keep
-  rendering.
-- A route or knob change re-renders one tenant's child, not every gateway.
+- One tenant's bad input refuses only that input; the tenant's other APIs
+  and the other tenants keep rendering.
+- A route or knob change re-renders one tenant's child, not every gateway. An
+  API that the parent refuses, or no longer refuses, changes the shared `api`
+  Template (`refusedApis`), so Template Operator renders every API again;
+  only the changed API's output changes.
 - The floor and the default deny don't depend on the child (ADR-0004): while a
   child is missing or failing, its gateway refuses everything.
 - One more `TemplateInstance` per tenant with a gateway, in the platform
@@ -57,8 +69,9 @@ same way.
 - **All policy in the team's request render.** Rejected: the request can't
   see the tenant's routes, and every new platform input becomes a parameter of
   `api-gateway`, which re-renders every tenant.
-- **The parent validates knobs and routes.** Rejected: one bad object fails
-  every tenant.
+- **The parent fails its render on a bad knob or route.** Rejected: one bad
+  object would stop every tenant. The parent checks them as data instead
+  (Decision).
 - **A per-tenant Helm chart pulled from a chart repository** (the Vault
   Enterprise shape). Rejected for now: it needs a published chart and pull
   credentials; a gotemplate keeps the whole extension in one chart.

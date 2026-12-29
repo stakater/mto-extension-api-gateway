@@ -1,0 +1,2048 @@
+{
+  "resources": [
+    "authorizationpolicies.security.istio.io",
+    "certificates.cert-manager.io",
+    "configmaps",
+    "cronjobs.batch",
+    "daemonsets.apps",
+    "deploymentconfigs.apps.openshift.io",
+    "deployments.apps",
+    "destinationrules.networking.istio.io",
+    "envoyfilters.networking.istio.io",
+    "gateways.gateway.networking.k8s.io",
+    "gateways.networking.istio.io",
+    "grpcroutes.gateway.networking.k8s.io",
+    "httproutes.gateway.networking.k8s.io",
+    "ingresses.networking.k8s.io",
+    "jobs.batch",
+    "listenersets.gateway.networking.x-k8s.io",
+    "peerauthentications.security.istio.io",
+    "podmonitors.monitoring.coreos.com",
+    "pods",
+    "proxyconfigs.networking.istio.io",
+    "referencegrants.gateway.networking.k8s.io",
+    "replicasets.apps",
+    "replicationcontrollers",
+    "requestauthentications.security.istio.io",
+    "routes.route.openshift.io",
+    "secrets",
+    "serviceaccounts",
+    "serviceentries.networking.istio.io",
+    "services",
+    "statefulsets.apps",
+    "tcproutes.gateway.networking.k8s.io",
+    "telemetries.telemetry.istio.io",
+    "tlsroutes.gateway.networking.k8s.io",
+    "udproutes.gateway.networking.k8s.io",
+    "virtualservices.networking.istio.io",
+    "wasmplugins.extensions.istio.io",
+    "workloadentries.networking.istio.io"
+  ],
+  "kinds": {
+    "pods": [
+      "",
+      "Pod"
+    ],
+    "services": [
+      "",
+      "Service"
+    ],
+    "serviceaccounts": [
+      "",
+      "ServiceAccount"
+    ],
+    "secrets": [
+      "",
+      "Secret"
+    ],
+    "replicationcontrollers": [
+      "",
+      "ReplicationController"
+    ],
+    "deployments.apps": [
+      "apps",
+      "Deployment"
+    ],
+    "replicasets.apps": [
+      "apps",
+      "ReplicaSet"
+    ],
+    "statefulsets.apps": [
+      "apps",
+      "StatefulSet"
+    ],
+    "daemonsets.apps": [
+      "apps",
+      "DaemonSet"
+    ],
+    "jobs.batch": [
+      "batch",
+      "Job"
+    ],
+    "cronjobs.batch": [
+      "batch",
+      "CronJob"
+    ],
+    "gateways.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "Gateway"
+    ],
+    "httproutes.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "HTTPRoute"
+    ],
+    "referencegrants.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "ReferenceGrant"
+    ],
+    "envoyfilters.networking.istio.io": [
+      "networking.istio.io",
+      "EnvoyFilter"
+    ],
+    "gateways.networking.istio.io": [
+      "networking.istio.io",
+      "Gateway"
+    ],
+    "virtualservices.networking.istio.io": [
+      "networking.istio.io",
+      "VirtualService"
+    ],
+    "destinationrules.networking.istio.io": [
+      "networking.istio.io",
+      "DestinationRule"
+    ],
+    "proxyconfigs.networking.istio.io": [
+      "networking.istio.io",
+      "ProxyConfig"
+    ],
+    "authorizationpolicies.security.istio.io": [
+      "security.istio.io",
+      "AuthorizationPolicy"
+    ],
+    "requestauthentications.security.istio.io": [
+      "security.istio.io",
+      "RequestAuthentication"
+    ],
+    "peerauthentications.security.istio.io": [
+      "security.istio.io",
+      "PeerAuthentication"
+    ],
+    "telemetries.telemetry.istio.io": [
+      "telemetry.istio.io",
+      "Telemetry"
+    ],
+    "wasmplugins.extensions.istio.io": [
+      "extensions.istio.io",
+      "WasmPlugin"
+    ],
+    "ingresses.networking.k8s.io": [
+      "networking.k8s.io",
+      "Ingress"
+    ],
+    "routes.route.openshift.io": [
+      "route.openshift.io",
+      "Route"
+    ],
+    "configmaps": [
+      "",
+      "ConfigMap"
+    ],
+    "serviceentries.networking.istio.io": [
+      "networking.istio.io",
+      "ServiceEntry"
+    ],
+    "workloadentries.networking.istio.io": [
+      "networking.istio.io",
+      "WorkloadEntry"
+    ],
+    "grpcroutes.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "GRPCRoute"
+    ],
+    "tlsroutes.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "TLSRoute"
+    ],
+    "tcproutes.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "TCPRoute"
+    ],
+    "udproutes.gateway.networking.k8s.io": [
+      "gateway.networking.k8s.io",
+      "UDPRoute"
+    ],
+    "listenersets.gateway.networking.x-k8s.io": [
+      "gateway.networking.x-k8s.io",
+      "ListenerSet"
+    ],
+    "deploymentconfigs.apps.openshift.io": [
+      "apps.openshift.io",
+      "DeploymentConfig"
+    ],
+    "podmonitors.monitoring.coreos.com": [
+      "monitoring.coreos.com",
+      "PodMonitor"
+    ],
+    "certificates.cert-manager.io": [
+      "cert-manager.io",
+      "Certificate"
+    ]
+  },
+  "namespaces": {
+    "team-x-gw": {
+      "stakater.com/tenant": "team-x"
+    },
+    "team-x-dev": {
+      "stakater.com/tenant": "team-x"
+    },
+    "team-b-dev": {
+      "stakater.com/tenant": "team-b"
+    },
+    "default": {},
+    "team-x-other": {
+      "stakater.com/tenant": "team-b"
+    }
+  },
+  "objects": [
+    {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "HTTPRoute",
+      "metadata": {
+        "name": "api.orders",
+        "namespace": "team-x-gw",
+        "labels": {
+          "api-gateway.stakater.com/managed": "true"
+        }
+      },
+      "spec": {
+        "rules": []
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "mesh-own",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "DestinationRule",
+      "metadata": {
+        "name": "dr",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "host": "orders"
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "name": "nginx",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "ingressClassName": "nginx",
+        "rules": []
+      }
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "AuthorizationPolicy",
+      "metadata": {
+        "name": "deny-all",
+        "namespace": "team-x-gw"
+      },
+      "spec": {
+        "action": "DENY",
+        "rules": [
+          {}
+        ]
+      }
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "AuthorizationPolicy",
+      "metadata": {
+        "name": "allow-nothing",
+        "namespace": "team-x-gw"
+      },
+      "spec": {}
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "AuthorizationPolicy",
+      "metadata": {
+        "name": "own-app",
+        "namespace": "team-x-gw"
+      },
+      "spec": {
+        "selector": {
+          "matchLabels": {
+            "app": "orders"
+          }
+        },
+        "rules": [
+          {}
+        ]
+      }
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "PeerAuthentication",
+      "metadata": {
+        "name": "strict",
+        "namespace": "team-x-gw"
+      },
+      "spec": {
+        "mtls": {
+          "mode": "STRICT"
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "plain",
+        "namespace": "team-x-dev",
+        "labels": {
+          "app": "orders"
+        }
+      },
+      "spec": {
+        "containers": []
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "orders",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "x"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "c",
+                "image": "busybox"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "orders",
+        "namespace": "team-x-dev",
+        "labels": {
+          "app": "orders",
+          "istio.io/ingress-use-waypoint": "true"
+        }
+      },
+      "spec": {
+        "ports": [],
+        "clusterIP": "None"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "own-gw",
+        "namespace": "team-x-dev",
+        "labels": {
+          "gateway.networking.k8s.io/gateway-name": "legacy"
+        }
+      },
+      "spec": {
+        "ports": [],
+        "clusterIP": "10.96.40.2"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "default",
+        "namespace": "team-x-dev"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": {
+        "name": "orders-tls",
+        "namespace": "team-x-dev"
+      },
+      "type": "kubernetes.io/tls"
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "other-tenant",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "host": "orders.team-xy.apis.example.com"
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "base-wild",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "host": "www.apis.example.com",
+        "wildcardPolicy": "Subdomain"
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "sub-own",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "subdomain": "orders.team-b"
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "sub-xy",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "subdomain": "orders.team-xy"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "ingress",
+        "namespace": "default"
+      },
+      "spec": {
+        "selector": {
+          "istio": "ingressgateway"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "other-tenant",
+        "namespace": "default"
+      },
+      "spec": {
+        "selector": {
+          "stakater.com/tenant": "team-b"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "own-name",
+        "namespace": "default"
+      },
+      "spec": {
+        "selector": {
+          "gateway.networking.k8s.io/gateway-name": "legacy"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "other-class",
+        "namespace": "default"
+      },
+      "spec": {
+        "selector": {
+          "gateway.networking.k8s.io/gateway-class-name": "team-b-class"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "own-ns-wild",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*.team-b-dev.svc.cluster.local"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "bound-own",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*"
+        ],
+        "gateways": [
+          "legacy"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "nodot",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*-v2"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "platform-gw",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders.team-x.apis.example.com"
+        ],
+        "gateways": [
+          "istio-system/public-ingress",
+          "shared-ingress/edge",
+          "mesh"
+        ],
+        "http": [
+          {
+            "route": [
+              {
+                "destination": {
+                  "host": "orders"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "HTTPRoute",
+      "metadata": {
+        "name": "own-split",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "parentRefs": [
+          {
+            "group": "",
+            "kind": "Service",
+            "name": "orders",
+            "port": 80
+          }
+        ],
+        "rules": [
+          {
+            "backendRefs": [
+              {
+                "name": "orders-v2",
+                "port": 80
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "partner",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "mto-api-gateway",
+        "namespace": "team-x-gw",
+        "labels": {
+          "api-gateway.stakater.com/managed": "true"
+        }
+      },
+      "spec": {
+        "gatewayClassName": "istio",
+        "listeners": []
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "own-istio-name",
+        "namespace": "default"
+      },
+      "spec": {
+        "selector": {
+          "istio.io/gateway-name": "legacy"
+        },
+        "servers": [
+          {
+            "port": {
+              "number": 80,
+              "name": "http",
+              "protocol": "HTTP"
+            },
+            "hosts": [
+              "*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "own-canonical",
+        "namespace": "default"
+      },
+      "spec": {
+        "selector": {
+          "service.istio.io/canonical-name": "legacy-istio"
+        },
+        "servers": [
+          {
+            "port": {
+              "number": 80,
+              "name": "http",
+              "protocol": "HTTP"
+            },
+            "hosts": [
+              "*"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1alpha3",
+      "kind": "EnvoyFilter",
+      "metadata": {
+        "name": "mto-api-gateway-strip-headers",
+        "namespace": "team-x-gw",
+        "labels": {
+          "api-gateway.stakater.com/managed": "true"
+        }
+      },
+      "spec": {
+        "configPatches": []
+      }
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "AuthorizationPolicy",
+      "metadata": {
+        "name": "on-own-svc",
+        "namespace": "team-x-gw"
+      },
+      "spec": {
+        "targetRef": {
+          "kind": "Service",
+          "group": "",
+          "name": "orders"
+        },
+        "rules": [
+          {}
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "nodot-local",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*local"
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "gw-pod",
+        "namespace": "team-a-gw"
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "c",
+            "image": "x"
+          }
+        ]
+      },
+      "status": {
+        "podIP": "10.244.0.42",
+        "podIPs": [
+          {
+            "ip": "10.244.0.42"
+          },
+          {
+            "ip": "fd00::42"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "WorkloadEntry",
+      "metadata": {
+        "name": "vm",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "address": "192.168.10.5",
+        "labels": {
+          "app": "vm"
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "api.example.com",
+        "namespace": "team-x-dev"
+      },
+      "data": {
+        "x": "y"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "iuw-true",
+        "namespace": "team-x-dev",
+        "labels": {
+          "istio.io/ingress-use-waypoint": "true"
+        }
+      },
+      "spec": {
+        "ports": [
+          {
+            "port": 80
+          }
+        ],
+        "selector": {
+          "app": "x"
+        }
+      }
+    },
+    {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "HTTPRoute",
+      "metadata": {
+        "name": "to-gw",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "parentRefs": [
+          {
+            "name": "mto-api-gateway",
+            "namespace": "team-x-gw"
+          }
+        ],
+        "rules": [
+          {
+            "backendRefs": [
+              {
+                "name": "orders",
+                "port": 80
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "managed-own",
+        "namespace": "team-x-gw",
+        "labels": {
+          "api-gateway.stakater.com/managed": "true"
+        }
+      },
+      "spec": {
+        "selector": {
+          "app": "own"
+        },
+        "servers": []
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "own-fqdn",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders.team-x-dev.svc.cluster.local"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "own-fqdn",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders.team-b-dev.svc.cluster.local"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "own-ns-wild",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*.team-b-dev.svc.cluster.local"
+        ],
+        "ports": [
+          {
+            "number": 80,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "NONE"
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "name": "annotated-nginx",
+        "namespace": "team-x-dev",
+        "annotations": {
+          "kubernetes.io/ingress.class": "nginx"
+        }
+      },
+      "spec": {
+        "ingressClassName": "istio",
+        "rules": [
+          {
+            "host": "shop.example.org"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "host-and-sub",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "host": "shop.example.org",
+        "subdomain": "orders.team-x",
+        "to": {
+          "kind": "Service",
+          "name": "x"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "annotated-own",
+        "namespace": "team-b-dev",
+        "annotations": {
+          "istio.io/internal-note": "x",
+          "example.com/internal.istio.io": "y"
+        }
+      },
+      "spec": {
+        "selector": {
+          "app": "own"
+        },
+        "servers": []
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "private",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*.svc.cluster.local"
+        ],
+        "exportTo": [
+          "."
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "private-name",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*.svc.cluster.local"
+        ],
+        "exportTo": [
+          "team-b-dev"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "legacy",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "legacy.team-b-dev.svc.cluster.local"
+        ],
+        "resolution": "STATIC",
+        "ports": [
+          {
+            "number": 80,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "addresses": [
+          "240.240.0.14"
+        ],
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "external",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.example.net"
+        ],
+        "resolution": "STATIC",
+        "ports": [
+          {
+            "number": 80,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "addresses": [
+          "203.0.113.10",
+          "198.51.100.0/24"
+        ],
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "hidden-vs",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*.svc.cluster.local"
+        ],
+        "exportTo": [
+          "~"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "near",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "near.example.net"
+        ],
+        "ports": [
+          {
+            "number": 80,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "addresses": [
+          "10.96.41.0/24",
+          "10.96.40.4/30",
+          "10.97.40.0/24"
+        ],
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "github",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "github.com",
+          "*.github.com"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "own-short",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "legacy.team-b-dev"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        },
+        "addresses": [
+          "240.240.0.26"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "sibling-short",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "legacy.team-b-api"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        },
+        "addresses": [
+          "240.240.0.28"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "own-short-x",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "hosts": [
+          "legacy.team-x-dev"
+        ],
+        "addresses": [
+          "240.240.0.30"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "legacy"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "kafka-headless",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "ports": [
+          {
+            "port": 80
+          }
+        ],
+        "clusterIP": "None"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "legacy-ext",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "ports": [
+          {
+            "port": 80
+          }
+        ],
+        "type": "ExternalName",
+        "externalName": "legacy.example.org"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "web-b",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "ports": [
+          {
+            "port": 80
+          }
+        ],
+        "clusterIP": "None"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "partner",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "ports": [
+          {
+            "port": 80
+          }
+        ],
+        "type": "ExternalName",
+        "externalName": "api.partner.example.org"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "own-headless",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "hosts": [
+          "kafka-0.kafka-headless",
+          "legacy-ext"
+        ],
+        "addresses": [
+          "240.240.1.6"
+        ],
+        "ports": [
+          {
+            "number": 9092,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "other-headless",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "web-0.web-b"
+        ],
+        "addresses": [
+          "240.240.1.7"
+        ],
+        "ports": [
+          {
+            "number": 9092,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "partner-one",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "partner"
+        ],
+        "addresses": [
+          "240.240.1.8"
+        ],
+        "ports": [
+          {
+            "number": 9092,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "one-cluster",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders"
+        ],
+        "addresses": [
+          "240.240.1.9"
+        ],
+        "ports": [
+          {
+            "number": 9092,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "two-cluster",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "x.own-gw"
+        ],
+        "addresses": [
+          "240.240.1.10"
+        ],
+        "ports": [
+          {
+            "number": 9092,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "own-deep",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "x.y.team-b-dev",
+          "api.partner.example.org"
+        ],
+        "addresses": [
+          "240.240.1.11"
+        ],
+        "ports": [
+          {
+            "number": 9092,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "three",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.team-x-dev.example.org",
+          "*.team-x.example.org"
+        ],
+        "addresses": [
+          "240.240.2.5"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "near-x",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders.team-xy-dev"
+        ],
+        "addresses": [
+          "240.240.2.6"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "ext-pod",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "pod.local.example.org",
+          "*.cluster.example.org"
+        ],
+        "addresses": [
+          "240.240.3.11"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "one-label-x",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "team-x-cache",
+          "x.kafka-headless.example.org"
+        ],
+        "addresses": [
+          "240.240.3.14"
+        ],
+        "ports": [
+          {
+            "number": 8080,
+            "name": "tcp",
+            "protocol": "TCP"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "vs-short",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "orders.team-x-dev",
+          "orders.team-x-dev.svc"
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "near-cd",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.mycluster.local"
+        ],
+        "addresses": [
+          "240.240.3.20"
+        ],
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "STATIC",
+        "workloadSelector": {
+          "labels": {
+            "app": "catcher"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-pub",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          "*"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-own",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          ".",
+          "team-b-prod"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-near",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          "team-xy-dev"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-mine",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          "team-x-gw"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-self",
+        "namespace": "team-x-other"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          "team-x-other"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-star-name",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          "*",
+          "team-x-gw"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "export-none-name",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "api.partner.example.org"
+        ],
+        "exportTo": [
+          "~",
+          "team-x-gw"
+        ],
+        "location": "MESH_EXTERNAL",
+        "ports": [
+          {
+            "number": 443,
+            "name": "tls",
+            "protocol": "TLS"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "VirtualService",
+      "metadata": {
+        "name": "vs-none-name",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "*.svc.cluster.local"
+        ],
+        "exportTo": [
+          "~",
+          "team-x-gw"
+        ]
+      }
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "AuthorizationPolicy",
+      "metadata": {
+        "name": "on-own-svc-refs",
+        "namespace": "team-x-gw"
+      },
+      "spec": {
+        "targetRefs": [
+          {
+            "kind": "Service",
+            "group": "",
+            "name": "orders"
+          }
+        ],
+        "action": "ALLOW",
+        "rules": [
+          {
+            "from": [
+              {
+                "source": {
+                  "principals": [
+                    "cluster.local/ns/team-x-dev/sa/orders"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "near-host",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "host": "orders.myteam-x.apis.example.com",
+        "to": {
+          "kind": "Service",
+          "name": "orders"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "name": "near-host",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "ingressClassName": "openshift-default",
+        "rules": [
+          {
+            "host": "orders.myteam-x.apis.example.com"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "near-sub",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "subdomain": "orders.myteam-x",
+        "to": {
+          "kind": "Service",
+          "name": "orders"
+        }
+      }
+    },
+    {
+      "apiVersion": "route.openshift.io/v1",
+      "kind": "Route",
+      "metadata": {
+        "name": "near-sub-mid",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "subdomain": "orders.myteam-x.v2",
+        "to": {
+          "kind": "Service",
+          "name": "orders"
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "type": "Opaque",
+      "metadata": {
+        "name": "sa-note",
+        "namespace": "team-x-dev",
+        "annotations": {
+          "kubernetes.io/service-account.name": "mto-api-gateway-istio"
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "team-x-mto-api-istio",
+        "namespace": "team-x-gw"
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "own-gw",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "g",
+              "gateway.networking.k8s.io/gateway-name": "team-x-mto-api-v2"
+            }
+          },
+          "spec": {
+            "serviceAccountName": "team-x-mto-api-istio",
+            "containers": [
+              {
+                "name": "c",
+                "image": "x"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "own-gw",
+        "namespace": "team-x-dev",
+        "labels": {
+          "gateway.networking.k8s.io/gateway-name": "team-x-mto-api-v2"
+        }
+      },
+      "spec": {
+        "clusterIP": "10.96.99.1",
+        "selector": {
+          "app": "g"
+        },
+        "ports": [
+          {
+            "port": 80
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "HTTPRoute",
+      "metadata": {
+        "name": "mesh-own",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "parentRefs": [
+          {
+            "group": "",
+            "kind": "Service",
+            "name": "team-b-mto-api-istio"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "Gateway",
+      "metadata": {
+        "name": "own-sel",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "selector": {
+          "gateway.networking.k8s.io/gateway-name": "team-b-mto-api-v2"
+        }
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "type": "kubernetes.io/service-account-token",
+      "metadata": {
+        "name": "builder-token",
+        "namespace": "team-x-dev",
+        "annotations": {
+          "kubernetes.io/service-account.name": "builder"
+        }
+      }
+    },
+    {
+      "apiVersion": "networking.istio.io/v1",
+      "kind": "ServiceEntry",
+      "metadata": {
+        "name": "own-pod",
+        "namespace": "team-b-dev"
+      },
+      "spec": {
+        "hosts": [
+          "web-0.kafka-headless.team-b-dev.svc.cluster.local"
+        ],
+        "ports": [
+          {
+            "number": 80,
+            "name": "http",
+            "protocol": "HTTP"
+          }
+        ],
+        "resolution": "DNS"
+      }
+    },
+    {
+      "apiVersion": "security.istio.io/v1",
+      "kind": "AuthorizationPolicy",
+      "metadata": {
+        "name": "own-gw-allow",
+        "namespace": "team-x-dev"
+      },
+      "spec": {
+        "targetRefs": [
+          {
+            "group": "",
+            "kind": "Service",
+            "name": "team-x-mto-api-v2-istio"
+          }
+        ],
+        "action": "ALLOW",
+        "rules": [
+          {
+            "from": [
+              {
+                "source": {
+                  "principals": [
+                    "cluster.local/ns/team-x-dev/sa/web"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

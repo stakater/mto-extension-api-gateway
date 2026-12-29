@@ -1,0 +1,49 @@
+# The api requests of check 31 (entry), added to parent-params.yaml. team-b
+# is on 1.2.0 there; team-a stays on 1.0.0.
+- metadata: {name: billing, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: front.example.com}, {name: path, value: /billing/v1}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# A path under team-a's prefix on the shared host: refused.
+- metadata: {name: billadmin, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: front.example.com}, {name: path, value: /orders/x}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# A path that starts with team-b's prefix /billing but is not under it: refused.
+- metadata: {name: billingx, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: front.example.com}, {name: path, value: /billingx}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# A path equal to team-b's prefix /shop: ok.
+- metadata: {name: shoproot, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: front.example.com}, {name: path, value: /shop}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# Under team-b's prefix / of whole.example.com: ok.
+- metadata: {name: anyroot, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: whole.example.com}, {name: path, value: /x}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# Only on its internal host.
+- metadata: {name: inner, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: internalHost, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /inner}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# On its own host and on its internal host.
+- metadata: {name: both, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: both.team-b.apis.example.com}, {name: internalHost, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /both}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# team-a's internal host: refused.
+- metadata: {name: wrongih, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: internalHost, value: orders-team-a.apps.cluster.example.com}, {name: path, value: /w}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# An internal host as host: refused, it goes in internalHost.
+- metadata: {name: ihhost, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /h}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# Host "-" with no internal host: refused.
+- metadata: {name: dash, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: path, value: /dash}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# c1 and c2 overlap on the internal host only: both refused.
+- metadata: {name: c1, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: internalHost, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /c}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+- metadata: {name: c2, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: c2.team-b.apis.example.com}, {name: internalHost, value: billing-team-b.apps.cluster.example.com}, {name: path, value: /c/d}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# Overlapping prefixes are refused for both tenants: conflict.example.com is
+# not a host name of team-b.
+- metadata: {name: badprefix, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: conflict.example.com}, {name: path, value: /c/admin/x}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# A refused prefix gives no access: /bad/ is not a path prefix.
+- metadata: {name: badslash, namespace: team-b-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: front.example.com}, {name: path, value: /bad/x}, {name: service, value: catalog}, {name: port, value: "8080"}]}
+# team-a is on 1.0.0: internalHost is refused as before 1.2.0, and the
+# shared host is not one of its host names.
+- metadata: {name: a-inner, namespace: team-a-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: "-"}, {name: internalHost, value: orders-team-a.apps.cluster.example.com}, {name: path, value: /ai}, {name: service, value: orders}, {name: port, value: "8080"}]}
+- metadata: {name: a-front, namespace: team-a-dev, creationTimestamp: "2026-12-01T10:00:00Z"}
+  spec: {templateRef: {name: api, namespace: mto-api-gateways}, parameters: [{name: host, value: front.example.com}, {name: path, value: /orders/v9}, {name: service, value: orders}, {name: port, value: "8080"}]}

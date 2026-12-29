@@ -1,0 +1,32 @@
+# What a team writes: its gateway request and two APIs (docs/team-guide.md).
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata: { name: api-gateway, namespace: team-y-gw }
+spec:
+  templateRef: { name: api-gateway, namespace: mto-api-gateways }
+  parameters:
+    - { name: version, value: "1.0.0" }
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata: { name: orders, namespace: team-y-api }
+spec:
+  templateRef: { name: api, namespace: mto-api-gateways }
+  parameters:
+    - { name: path, value: /orders/v2 }
+    - { name: rewrite, value: /anything/orders/v1 }
+    - { name: service, value: orders }
+    - { name: port, value: "80" }
+---
+apiVersion: templates.v2.stakater.com/v2alpha1
+kind: TemplateInstance
+metadata: { name: payments, namespace: team-y-api }
+spec:
+  templateRef: { name: api, namespace: mto-api-gateways }
+  parameters:
+    - { name: host, value: orders.team-y.apis.example.com }
+    - { name: path, value: /anything/payments }
+    - { name: operations, value: "POST /anything/payments/fetch" }
+    - { name: service, value: orders }
+    - { name: port, value: "80" }
+    - { name: issuers, value: "a,b" }

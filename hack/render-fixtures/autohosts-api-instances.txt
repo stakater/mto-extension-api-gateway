@@ -1,0 +1,57 @@
+# check 33 (autohosts): the api requests of api-instances.txt and of
+# autohosts-instances.yaml, rendered with autohosts-values.yaml, team-b and
+# team on 1.3.0, team-a on 1.2.0:
+# <namespace> <name> <expected status, as in api-instances.txt>
+team-a-dev orders ok
+team-a-test payments ok
+team-a-test orders refused
+team-a-dev clash1 refused
+team-a-dev clash2 refused
+team-a-dev xv2 ok
+team-a-dev stolen refused
+team-a-dev extra ok
+team-a-dev tlsapi refused
+team-a-dev inject refused
+team-b-dev catalog ok
+team-b-dev borrowed refused
+team-b-dev dotdot refused
+team-b-dev readsvalue refused
+idle-dev nogw refused
+unlabelled outside notpermitted
+team-b-dev unknownparam torefuses: parameter tenantOf: disableOverride
+team-b-dev madeup torefuses: parameter colour: the Template does not declare it
+team-b-dev emptyvalue torefuses: parameter "rewrite": no value or valueFrom is set
+team-a-dev partner ok
+team-b-dev mtls ok
+team-b-dev plain ok
+team-core corea ok
+team-core coreb ok
+team-a-dev extclash1 refused
+team-a-dev extclash2 refused
+team-a-dev extboth refused
+team-a-dev extincluster refused
+team-a-dev extsvc refused
+team-a-dev extip refused
+team-a-dev extshort refused
+team-a-dev extnip refused
+team-a-dev extsslip refused
+team-a-dev extlocal refused
+team-a-dev extwild refused
+team-a-dev extmutual refused
+team-a-dev extlower refused
+team-a-dev extplainsni refused
+team-a-dev nobackend refused
+team-a-dev rloff ok
+team-b-dev rllocked ok
+team-a-dev rlbad refused
+team-b-dev auto1 ok
+team-b-dev autodash ok
+team-b-dev granted ok
+team-b-dev sharedhost ok
+team-b-dev extrahost ok
+team-b-dev shop ok
+b-dev shop-team ok
+team-b-dev both ok
+team-b-dev dashboth ok
+team-b-integration-sandbox api-label-sixty-three-xxxxxxxxxxxxxx ok
+team-b-integration-sandbox api-label-sixty-four-xxxxxxxxxxxxxxxx refused

@@ -1,0 +1,14 @@
+# The team requests the tests render through the api-gateway Template:
+# <namespace> <name> <expected status: ok, refused, notpermitted
+# (Template Operator does not render it at all), or "torefuses: <text>" (Template
+# Operator refuses the instance with this error text)>
+team-a-test edge ok
+team-a-dev api-gateway refused
+team-b-dev api-gateway ok
+team-b-dev bad.name refused
+team-core gw ok
+n1234 a ok
+n1234 b refused
+unlabelled api-gateway notpermitted
+n1234 c refused
+team-core extraparam torefuses: parameter baseDomain: disableOverride

@@ -1,0 +1,60 @@
+# The bootstrap values the render tests use. Each issuer exercises one rule
+# of ADR-0004; hack/chart-render-tests.sh depends on these exact cases.
+gateway:
+  baseDomain: apis.example.com
+  extraHostnames:
+    # Bad_Host is refused; the granted host keeps its place: listener extra-2
+    # on team-a's gateway, and its Secret mto-api-gateway-tls-extra-2
+    team-a: [Bad_Host.example.org, api.team-a.example.org]
+    # shared.example.org is also granted to team: refused for both;
+    # *.wild.example.org covers team's x.wild.example.org: refused for both
+    team-b: [shared.example.org, "*.wild.example.org"]
+    # orders.apis.example.com is inside the base domain: refused
+    team: [shared.example.org, x.wild.example.org, orders.apis.example.com]
+auth:
+  issuers:
+    # every tenant's default
+    shared: { url: "https://sso.example.com/realms/apis", audiences: [apis] }
+    # run for team-a: only an API of team-a that names it trusts it; its keys
+    # come from an internal address
+    team-a-kc:
+      url: "https://kc.team-a.example.com/realms/apis"
+      audiences: [apis]
+      jwksUri: "https://keycloak.team-a.svc.cluster.local/realms/apis/protocol/openid-connect/certs"
+      tenant: team-a
+    # team-b's default instead of shared
+    second: { url: "https://sso.example.com/realms/second", audiences: [apis, second] }
+  defaultIssuers: [shared]
+  tenantIssuers:
+    team-b: [second]
+migration:
+  legacyRoles:
+    team-a.orders: api-orders-consumer
+# Team settings (ADR-0012): a header the filter also removes, two access log
+# providers teams may choose, and tracing on, at half the requests.
+headers:
+  removed: [x-old-client]
+telemetry:
+  accessLogProviders: [envoy, json-default]
+  tracing: { enabled: true, samplingPercentage: 50 }
+# The rate limit (story G.5): on, with a Redis. Tenant "team" and the API
+# team-a.xv2 have no limit; team-b's teams may not turn a limit off.
+rateLimit:
+  enabled: true
+  unlimitedTenants: [team]
+  unlimitedApis: [team-a.xv2]
+  lockedTenants: [team-b]
+  redis:
+    type: single
+    address: redis.platform.svc:6379
+    passwordSecret: redis-auth
+admission:
+  # A shared ingress outside tenant namespaces, by name and by namespace.
+  virtualServiceGateways: [istio-system/public-ingress, shared-ingress/*]
+  # A second class the mesh's ingress serves, so a case reads the value.
+  ingressClasses: [istio, mesh-public]
+  extraGatewayPodLabelKeys: [example.com/cost-centre]
+# A tenant with STRICT mTLS that no fixture request uses: only the admission
+# cases name it (mto-api-gateway-tenant-policies, PeerAuthentication).
+backendLock:
+  strictMtlsTenants: [team-s]
