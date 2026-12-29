@@ -140,10 +140,12 @@ CA could stay open and serve after the change. With the wrong CA, the
 gateway must answer `503` (`upstream connect error`), and the host's log
 must show no such call. The body of the `503` does not name the cause, so
 the case reads it from the access log of the gateway's pods (`oc logs`,
-the last 5 minutes): the gateway must log the call with
-`CERTIFICATE_VERIFY_FAILED`. Lines for the call without it fail the case.
-With no line for the call, as when the mesh's access log is off, the rest
-of the case is the proof, and the case says so in a TAP comment.
+the last 5 minutes): the gateway must log the call, whose path is new in
+each run of the case, with `CERTIFICATE_VERIFY_FAILED`. Lines for the call
+without it fail the case. With no line for the call, as when the mesh's
+access log is off, the same call must get the `503` 5 more times, about 2
+seconds apart. That and the rest of the case are then the proof, and the
+case says so in a TAP comment.
 Then the owner puts the right CA in the Secret, the call gets `200`, and
 the host's log shows it, so the log check can't pass on a log that
 records nothing. `tls: MUTUAL` is skipped: go-httpbin neither asks for nor
