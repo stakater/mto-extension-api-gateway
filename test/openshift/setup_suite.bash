@@ -16,7 +16,7 @@ setup_suite() {
   export TENANT="${TENANT:-team-a}" NS="${NS:-team-a-dev}" OWNER="${OWNER:-anna}"
   # OTHER_TENANT= (empty): one served tenant. The cases that need a second
   # tenant skip with the reason.
-  export OTHER_TENANT="${OTHER_TENANT-team-b}" OTHER_NS="${OTHER_NS-team-b-dev}" OTHER_OWNER="${OTHER_OWNER-ben}"
+  export OTHER_TENANT="${OTHER_TENANT-team-b}" OTHER_NS="${OTHER_NS:-team-b-dev}" OTHER_OWNER="${OTHER_OWNER:-ben}"
   [ -n "$OTHER_TENANT" ] || OTHER_NS="" OTHER_OWNER=""
   export PLATFORM_NS="${PLATFORM_NS:-mto-api-gateways}" GATEWAY_REQUEST="${GATEWAY_REQUEST:-api-gateway}"
   export OTHER_GATEWAY_REQUEST="${OTHER_GATEWAY_REQUEST:-api-gateway}"
