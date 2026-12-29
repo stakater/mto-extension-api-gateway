@@ -35,6 +35,8 @@ raw_get() {
 # after each pause, in seconds. The last GET asks the gateway to close the
 # connection. Prints the status code of each answer, one per line. The token
 # goes to openssl on its standard input, and CA_FILE checks the certificate.
+# A status line can follow a body with no final newline (Envoy's own 503 has
+# none), so it is found anywhere in the stream, not only at a line's start.
 calls_on_one_connection() {
   local tok=$1 out="$BATS_TEST_TMPDIR/one-connection.out" connect="$API_HOST:443" p n=0 client deadline
   shift
@@ -57,13 +59,27 @@ calls_on_one_connection() {
     [ "$SECONDS" -lt "$deadline" ] || { kill "$client" 2> /dev/null; break; }
     sleep 1
   done
-  LC_ALL=C grep -a -o '^HTTP/1\.[01] [0-9][0-9][0-9]' "$out" | awk '{ print $2 }'
+  LC_ALL=C grep -a -o 'HTTP/1\.[01] [0-9][0-9][0-9] ' "$out" | awk '{ print $2 }'
 }
 
 @test "AC-OPS-10: from version 1.5.0 the gateway closes an idle backend connection first; calls after pauses of about 5 s get no 503" {
-  local v svc=${BACKEND%:*} port=${BACKEND##*:} dr host idle pods pod tok pauses codes calls answers ok what
+  local v svc=${BACKEND%:*} port=${BACKEND##*:} dr host idle pods pod tok pauses codes calls answers ok what rl need
   v=$(version_of "$NS" "$GATEWAY_REQUEST")
+  [ -n "$v" ] || fail "can't read the version of the gateway request $NS/$GATEWAY_REQUEST"
   version_at_least "$v" 1.5.0 || skip "the gateway request $NS/$GATEWAY_REQUEST is on version $v; the gateway's idle timeout comes with version 1.5.0"
+  openssl s_client -help 2>&1 | grep -q -- -verify_hostname ||
+    fail "$(command -v openssl) ($(openssl version)) has no s_client -verify_hostname; put OpenSSL 1.1.1 or later first in PATH"
+  # A 429 is the rate limit's answer, given before the backend: it says
+  # nothing about the backend connection. So 6 calls must reach the backend,
+  # or every call when there are fewer, or RL_LIMIT with the rate limit on
+  # when that is lower, and the case can't pass on 429s.
+  rl=$(cm "$NS" "api.$API" rateLimit)
+  read -r -a pauses <<< "$IDLE_PAUSES"
+  calls=$((${#pauses[@]} + 1))
+  need=$((calls < 6 ? calls : 6))
+  [[ $rl == off* ]] || [ "$RL_LIMIT" -ge "$need" ] || need=$RL_LIMIT
+  [ "$need" -ge 2 ] ||
+    fail "IDLE_PAUSES [$IDLE_PAUSES] and RL_LIMIT $RL_LIMIT (rate limit: $rl) let $need calls reach the backend; want 2 or more, so that one comes after a pause"
   # The gateway's DestinationRule for the backend Service, for its own pods.
   dr=$("$OC" get destinationrules.networking.istio.io -n "$NS" -l api-gateway.stakater.com/managed=true -o json |
     jq -c --arg s "$NS/$svc" '[.items[] | select(.metadata.annotations["api-gateway.stakater.com/service"] == $s)][0] // {}
@@ -81,18 +97,14 @@ calls_on_one_connection() {
   done
   # The cases before used up the caller's rate limit window, and the calls
   # take about 55 s.
-  [[ $(cm "$NS" "api.$API" rateLimit) != on* ]] || new_rate_window
+  [[ $rl == off* ]] || new_rate_window
   tok=$(token "$CALLER")
-  read -r -a pauses <<< "$IDLE_PAUSES"
   codes=$(calls_on_one_connection "$tok" "${pauses[@]}")
-  calls=$((${#pauses[@]} + 1))
   answers=$(printf '%s' "$codes" | grep -c . || true)
   ok=$(printf '%s\n' "$codes" | grep -cx 200 || true)
   what="$calls calls on one connection, with pauses of [${pauses[*]}] s, got [$(printf '%s' "$codes" | tr '\n' ' ')]"
-  [ "$answers" = "$calls" ] || fail "$what: $answers answers; $(tail -c 300 "$BATS_TEST_TMPDIR/openssl.err")"
-  # A 429 is the rate limit's answer, given before the backend: it says
-  # nothing about the backend connection. At least 6 calls must reach the
-  # backend, so the case can't pass on 429s.
+  [ "$answers" = "$calls" ] ||
+    fail "$what: $answers answers; openssl: $(grep -i -m 5 -E 'error|unknown' "$BATS_TEST_TMPDIR/openssl.err" || head -c 300 "$BATS_TEST_TMPDIR/openssl.err")"
   [ -z "$(printf '%s\n' "$codes" | grep -vx -e 200 -e 429)" ] || fail "$what: want 200, or 429 from the rate limit, for each"
-  [ "$ok" -ge 6 ] || fail "$what: $ok reached the backend, want at least 6"
+  [ "$ok" -ge "$need" ] || fail "$what: $ok reached the backend, want at least $need"
 }
