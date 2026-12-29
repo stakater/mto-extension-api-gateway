@@ -310,3 +310,65 @@ The run on the shared test cluster skips the case: its tenants are on
 - The one-tenant setup, the settings above, and the idle case on `1.5.0`
   are not run on a cluster in this change. Their first run is on a cluster
   with that setup.
+
+## Follow-up: a backend outside the cluster (AC-EXT-1, G.16)
+
+### Why
+
+A customer asked for proof that an API with a backend outside the cluster
+works through the tenant gateway on OpenShift. Only the kind lab tests it
+today (`check_external` in `hack/lab/lib/chart_checks.py`); "Out of scope"
+above left it to the lab. On OpenShift, more can go wrong: the gateway
+resolves the host with the cluster's DNS, calls it through the router, and
+reads the CA from a Secret with Service Mesh 3's own istiod.
+
+### What changes
+
+No chart change. A new file, `test/openshift/08-external.bats`.
+
+- **The external host.** By default, the file makes its own: a namespace
+  `<RUN_ID>-ext` with no mesh label, the pinned go-httpbin (`ECHO_IMAGE`,
+  the lab's image), its Service, and an edge `Route` with the router's
+  default certificate. The gateway reaches it as it reaches a host outside
+  the cluster: by DNS, through the router, over TLS. The CA in `tlsSecret`
+  comes from the cluster: the router's chain in
+  `openshift-config-managed/default-ingress-cert` and the cluster's trusted
+  roots in `trusted-ca-bundle` (a public chain ends below its root).
+  `EXTERNAL_HOST`, `EXTERNAL_PORT` (default `443`) and `EXTERNAL_CA_FILE`
+  point the file at a real outside host instead, which must echo a request
+  at `/anything` as httpbin does.
+- **The API.** The tenant's owner makes a Secret `<RUN_ID>-ext-ca` with
+  `ca.crt` in the gateway's namespace and an `api` instance `EXT_API`
+  (default `partner`, the acceptance name) with `externalHost`, `port`,
+  `tls: SIMPLE`, `tlsSecret`, the path `/v1` and the rewrite
+  `/anything/<EXT_API>`.
+- **The caller.** `EXT_CALLER` (default `CALLER`) must hold
+  `api.<tenant>.<EXT_API>`. The name is fixed, so a realm can give a caller
+  that role. The tutorial's realm has no such caller, and this change does
+  not change the realm, so the cases that need it skip with the reason.
+- `route_admitted` moves from `03-requests.bats` to `helpers.bash`.
+- `teardown_suite` also deletes the run's labelled Secrets and namespaces,
+  and `cleanup.txt` lists them.
+
+### Cases
+
+| Case | Ids | Without a caller with the role |
+|---|---|---|
+| The owner publishes the API: status `ok`, `backend` lists it as external; the `ServiceEntry` and the `DestinationRule` (`SIMPLE`, the SNI, the Secret) only for the gateway's namespace; the `ExternalName` Service; the route accepted and resolved; the router admits its `Route` | AC-EXT-1 | runs |
+| `EXT_CALLER` gets `200` from the host, which saw its own name in `Host`, the rewritten path, `x-sub` and `x-roles`, and no `Authorization` | AC-EXT-1 | skips |
+| A token without the API's role (`CALLER`, else `BARE_CALLER`) gets the gateway's `403`; `CALLER` gets `200` on its own API | AC-EXT-1 | runs |
+| A wrong CA in the Secret: `503`, not the host's answer, and the host logs no request; the right CA again: `200` | AC-EXT-1 | skips |
+| `tls: MUTUAL` | none | skips: it needs an echo that asks for a client certificate (go-httpbin does not), a passthrough `Route`, a second Secret, and a Role and RoleBinding for the gateway; the kind lab checks it |
+| Deleting the API removes its route, rule, `ExternalName` Service, `ServiceEntry`, `DestinationRule` and `Route`; the tutorial's API still serves | AC-LIFE-2 (in part) | runs |
+
+The host log check runs only on the file's own host. It first finds a
+call that reached the host, so it can't pass on a log that records
+nothing.
+
+### Tests
+
+- `make verify` green.
+- One run of `08-external.bats` on the OpenShift test cluster: every case
+  passes or skips with its reason, and the cleanup lists nothing left.
+- The full case needs a realm caller with the role; its first run is on a
+  cluster where the realm has one.
