@@ -358,6 +358,7 @@ No chart change. A new file, `test/openshift/08-external.bats`.
   case checks that `ALLOW` before it deletes. The `403` case calls no other
   API. A token without the role skips a case only when `EXT_CALLER` is
   `CALLER`. AC-EXT-1 is covered in part: not the rate limit, not `MUTUAL`.
+- **Second review.** The wrong CA call gets a new path each run, and with no access log line it must get the `503` 5 more times; a token without the role fails a case when `EXT_CALLER` is set, also to `CALLER`; the cleanup waits for the API's `Route` by name.
 
 ### Cases
 
