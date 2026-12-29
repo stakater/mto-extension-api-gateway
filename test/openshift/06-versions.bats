@@ -39,7 +39,7 @@ gateway_pods() {
   local listed
   listed=$("$OC" get configmap mto-api-gateway-versions -n "$PLATFORM_NS" -o jsonpath='{.data}')
   [ "$(jq -r --arg t "$TENANT" '.[$t]' <<< "$listed")" = "$ORIGINAL_VERSION" ] &&
-    [ "$(jq -r --arg t "$OTHER_TENANT" '.[$t]' <<< "$listed")" = "$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")" ] ||
+    { [ -z "$OTHER_TENANT" ] || [ "$(jq -r --arg t "$OTHER_TENANT" '.[$t]' <<< "$listed")" = "$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")" ]; } ||
     fail "mto-api-gateway-versions lists $listed; the requests name $ORIGINAL_VERSION and $(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")"
 }
 

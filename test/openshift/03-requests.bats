@@ -4,6 +4,13 @@
 
 setup_file() {
   export NEW_API="$RUN_ID-api" NEW_HOST="$RUN_ID.$TENANT.$BASE_DOMAIN"
+  export NEW_HOST_PARAM=$NEW_HOST
+  # PASSTHROUGH_ROUTES=false (the chart's entryPoint.passthroughRoutes): no
+  # Route reaches a host under the base domain. The new API then has the
+  # host "-" and answers on its automatic internal host only.
+  if [ "$PASSTHROUGH_ROUTES" = false ]; then
+    NEW_HOST="$NEW_API-$NS.$INTERNAL_DOMAIN" NEW_HOST_PARAM="-"
+  fi
 }
 
 setup() { load helpers; }
@@ -22,12 +29,13 @@ route_admitted() {
   version=$(version_of "$NS" "$GATEWAY_REQUEST")
   run as_owner create --dry-run=server -f - < <(gateway_request "$RUN_ID-gw" "$NS" "{ name: version, value: \"$version\" }")
   [ "$status" = 0 ] && [[ $output == *"created (server dry run)"* ]] || fail "the owner of $TENANT: $output"
+  [ -n "$OTHER_TENANT" ] || skip "OTHER_TENANT is empty: the owner of $TENANT may ask for a gateway, and there is no other owner to refuse"
   run as_other create --dry-run=server -f - < <(gateway_request "$RUN_ID-gw" "$NS" "{ name: version, value: \"$version\" }")
   [ "$status" != 0 ] && [[ $output == *forbidden* ]] || fail "the owner of $OTHER_TENANT in $NS: want forbidden, got: $output"
 }
 
 @test "AC-ISO-6: the tenant's owner publishes an API; its status is ok, its route is accepted, and the router admits its Route" {
-  as_owner create -f - < <(api_request "$NEW_API" "$NS" "$NEW_HOST" "$API_PATH" "${BACKEND%:*}" "${BACKEND##*:}") > /dev/null
+  as_owner create -f - < <(api_request "$NEW_API" "$NS" "$NEW_HOST_PARAM" "$API_PATH" "${BACKEND%:*}" "${BACKEND##*:}") > /dev/null
   record "templateinstance $NS/$NEW_API (api request, as $OWNER)"
   wait_for 240 eval '[ "$(cm "$NS" "api.$NEW_API" status)" = ok ]' ||
     fail "api.$NEW_API: $(cm "$NS" "api.$NEW_API" status) $(cm "$NS" "api.$NEW_API" reason)"

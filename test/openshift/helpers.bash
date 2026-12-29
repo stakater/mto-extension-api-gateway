@@ -49,14 +49,23 @@ wait_for() {
 }
 
 # token <client>: a token of the realm for the client, with the client
-# credentials grant, as the tutorial gets it. Use it only as VAR=$(token x).
+# credentials grant, as the tutorial gets it. Use it only as VAR=$(token x):
+# with no token it fails, and so does the case, at that line. The client
+# secret comes from the file CALLER_SECRETS_DIR/<client> when
+# CALLER_SECRETS_DIR is set, else from the Secret CALLERS_SECRET.
 token() {
-  local secret
-  secret=$("$OC" get secret "$CALLERS_SECRET" -n "$KEYCLOAK_NS" -o "jsonpath={.data.$1}" | base64 -d) || return 1
-  printf '%s' "$secret" |
+  local secret tok
+  if [ -n "$CALLER_SECRETS_DIR" ]; then
+    secret=$(cat "$CALLER_SECRETS_DIR/$1") || return 1
+  else
+    secret=$("$OC" get secret "$CALLERS_SECRET" -n "$KEYCLOAK_NS" -o "jsonpath={.data.$1}" | base64 -d) || return 1
+  fi
+  tok=$(printf '%s' "$secret" |
     curl -sS --max-time 20 ${CA_FILE:+--cacert "$CA_FILE"} "$KEYCLOAK_URL/protocol/openid-connect/token" \
       -d grant_type=client_credentials --data-urlencode "client_id=$1" --data-urlencode client_secret@- |
-    jq -r '.access_token // empty'
+    jq -r '.access_token // empty')
+  [ -n "$tok" ] || { fail "no token for $1 from $KEYCLOAK_URL"; return 1; }
+  printf '%s' "$tok"
 }
 
 # claims <token>: the token's claims, as JSON.
@@ -148,8 +157,31 @@ expect_code() {
 }
 
 # echoed <header>: a request header as the echo backend reports it, or
-# nothing.
-echoed() { jq -r --arg h "$1" '.headers[$h] // empty' "$BATS_TEST_TMPDIR/body"; }
+# nothing. The name matches in any case. A backend that reports a list of
+# values (go-httpbin) gives its first value.
+echoed() {
+  jq -r --arg h "$1" '[.headers | to_entries[] | select(.key | ascii_downcase == ($h | ascii_downcase)) | .value][0] // empty
+    | if type == "array" then .[0] // empty else . end' "$BATS_TEST_TMPDIR/body"
+}
+
+# gateway_second: the second of the minute on the gateway's own clock (its
+# date header), from a call without a token, which the rate limit does not
+# count.
+gateway_second() {
+  http "" "$API_URL/headers" > /dev/null
+  sed -n 's/^[Dd]ate: .* [0-9]*:[0-9]*:\([0-9]*\) GMT.*/\1/p' "$BATS_TEST_TMPDIR/headers" | sed 's/^0//'
+}
+
+# new_rate_window: wait until the next minute on the gateway's clock has
+# started. The rate limit counts per minute, so the calls before have used
+# none of the new window.
+new_rate_window() {
+  local s minute_start
+  s=$(gateway_second)
+  [ -n "$s" ] || { fail "no date header from the gateway"; return 1; }
+  minute_start=$((SECONDS - s))
+  wait_for 75 eval 's=$(gateway_second); [ "$SECONDS" -ge $((minute_start + 60)) ] && [ "$s" -le 10 ]'
+}
 
 # refused <text> <command...>: a server dry run of stdin through the command
 # (for example `as_other create`), which admission must refuse with <text>.
