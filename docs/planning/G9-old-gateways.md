@@ -187,7 +187,8 @@ for AC-MIG-1:
    then roll back once, without `migration.oldGateways` in the values. In
    `check_old_gateways`, a row whose verdict a change of the lock alters
    waits until 18 calls in a row give it, so that every waypoint pod has
-   the change; every other row makes 18 calls once, with no retry. One row failed once in CI with `403`.
+   the change; every other row makes 18 calls once, with no retry. One
+   row failed once in CI with `403`.
 
 ## Out of scope
 
