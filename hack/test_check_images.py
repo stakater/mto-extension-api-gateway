@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_images as ci  # noqa: E402
@@ -267,6 +268,61 @@ class ApprovedList(unittest.TestCase):
         root = tree({"list.json": json.dumps({"other": []})})
         with self.assertRaises(ci.ListError):
             ci.load_approved(root, {"APPROVED_LIST": os.path.join(root, "list.json")})
+
+
+URL = ci.LIST_URL.format(commit="a" * 40)
+LIST = json.dumps(APPROVED)
+
+
+def http_error(code):
+    return urllib.error.HTTPError(URL, code, "Backend.max_conn reached" if code == 503 else "error", {}, None)
+
+
+class Server:
+    """A fake urlopen: it gives each request the next answer, an error to raise or the body."""
+
+    def __init__(self, *answers):
+        self.answers, self.requests, self.waits = list(answers), 0, []
+
+    def urlopen(self, url, timeout):
+        self.requests += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer.encode("utf-8"))
+
+    def fetch(self):
+        return ci.fetch(URL, urlopen=self.urlopen, sleep=self.waits.append)
+
+
+class Fetch(unittest.TestCase):
+    """The approved list's fetch tries again after an error a later try can cure, and only then."""
+
+    def test_a_503_then_the_list(self):
+        server = Server(http_error(503), LIST)
+        self.assertEqual(server.fetch(), LIST)
+        self.assertEqual(server.requests, 2)
+
+    def test_a_429_a_timeout_and_a_reset_connection_are_tried_again(self):
+        server = Server(http_error(429), urllib.error.URLError(TimeoutError("timed out")),
+                        ConnectionResetError(104, "Connection reset by peer"), LIST)
+        self.assertEqual(server.fetch(), LIST)
+        self.assertEqual(server.requests, 4)
+
+    def test_a_404_fails_at_once(self):
+        server = Server(http_error(404), LIST)
+        with self.assertRaises(ci.ListError) as cm:
+            server.fetch()
+        self.assertEqual((server.requests, server.waits), (1, []))
+        self.assertIn(f"{URL}: HTTP Error 404", str(cm.exception))
+
+    def test_a_503_on_every_try_fails_after_four_tries(self):
+        server = Server(*[http_error(503)] * 5)
+        with self.assertRaises(ci.ListError) as cm:
+            server.fetch()
+        self.assertEqual((server.requests, server.waits), (4, [2, 4, 8]))
+        self.assertIn(URL, str(cm.exception))
+        self.assertIn("HTTP Error 503: Backend.max_conn reached", str(cm.exception))
 
 
 class Main(unittest.TestCase):

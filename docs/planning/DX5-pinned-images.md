@@ -185,6 +185,27 @@ file instead.
 - The pin moves by hand, in its own pull request, to a newer commit of
   hardened-images `main`: this repository has no Renovate.
 
+### A short GitHub error is tried again (decision)
+
+Added after the lint shipped. `raw.githubusercontent.com` sometimes refuses a
+request for a moment: one `verify` run failed with
+`HTTP Error 503: Backend.max_conn reached`, and its rerun passed. So the
+fetch tries again after an error that a later try can cure: an HTTP status
+of 500 or more, a `429`, or a network error (a timeout, a reset
+connection). It makes four tries in all, and waits 2, 4 and 8 seconds
+between them. Any other HTTP error, such as a `404` for a commit that does
+not exist, fails at once. After the last try, the lint names the URL and
+the last error, and exits 2. It never passes without the list.
+
+- One function, `fetch` in `hack/check_images.py`, holds the policy. Its
+  wait is a parameter, so the tests do not sleep.
+- Tests, red first, in `hack/test_check_images.py`: a `503` and then the
+  list gives the list; a `429`, a timeout and a reset connection are each
+  tried again; a `404` fails after one try, with no wait; a `503` on every
+  try fails after four tries, with the URL and the `503`.
+- Out of scope: the timeout of one try (60 seconds), and the other network
+  calls of `make verify` (npm, Go modules).
+
 ### Exemptions and the platform list: `docs/test-images.md`
 
 A new file, not DX.4's `docs/test-exemptions.md`, so the two branches do not
