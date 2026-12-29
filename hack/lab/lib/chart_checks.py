@@ -1655,12 +1655,28 @@ def check_old_gateways():
     (M4), and no lock would stop an old gateway. The control row shows that the label works."""
     olds = ("lab-old-a", "lab-old-b")
     principal = lambda gw: f"cluster.local/ns/{API_NS}/sa/{gw}-istio"  # noqa: E731  what istiod names the gateway's account
-    old = lambda gw: c.req("/old/get", pod=c.OUTSIDER, host="-", base=f"http://{gw}-istio.{API_NS}.svc.cluster.local")["status"]  # noqa: E731
-    intr = lambda path: c.req(path, pod=c.INTRUDER, host="-", base=MIG_URL)["status"]  # noqa: E731
     lets = lambda: c.kc("get", "authorizationpolicy", "mto-api-gateway-lock-mig", "-n", API_NS, "--ignore-not-found", "-o",  # noqa: E731
                         "jsonpath={.spec.rules[0].from[0].source.notPrincipals}").strip()
     t = tok({"azp": f"mig-{c.RUN}", "allowed_apis": ["api.team-y.mig"]})
-    new = lambda: status("/mig/get", t)  # noqa: E731
+    # Each of the waypoint's 3 pods takes a new lock on its own, and a call reaches one of them at random: n calls all
+    # miss one pod with a chance of (2/3)**n, under 0.1 % for n = 18. So a row whose verdict the step before it changes (a
+    # new route or lock, a new list) waits until n calls in a row give it: every pod then has the change before the next
+    # step. Every other row makes n calls once, with no retry, and each call must give the verdict: one other answer,
+    # from any pod, fails the row. The n calls are one burst from one client pod, about a second.
+    n = 18
+    every = lambda code: {str(code): n}  # noqa: E731
+
+    def calls(pod, url, host="-", token="-"):
+        """The status counts of n calls, a new connection each, as {"200": 18}."""
+        out = c.client(pod, "burst", url, host, token, str(n))
+        try:
+            return json.loads(out.splitlines()[-1])
+        except (ValueError, IndexError):  # kubectl exec failed: never a verdict
+            return {"ERR": out[-160:]}
+
+    old = lambda gw: calls(c.OUTSIDER, f"http://{gw}-istio.{API_NS}.svc.cluster.local/old/get")  # noqa: E731
+    intr = lambda path: calls(c.INTRUDER, MIG_URL + path)  # noqa: E731
+    new = lambda: calls(c.OUTSIDER, GW + "/mig/get", HOST, t)  # noqa: E731
 
     def listed(*gws):
         helm_chart(extra=f"migration:\n  oldGateways:\n    {API_NS}/mig:\n" + "".join(f"      - {principal(g)}\n" for g in gws))
@@ -1680,23 +1696,22 @@ def check_old_gateways():
             c.kc("rollout", "status", f"deploy/{gw}-istio", "-n", API_NS, "--timeout=180s")
         c.expect("G.9 AC-MIG-1", "api mig on Service mig: its lock is bound to the waypoint",
                  until(lambda: accepted("mto-api-gateway-lock-mig"), "True", timeout=240), "True")
-        c.expect("G.9 AC-MIG-1", "through the tenant gateway: 200", until(new, 200, timeout=180), 200)
+        c.expect("G.9 AC-MIG-1", "through the tenant gateway: 200", until(new, every(200), timeout=180), every(200))
         c.expect("G.9 AC-MIG-1", "control, no old gateway listed: lab-old-a is refused by the lock (its calls pass the waypoint)",
-                 until(lambda: old("lab-old-a"), 403, timeout=120), 403)
-        # After a change of the list, a row that wants 200 waits for it: each of the waypoint's pods takes the new
-        # lock on its own. A row that wants 403 is one call: no version of the lock lets that caller pass.
+                 until(lambda: old("lab-old-a"), every(403), timeout=120), every(403))
         listed("lab-old-a")
-        c.expect("G.9 AC-MIG-1", "... lab-old-a reaches the backend", until(lambda: old("lab-old-a"), 200, timeout=120), 200)
-        c.expect("G.9 AC-MIG-1", "... lab-old-b, not listed, is refused", old("lab-old-b"), 403)
-        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", until(new, 200), 200)
-        c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), 403)
+        c.expect("G.9 AC-MIG-1", "... lab-old-a reaches the backend", until(lambda: old("lab-old-a"), every(200), timeout=120), every(200))
+        c.expect("G.9 AC-MIG-1", "... lab-old-b, not listed, is refused", old("lab-old-b"), every(403))
+        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", new(), every(200))
+        c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), every(403))
         s = intr("/healthz")
-        c.expect("G.9 AC-MIG-1", "... intruder on the open path /healthz reaches the backend", isinstance(s, int) and s != 403, True, f"got {s}")
+        c.expect("G.9 AC-MIG-1", "... intruder on the open path /healthz reaches the backend",
+                 "403" not in s and all(k.isdigit() for k in s), True, f"got {s}")
         listed(*olds)
-        c.expect("G.9 AC-MIG-1", "two old gateways listed: lab-old-b reaches the backend", until(lambda: old("lab-old-b"), 200, timeout=120), 200)
-        c.expect("G.9 AC-MIG-1", "... and lab-old-a", until(lambda: old("lab-old-a"), 200, timeout=120), 200)
-        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", until(new, 200), 200)
-        c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), 403)
+        c.expect("G.9 AC-MIG-1", "two old gateways listed: lab-old-b reaches the backend", until(lambda: old("lab-old-b"), every(200), timeout=120), every(200))
+        c.expect("G.9 AC-MIG-1", "... and lab-old-a", old("lab-old-a"), every(200))
+        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", new(), every(200))
+        c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), every(403))
     finally:
         cleanup(("the values back", helm_chart),
                 *[(f"{gw} deleted", lambda gw=gw: (delete("httproute", API_NS, f"{gw}.mig"), delete("gateway", API_NS, gw))) for gw in olds],
