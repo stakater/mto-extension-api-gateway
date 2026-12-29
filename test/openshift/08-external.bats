@@ -184,7 +184,7 @@ gateway_log() {
 }
 
 @test "AC-EXT-1: the tenant's owner publishes an API with a backend outside the cluster; its status lists it as external, and the router admits its Route" {
-  local what routes
+  local what routes auto
   # The Secret holds a wrong CA first. The wrong CA case then comes before
   # any call reaches the host, as a connection that the gateway opened with
   # the right CA could stay open and serve after the change.
@@ -237,10 +237,14 @@ EOF
   [ "$what" = "ExternalName $EXT_HOST" ] || fail "the Service: [$what]"
   wait_for 120 eval '[ "$("$OC" get httproutes.gateway.networking.k8s.io "api.$EXT_API" -n "$NS" -o "jsonpath={.status.parents[0].conditions[?(@.type==\"Accepted\")].status}/{.status.parents[0].conditions[?(@.type==\"ResolvedRefs\")].status}")" = True/True ]'
   wait_for 120 eval '[ "$(route_admitted "$EXT_PUBLIC")" = True ]'
-  # The cleanup waits for the API's Route by its name: with
-  # PASSTHROUGH_ROUTES=false, neither its name nor its host has RUN_ID.
+  # The cleanup waits for the API's Routes by their names: with
+  # PASSTHROUGH_ROUTES=false, or on the API's automatic host, neither the
+  # name nor the host has RUN_ID.
+  auto=$(cm "$NS" "api.$EXT_API" automaticUrl)
+  auto=${auto#https://}
+  auto=${auto%%/*}
   routes=$("$OC" get routes.route.openshift.io -n "$NS" -o json |
-    jq -r --arg h "$EXT_PUBLIC" '.items[] | select(.spec.host == $h) | "routes.route.openshift.io/\(.metadata.name)"')
+    jq -r --arg h "$EXT_PUBLIC" --arg a "$auto" '.items[] | select(.spec.host == $h or ($a != "" and .spec.host == $a)) | "routes.route.openshift.io/\(.metadata.name)"')
   [ -n "$routes" ] || fail "can't read the Route of $EXT_PUBLIC in $NS"
   rendered "$NS" $routes
 }
