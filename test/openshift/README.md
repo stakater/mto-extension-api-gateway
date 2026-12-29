@@ -34,13 +34,17 @@ nothing. It stops with the reason when the API is not `ok`.
 
 ## What it changes
 
-Only its own objects. Each is named with the run's prefix (`RUN_ID`,
-default `ocp-` and 6 hex digits) and labelled `test-run=<RUN_ID>`: an `api`
-request of each tenant and a curl pod. The admission cases are server dry
-runs, which make nothing. At the end, also when a case fails, the suite
-deletes them, waits until they and what their requests rendered are gone,
-and lists them in `cleanup.txt`. It changes no tenant, chart value or
-cluster-wide object.
+Only its own objects. Each is labelled `test-run=<RUN_ID>` and named
+with the run's prefix (`RUN_ID`, default `ocp-` and 6 hex digits): an
+`api` request of each tenant, a curl pod, and for the external backend
+case a namespace with its echo host and a Secret with a CA. One is not
+named with the prefix: the external backend case's `api` request,
+`EXT_API` (default `partner`), a fixed name so that a realm can give a
+caller its role. The admission cases are server dry runs, which make
+nothing. At the end, also when a case fails, the suite deletes them, waits
+until they and what their requests rendered are gone, and lists them in
+`cleanup.txt`. It changes no tenant, chart value or cluster-wide object
+that it did not make.
 
 One case changes an object it does not own, and only when you ask:
 `MOVE_TO=<version>` moves the first tenant's gateway request to that
@@ -68,6 +72,7 @@ Each setting has the tutorial's value as its default. The settings after
 | `RL_LIMIT` | `10` | The caller's calls per minute (the tier `silver`) |
 | `ROUTER` | `port-forward` | `port-forward`: through `oc port-forward` to the router's Service (`ROUTER_SERVICE`, default `openshift-ingress/router-internal-default`), for a router whose DNS does not cover the API hosts. `dns`: as the host names resolve. Both pass the router and the API's `Route`. |
 | `CURL_IMAGE` | the approved `ubi9/ubi-minimal`, by digest | The curl pod's image ([test-images.md](../../docs/test-images.md)) |
+| `ECHO_IMAGE` | the lab's `go-httpbin`, by digest | The image of the external backend case's own host |
 | `MOVE_TO` | empty | A version to move the first tenant's gateway to and back |
 | `RUN_ID` | `ocp-<6 hex digits>` | The prefix of what the run makes |
 | `LEGACY_ROLE` | empty | The old role name of a migrated API: the caller's token may hold `<LEGACY_ROLE>-<tier>` in place of the API's role |
@@ -76,6 +81,8 @@ Each setting has the tutorial's value as its default. The settings after
 | `INTERNAL_DOMAIN` | the apps domain | The chart's `gateway.internalDomain` |
 | `BACKEND_IDLE_TIMEOUT` | `4s` | The chart's `gateway.backendIdleTimeout` |
 | `IDLE_PAUSES` | `4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7` | The pauses, in seconds, between the calls of the idle case |
+| `EXT_API`, `EXT_CALLER` | `partner`, `CALLER` | The external backend case's API, and a caller whose token holds `api.<tenant>.<EXT_API>`. The tutorial's realm has no such caller: the cases that need one skip |
+| `EXTERNAL_HOST`, `EXTERNAL_PORT`, `EXTERNAL_CA_FILE` | empty, `443`, empty | A real host outside the cluster for the external backend case, the port it serves TLS on, and a file with the CA of its certificate. The host must echo a request at `/anything` as httpbin does. Empty `EXTERNAL_HOST`: the case makes its own host |
 
 No file of this repository names a cluster, its domain or its address. The
 reports leave the domain out.
@@ -95,6 +102,7 @@ can't run is skipped with the reason.
 | `05-ratelimit.bats` | 7 | AC-RL-1 |
 | `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
 | `07-idle.bats` | none | AC-OPS-10 (story G.41), on version `1.5.0` or later; skipped on an older version |
+| `08-external.bats` | none | AC-EXT-1 (story G.16), AC-LIFE-2 (in part); the cases that need a caller with the API's role skip without one; `tls: MUTUAL` is skipped |
 
 Some cases skip on a platform set up in another way than the tutorial,
 each with the reason: AC-AUTH-4 when the gateway request turns
@@ -108,6 +116,27 @@ calls the API on it once, and calls again after each pause of
 `IDLE_PAUSES`. Each call must get `200`, or `429` from the rate limit, and
 at least 6 must get `200`. With the rate limit on, the case first waits for
 a new rate limit window.
+
+The external backend case makes its own host outside the mesh: a
+namespace with no mesh label, go-httpbin, its Service, and an edge `Route`
+with the router's default certificate. The gateway reaches the host as a
+host outside the cluster: by DNS, through the router, over TLS. The CA in
+the API's `tlsSecret` comes from the cluster: the router's chain in
+`openshift-config-managed/default-ingress-cert`, and the cluster's trusted
+roots in `trusted-ca-bundle`, as a public chain ends below its root. The
+tenant's owner makes the Secret and an `api` request with `externalHost`,
+`port`, `tls: SIMPLE`, the path `/v1` and the rewrite `/anything/<EXT_API>`.
+
+The Secret holds a wrong CA first, so the wrong CA case comes before any
+call reaches the host: a connection that the gateway opened with the right
+CA could stay open and serve after the change. With the wrong CA, the
+gateway must answer `503` for the host's certificate
+(`CERTIFICATE_VERIFY_FAILED`), and the host's log must show no such call.
+Then the owner puts the right CA in the Secret, the call gets `200`, and
+the host's log shows it, so the log check can't pass on a log that
+records nothing. `tls: MUTUAL` is skipped: go-httpbin neither asks for nor
+reports a client certificate, and the case would need a second Secret and
+a Role for the gateway. The kind lab checks it.
 
 ## In CI
 
