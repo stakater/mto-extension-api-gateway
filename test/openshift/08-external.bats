@@ -2,7 +2,8 @@
 # AC-EXT-1 on OpenShift (story G.16): an API whose backend is outside the
 # cluster, called through the router and the tenant's gateway with real
 # tokens (story G.38). The backend is this file's own host, outside the
-# mesh behind an edge Route, or EXTERNAL_HOST.
+# mesh behind an edge Route, or EXTERNAL_HOST. In part: no case checks
+# the rate limit on the API, and MUTUAL skips (test/openshift/README.md).
 
 setup_file() {
   load helpers

@@ -109,7 +109,7 @@ can't run is skipped with the reason.
 | `05-ratelimit.bats` | 7 | AC-RL-1 |
 | `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
 | `07-idle.bats` | none | AC-OPS-10 (story G.41), on version `1.5.0` or later; skipped on an older version |
-| `08-external.bats` | none | AC-EXT-1 (story G.16), AC-LIFE-2 (in part); the cases that need a caller with the API's role skip without one, when `EXT_CALLER` is `CALLER`; `tls: MUTUAL` is skipped |
+| `08-external.bats` | none | AC-EXT-1 (in part, story G.16), AC-LIFE-2 (in part); the cases that need a caller with the API's role skip without one, when `EXT_CALLER` is `CALLER`; `tls: MUTUAL` is skipped |
 
 Some cases skip on a platform set up in another way than the tutorial,
 each with the reason: AC-AUTH-4 when the gateway request turns
@@ -152,6 +152,11 @@ case needs it, because the gateway answers `403` to any call that no
 role, the `403` case skips its `200` half, and calls no other API. The
 deletion case checks the `ALLOW` before it deletes the request, then
 checks that it is gone.
+
+AC-EXT-1 is covered in part. Two of its checks do not run on OpenShift:
+the rate limit on the API, and `tls: MUTUAL`. The kind lab checks
+`tls: MUTUAL`. The rate limit is checked only on APIs with a backend in
+the cluster, by AC-RL-1 here and in the kind lab.
 
 ## In CI
 
