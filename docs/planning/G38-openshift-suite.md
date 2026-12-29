@@ -349,14 +349,23 @@ No chart change. A new file, `test/openshift/08-external.bats`.
 - `route_admitted` moves from `03-requests.bats` to `helpers.bash`.
 - `teardown_suite` also deletes the run's labelled Secrets and namespaces,
   and `cleanup.txt` lists them.
+- **Review fixes.** Before it makes anything, the file stops when the
+  tenant has an `api` request named `EXT_API`, or when an `api` request
+  names `EXTERNAL_HOST`: the parent refuses every API of a tenant that
+  names one external host with other TLS settings. The first case waits
+  for the gateway's `ALLOW` for the request, with the role, and gives the
+  cleanup the gateway's objects only when the API is `ok`. The deletion
+  case checks that `ALLOW` before it deletes. The `403` case calls no other
+  API. A token without the role skips a case only when `EXT_CALLER` is
+  `CALLER`. AC-EXT-1 is covered in part: not the rate limit, not `MUTUAL`.
 
 ### Cases
 
 | Case | Ids | Without a caller with the role |
 |---|---|---|
-| The owner publishes the API: status `ok`, `backend` lists it as external; the `ServiceEntry` and the `DestinationRule` (`SIMPLE`, the SNI, the Secret) only for the gateway's namespace; the `ExternalName` Service; the route accepted and resolved; the router admits its `Route` | AC-EXT-1 | runs |
+| The owner publishes the API: status `ok`, `backend` lists it as external; the `ServiceEntry` and the `DestinationRule` (`SIMPLE`, the SNI, the Secret) only for the gateway's namespace; the `ExternalName` Service; the route accepted and resolved; the router admits its `Route`; the gateway's `ALLOW` for the request names the role | AC-EXT-1 | runs |
 | `EXT_CALLER` gets `200` from the host, which saw its own name in `Host`, the rewritten path, `x-sub` and `x-roles`, and no `Authorization` | AC-EXT-1 | skips |
-| A token without the API's role (`CALLER`, else `BARE_CALLER`) gets the gateway's `403`; `CALLER` gets `200` on its own API | AC-EXT-1 | runs |
+| A token without the API's role (`CALLER`, else `BARE_CALLER`) gets the gateway's `403`, from the `ALLOW` that the first case found; `EXT_CALLER` gets `200` | AC-EXT-1 | the `403` runs, the `200` skips |
 | A wrong CA in the Secret: `503`, not the host's answer, and the host logs no request; the right CA again: `200` | AC-EXT-1 | skips |
 | `tls: MUTUAL` | none | skips: it needs an echo that asks for a client certificate (go-httpbin does not), a passthrough `Route`, a second Secret, and a Role and RoleBinding for the gateway; the kind lab checks it |
 | Deleting the API removes its route, rule, `ExternalName` Service, `ServiceEntry`, `DestinationRule` and `Route`; the tutorial's API still serves | AC-LIFE-2 (in part) | runs |
