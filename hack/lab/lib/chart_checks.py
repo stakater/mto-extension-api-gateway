@@ -1632,6 +1632,78 @@ def check_backend_lock():
     c.expect("G.4", "... and the one of team-y-api stays", programmed(API_NS), "True")
 
 
+MIG_URL = f"http://mig.{API_NS}.svc.cluster.local"
+
+
+def old_gateway(name):
+    """An old per-API gateway in team-y-api, as today's charts make one: a Gateway API Gateway of class istio, and a
+    route from it to Service mig."""
+    return [{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+             "metadata": {"name": name, "namespace": API_NS, "annotations": {"networking.istio.io/service-type": "ClusterIP"}},
+             "spec": {"gatewayClassName": "istio", "listeners": [{"name": "http", "port": 80, "protocol": "HTTP"}]}},
+            {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute", "metadata": {"name": f"{name}.mig", "namespace": API_NS},
+             "spec": {"parentRefs": [{"name": name}],
+                      "rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/old"}}],
+                                 "filters": [{"type": "URLRewrite", "urlRewrite": {"path": {"type": "ReplacePrefixMatch", "replacePrefixMatch": "/anything/old"}}}],
+                                 "backendRefs": [{"name": "mig", "port": 80}]}]}}]
+
+
+def check_old_gateways():
+    """G.9, AC-MIG-1: during a move, migration.oldGateways lets the old gateways of a backend Service pass its lock beside
+    the tenant gateway; a gateway it does not name, and every other caller, stay refused. Service mig has the label
+    istio.io/ingress-use-waypoint=true, so the gateways' calls pass its waypoint: without it they skip the waypoint
+    (M4), and no lock would stop an old gateway. The control row shows that the label works."""
+    olds = ("lab-old-a", "lab-old-b")
+    principal = lambda gw: f"cluster.local/ns/{API_NS}/sa/{gw}-istio"  # noqa: E731  what istiod names the gateway's account
+    old = lambda gw: c.req("/old/get", pod=c.OUTSIDER, host="-", base=f"http://{gw}-istio.{API_NS}.svc.cluster.local")["status"]  # noqa: E731
+    intr = lambda path: c.req(path, pod=c.INTRUDER, host="-", base=MIG_URL)["status"]  # noqa: E731
+    lets = lambda: c.kc("get", "authorizationpolicy", "mto-api-gateway-lock-mig", "-n", API_NS, "--ignore-not-found", "-o",  # noqa: E731
+                        "jsonpath={.spec.rules[0].from[0].source.notPrincipals}").strip()
+    t = tok({"azp": f"mig-{c.RUN}", "allowed_apis": ["api.team-y.mig"]})
+    new = lambda: status("/mig/get", t)  # noqa: E731
+
+    def listed(*gws):
+        helm_chart(extra=f"migration:\n  oldGateways:\n    {API_NS}/mig:\n" + "".join(f"      - {principal(g)}\n" for g in gws))
+        want = json.dumps([f"cluster.local/ns/{GW_NS}/sa/mto-api-gateway-istio"] + [principal(g) for g in gws], separators=(",", ":"))
+        c.expect("G.9 AC-MIG-1", f"listed {', '.join(gws)}: the lock of Service mig lets the tenant gateway pass, then each of them",
+                 until(lets, want, timeout=180), want)
+
+    try:
+        c.apply(json.dumps({"apiVersion": "v1", "kind": "Service",
+                            "metadata": {"name": "mig", "namespace": API_NS, "labels": {"istio.io/ingress-use-waypoint": "true"}},
+                            "spec": {"selector": {"app": "orders"}, "ports": [{"name": "http", "port": 80, "targetPort": 8080}]}}))
+        instance(API_NS, "mig", "api", {"host": HOST, "path": "/mig", "rewrite": "/anything/mig", "service": "mig", "port": "80"})
+        for gw in olds:
+            platform_apply(json.dumps({"apiVersion": "v1", "kind": "List", "items": old_gateway(gw)}))  # made before the install
+        for gw in olds:
+            c.kc("wait", "--for=condition=Programmed", f"gateway/{gw}", "-n", API_NS, "--timeout=180s")
+            c.kc("rollout", "status", f"deploy/{gw}-istio", "-n", API_NS, "--timeout=180s")
+        c.expect("G.9 AC-MIG-1", "api mig on Service mig: its lock is bound to the waypoint",
+                 until(lambda: accepted("mto-api-gateway-lock-mig"), "True", timeout=240), "True")
+        c.expect("G.9 AC-MIG-1", "through the tenant gateway: 200", until(new, 200, timeout=180), 200)
+        c.expect("G.9 AC-MIG-1", "control, no old gateway listed: lab-old-a is refused by the lock (its calls pass the waypoint)",
+                 until(lambda: old("lab-old-a"), 403, timeout=120), 403)
+        listed("lab-old-a")
+        c.expect("G.9 AC-MIG-1", "... lab-old-a reaches the backend", until(lambda: old("lab-old-a"), 200, timeout=120), 200)
+        c.expect("G.9 AC-MIG-1", "... lab-old-b, not listed, is refused", old("lab-old-b"), 403)
+        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", new(), 200)
+        c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), 403)
+        s = intr("/healthz")
+        c.expect("G.9 AC-MIG-1", "... intruder on the open path /healthz reaches the backend", isinstance(s, int) and s != 403, True, f"got {s}")
+        listed(*olds)
+        c.expect("G.9 AC-MIG-1", "two old gateways listed: lab-old-b reaches the backend", until(lambda: old("lab-old-b"), 200, timeout=120), 200)
+        c.expect("G.9 AC-MIG-1", "... and lab-old-a", old("lab-old-a"), 200)
+        c.expect("G.9 AC-MIG-1", "... the tenant gateway still gets 200", new(), 200)
+        c.expect("G.9 AC-MIG-1", "... intruder on the API's path is refused", intr("/anything/mig"), 403)
+    finally:
+        cleanup(("the values back", helm_chart),
+                *[(f"{gw} deleted", lambda gw=gw: (delete("httproute", API_NS, f"{gw}.mig"), delete("gateway", API_NS, gw))) for gw in olds],
+                ("api mig deleted", lambda: delete(TI, API_NS, "mig")),
+                ("Service mig deleted", lambda: delete("service", API_NS, "mig")))
+    c.expect("G.9", "cleaned up: the lock of Service mig goes with its API",
+             until(lambda: exists("authorizationpolicy", API_NS, "mto-api-gateway-lock-mig"), False, timeout=180), False)
+
+
 def check_waypoints():
     """G.4, AC-ISO-7: a namespace that keeps a waypoint of its own (backendLock.existingWaypoints), and an idle waypoint
     (a namespace whose label names the extension's waypoint, with no locked API there)."""
@@ -3015,8 +3087,8 @@ CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, 
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
           check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
           check_caller_headers, check_default_log, check_idle, check_external, check_ratelimit, check_issuer_live,
-          check_routes, check_extra_listener, check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7,
-          check_versions, check_gateway_lifecycle]
+          check_routes, check_extra_listener, check_backend_lock, check_old_gateways, check_waypoints, check_waypoint_ready,
+          check_lifecycle_g7, check_versions, check_gateway_lifecycle]
 EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
 
 

@@ -231,8 +231,9 @@
 {{- end }}
 {{- end }}
 {{- /* Story G.4, the backend lock (ADR-0007). A backend Service of an API
-       with the lock on answers only the tenant gateway, except on the open
-       paths: a DENY on the Service, which the waypoint of its namespace
+       with the lock on answers only the tenant gateway (and, during a move,
+       the old gateways the platform lists for it, story G.9), except on the
+       open paths: a DENY on the Service, which the waypoint of its namespace
        enforces. So the namespace must be in the ambient mesh, and its labels
        must name that waypoint: mto-api-gateway-waypoint, which this child
        renders there, or the namespace's backendLock.existingWaypoints entry.
@@ -975,6 +976,10 @@ spec:
 {{- end }}
 {{- end }}
 {{- $gwPrincipal := printf "%s/ns/%s/sa/mto-api-gateway-istio" $bl.trustDomain $gwNs }}
+{{- /* Story G.9: during a move, the platform's old gateways of a Service
+       (migration.oldGateways, keyed <namespace>/<service>) pass its lock
+       too. */ -}}
+{{- $oldGateways := $bl.oldGateways | default dict }}
 {{- range $sk := keys $lockedSvcs | sortAlpha }}
 {{- $ns := index (splitList "/" $sk) 0 }}
 {{- $sn := index (splitList "/" $sk) 1 }}
@@ -1001,7 +1006,7 @@ spec:
   rules:
     - from:
         - source:
-            notPrincipals: [{{ $gwPrincipal | quote }}]
+            notPrincipals: [{{ $gwPrincipal | quote }}{{ range $op := get $oldGateways $sk | default list }}, {{ $op | quote }}{{ end }}]
       {{- if $bl.publicPaths }}
       to:
         - operation:

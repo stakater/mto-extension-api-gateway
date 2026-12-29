@@ -354,6 +354,7 @@ also lists:
 | `backendLock.lockedTenants` | `[]` | Tenants whose APIs may not turn the backend lock off. |
 | `backendLock.strictMtlsTenants` | `[]` | Tenants whose locked backends also get STRICT mTLS (`PeerAuthentication`): callers outside the mesh are refused on every path, scrapers outside the mesh too. A Service with no selector then can't be locked, and its API is not served. |
 | `migration.legacyRoles` | `{}` | Per API `<tenant>.<api>`: an old role name; the API also accepts `<old>-<tier>`. |
+| `migration.oldGateways` | `{}` | Per backend Service `<namespace>/<service>`: the principals (`<istio.trustDomain>/ns/<namespace>/sa/<service account>`) of the old gateways that its lock also lets pass during a move. |
 | `entryPoint.passthroughRoutes` / `.targetPort` | `false` / `443` | OpenShift: one passthrough Route per API host that a listener with a host name serves (not for a shared or internal host). `targetPort`: the gateway Service's port every Route sends to, the reencrypt Routes of shared and internal hosts too. |
 | `tenants.mode` / `tenants.list` | `all` / `[]` | `list` lets only the listed tenants request a gateway. The other tenants then keep their own gateways, routes, filters, policies and workloads; admission still refuses them what may act as, or on, a listed tenant's gateway (G.32). |
 | `tenantLabelKey` | `stakater.com/tenant` | The Multi-Tenant Operator's namespace label. |

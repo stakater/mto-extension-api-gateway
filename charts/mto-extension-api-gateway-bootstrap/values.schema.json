@@ -1010,7 +1010,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "legacyRoles"
+        "legacyRoles",
+        "oldGateways"
       ],
       "properties": {
         "legacyRoles": {
@@ -1021,6 +1022,22 @@
           "additionalProperties": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]+$"
+          }
+        },
+        "oldGateways": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 127
+          },
+          "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/ns/[a-z0-9]([-a-z0-9]*[a-z0-9])?/sa/[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "maxLength": 577
+            }
           }
         }
       }
