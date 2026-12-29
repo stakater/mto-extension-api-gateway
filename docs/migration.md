@@ -252,23 +252,32 @@ is a `DENY` for every caller but the tenant gateway, and Istio applies a
 `DENY` before any `ALLOW` (M12). So the old gateway gets `403` wherever its
 calls pass the waypoint, even with the old `ALLOW` back.
 
-To roll back anyway, do these steps in this order for each Service in
-`migration.oldGateways` whose old gateway still takes calls. In this order
-the backend always has a lock:
+To roll back anyway, first compare `helm get values` of the two revisions:
+a rollback also drops every value set after the old revision. Then do
+steps 1 and 2 for each Service in `migration.oldGateways` whose old gateway
+still takes calls, and step 3 once. In this order the backend always has a
+lock, and the old gateway keeps its calls:
 
-1. Put the old `ALLOW` back: turn the lock of each old release on again.
-   The new lock still lets the old gateway pass, because
-   `migration.oldGateways` lists it. From now on the tenant gateway gets
-   `403`.
-1. Take the new lock off the Service: set `backendLock: "off"` on **every**
-   `api` instance of that Service (the lock is per Service), where
-   `backendLock.lockedTenants` allows it, or delete those instances.
-1. Roll the chart back. `helm rollback` restores the old values. For
-   `helm upgrade` or a GitOps sync, first remove `migration.oldGateways`
-   from the values: the old chart's schema refuses the key.
+1. Put the old `ALLOW` back: turn the lock of each old release on again
+   (`security.allowGatewayAccessOnly: true`,
+   `security.allowDirectBackendAccess: false`). The new lock still lets the
+   old gateway pass, because `migration.oldGateways` lists it. From now on
+   the tenant gateway gets `403`, so first move back any API on this
+   Service that the tenant gateway already serves (3.g).
+1. Check that the old `AuthorizationPolicy` exists in the namespace. Then,
+   in a separate change, take the new lock off the Service: set
+   `backendLock: "off"` on **every** `api` instance of that Service (the
+   lock is per Service), where `backendLock.lockedTenants` allows it, or
+   delete those instances.
+1. Roll the bootstrap chart back, once for all tenants. `helm rollback`
+   restores the old values. For `helm upgrade` or a GitOps sync, first
+   remove `migration.oldGateways` from the values: the old chart's schema
+   refuses the key.
 
-If the chart is already back, do step 2 first. It brings the old gateway
-back fastest, but the backend has no lock until step 1 is done.
+If the chart is already back, roll it forward again with
+`migration.oldGateways`: the old gateway gets its calls back at once, with a
+lock. Then follow the steps above. Taking the new lock off first is faster,
+but the backend has no lock until the old `ALLOW` is back.
 
 ### 3.e Test through the new gateway
 
