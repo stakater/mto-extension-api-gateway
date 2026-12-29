@@ -137,8 +137,13 @@ tenant's owner makes the Secret and an `api` request with `externalHost`,
 The Secret holds a wrong CA first, so the wrong CA case comes before any
 call reaches the host: a connection that the gateway opened with the right
 CA could stay open and serve after the change. With the wrong CA, the
-gateway must answer `503` for the host's certificate
-(`CERTIFICATE_VERIFY_FAILED`), and the host's log must show no such call.
+gateway must answer `503` (`upstream connect error`), and the host's log
+must show no such call. The body of the `503` does not name the cause, so
+the case reads it from the access log of the gateway's pods (`oc logs`,
+the last 5 minutes): the gateway must log the call with
+`CERTIFICATE_VERIFY_FAILED`. Lines for the call without it fail the case.
+With no line for the call, as when the mesh's access log is off, the rest
+of the case is the proof, and the case says so in a TAP comment.
 Then the owner puts the right CA in the Secret, the call gets `200`, and
 the host's log shows it, so the log check can't pass on a log that
 records nothing. `tls: MUTUAL` is skipped: go-httpbin neither asks for nor
