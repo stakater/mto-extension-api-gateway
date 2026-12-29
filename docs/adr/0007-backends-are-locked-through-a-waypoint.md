@@ -7,7 +7,8 @@
   2026-11-26; object names, the lock of refused requests and the namespace
   checks made exact on 2026-12-05, when the lock was built; a missing
   waypoint, a waypoint with no ready pod and headless Services measured on
-  2026-12-05)
+  2026-12-05; the old gateways' principals made exact on 2026-12-28, when
+  story G.9 built them)
 
 ## Context
 
@@ -136,8 +137,15 @@ production, and an API must move with nothing broken (docs/migration.md).
   `<namespace>/<service>`, a list of principals), so every gateway that calls
   that Service today passes while they run side by side; one Service can be
   called by several of today's gateways (docs/migration.md; story G.9).
-  This value is not in the chart yet: it comes with story G.9. Until then,
-  a backend that an old gateway also calls keeps `backendLock: "off"`.
+  Each principal is `<istio.trustDomain>/ns/<namespace>/sa/<service
+  account>`, never a pattern; the install fails on a principal of another
+  trust domain, which would never match. The lock lets the tenant gateway
+  pass first, then those old gateways; every other lock stays as it is. It
+  is a platform value for every template version, and with `{}`, the
+  default, no version renders differently (ADR-0015). It matters only where
+  a gateway's calls pass the waypoint: an Istio ingress gateway's calls
+  skip it unless the Service or its namespace has
+  `istio.io/ingress-use-waypoint=true` (M4, measured on kind).
 - The trust domain in the gateway's principal is a platform value
   (`istio.trustDomain`, default `cluster.local`).
 

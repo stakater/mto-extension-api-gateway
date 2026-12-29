@@ -448,7 +448,9 @@ Satisfies **AC-ISO-6** (shared list).
 **Story G.9 — Migration from per-API gateways** 📝 *Draft* — the per-API
 gateways serve production, so the runbook in
 [`migration.md`](migration.md) and a lab rehearsal that move one API at a
-time (several old gateways on one backend Service, today's Redis allowing the
+time (several old gateways on one backend Service, which the backend lock
+lets pass with the platform value `migration.oldGateways` while they run
+side by side, today's Redis allowing the
 new rate limit service, existing waypoints kept), on the test cluster first, with no change for callers: today's tokens
 work through the platform's old-role mapping (ADR-0006); the headers each
 backend reads compared through both gateways; a values file turned into an
@@ -457,7 +459,8 @@ the tenant and moved with its `Route`; one change that moves the
 path's entry point and one that moves it back; the error rate, latency and
 `401`/`403`/`429` counts compared before and after; the old gateway removed
 after the agreed period. Satisfies **AC-MIG-1**, **AC-MIG-2**, **AC-MIG-3**,
-**AC-MIG-4**.
+**AC-MIG-4**. Planning (the old gateways on the backend lock):
+[`planning/G9-old-gateways.md`](planning/G9-old-gateways.md).
 
 **Story G.10 — Upgrades prove themselves** 📝 *Draft* — the live suite runs
 after a chart upgrade, from the chart of the pull request's base to the

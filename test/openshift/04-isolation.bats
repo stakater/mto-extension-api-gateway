@@ -5,6 +5,7 @@
 setup() { load helpers; }
 
 @test "AC-ISO-5: a pod of the other tenant, in the mesh, is refused by the waypoint; the open path answers; shop through the gateway gets 200" {
+  [ -n "$OTHER_TENANT" ] || skip "OTHER_TENANT is empty: one served tenant, so no pod of another tenant"
   local pod="$RUN_ID-intruder" direct out
   as_other create -f - > /dev/null << EOF
 apiVersion: v1
@@ -40,6 +41,7 @@ EOF
 }
 
 @test "AC-ISO-2: an API of the other tenant on this tenant's host is refused, with the reason; the tutorial's API still serves" {
+  [ -n "$OTHER_TENANT" ] || skip "OTHER_TENANT is empty: one served tenant, so no other tenant asks for this host"
   local name="$RUN_ID-copy"
   as_other create -f - < <(api_request "$name" "$OTHER_NS" "$API_HOST" "$API_PATH" "$name" 80) > /dev/null
   record "templateinstance $OTHER_NS/$name (api request, as $OTHER_OWNER)"
@@ -53,10 +55,13 @@ EOF
 }
 
 @test "AC-ISO-6: a route written by hand, and a request parameter read with valueFrom, are refused" {
-  refused "only the API gateway extension makes a HTTPRoute" as_other create << EOF
+  # With one served tenant, its own owner writes the route, in its own namespace.
+  local writer=as_other route_ns=$OTHER_NS
+  [ -n "$OTHER_TENANT" ] || writer=as_owner route_ns=$NS
+  refused "only the API gateway extension makes a HTTPRoute" "$writer" create << EOF
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
-metadata: { name: $RUN_ID-route, namespace: $OTHER_NS }
+metadata: { name: $RUN_ID-route, namespace: $route_ns }
 spec:
   parentRefs: [{ name: mto-api-gateway, namespace: $NS }]
   hostnames: ["$API_HOST"]

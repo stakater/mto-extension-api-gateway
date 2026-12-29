@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -36,6 +37,7 @@ TABLE = "docs/test-images.md"
 PIN = "hack/hardened-images.env"
 LIST_URL = "https://raw.githubusercontent.com/stakater/hardened-images/{commit}/approved/images.yaml"
 MAX_DAYS = 90
+RETRY_WAITS = (2, 4, 8)  # seconds before the 2nd, 3rd and 4th try of the list's fetch
 
 Found = collections.namedtuple("Found", "path line ref")
 Row = collections.namedtuple("Row", "key why follow_up until line")
@@ -248,6 +250,25 @@ def parse_list(text, where):
     return obj
 
 
+def fetch(url, urlopen=urllib.request.urlopen, sleep=time.sleep):
+    """The text at url. An HTTP status of 500 or more, a 429 or a network error (a timeout, a reset connection) is
+    tried again after each wait of RETRY_WAITS; any other HTTP error fails at once."""
+    tries = len(RETRY_WAITS) + 1
+    for n in range(tries):
+        if n:
+            sleep(RETRY_WAITS[n - 1])
+        try:
+            with urlopen(url, timeout=60) as r:
+                return r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code != 429:
+                raise ListError(f"cannot fetch {url}: {e}") from e
+            error = e
+        except OSError as e:  # urllib.error.URLError, TimeoutError, ConnectionResetError
+            error = e
+    raise ListError(f"cannot fetch {url} in {tries} tries; the last: {error}") from error
+
+
 def load_approved(root, env):
     """The approved list: APPROVED_LIST, or approved/images.yaml at the pinned commit (kept in the temp dir)."""
     local = env.get("APPROVED_LIST")
@@ -263,12 +284,7 @@ def load_approved(root, env):
         with open(cache, encoding="utf-8") as f:
             return parse_list(f.read(), cache)
     url = LIST_URL.format(commit=commit)
-    try:
-        with urllib.request.urlopen(url, timeout=60) as r:
-            text = r.read().decode("utf-8")
-    except (urllib.error.URLError, OSError) as e:
-        raise ListError(f"cannot fetch {url}: {e}") from e
-    obj = parse_list(text, url)
+    obj = parse_list(fetch(url), url)
     os.makedirs(os.path.dirname(cache), exist_ok=True)
     tmp = f"{cache}.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:

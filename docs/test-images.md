@@ -50,7 +50,11 @@ cert-manager, Gateway API) or the defaults of the chart under test.
 
 Run it alone with `python3 hack/check_images.py`. It fetches the list once
 per pinned commit and keeps it in the system's temporary folder; it needs
-`yq`. `APPROVED_LIST=<file>` reads a local copy of the list instead.
+`yq`. `APPROVED_LIST=<file>` reads a local copy of the list instead. After
+an HTTP status of 500 or more, a `429` or a network error (a timeout, a
+reset connection), it tries again: four tries in all, 2, 4 and 8 seconds
+apart. Any other HTTP error, such as a `404`, fails at once. Without the
+list, the lint exits 2.
 
 ## Platform images
 

@@ -603,7 +603,12 @@ callers change nothing: not the address, the path, the token or the answer.
 per-API gateway and the tenant gateway serve `orders` side by side, on the
 same shared host and path. One change moves the entry point for that path to
 the tenant gateway; one change moves it back. A client calling once per
-second through both changes sees no `5xx` and no change of address. The
+second through both changes sees no `5xx` and no change of address. While
+both serve, the backend lock lets both through: with `migration.oldGateways`
+naming the per-API gateway's identity for Service `orders`, both gateways
+reach the backend, also when the Service sends a gateway's calls through its
+waypoint (`istio.io/ingress-use-waypoint=true`), and `intruder` still gets
+`403`. The
 per-API gateway is removed only after the agreed period. An API with an
 internal host keeps it: the platform grants the old name to the tenant, and
 the old gateway's `Route` for it is deleted in the switch (R5: on the kind

@@ -123,7 +123,9 @@
 #                    ambient or does not name the waypoint (or its
 #                    existingWaypoints entry), or its Service has a waypoint
 #                    label of its own; STRICT mTLS; the team's "off" and the
-#                    platform's lockedTenants. Mutation-tested.
+#                    platform's lockedTenants; story G.9's
+#                    migration.oldGateways, only on the lock of the Service
+#                    it names, on every version. Mutation-tested.
 #  27. reserved     — story G.29: in a tenant namespace, only Template Operator
 #                    makes an object with a name the extension renders
 #                    (mto-api-*, api.<api>, api.<api>.external).
@@ -925,6 +927,14 @@ must_fail "a mesh revision that is not a DNS label" "meshRevision" "${V[@]}" --s
 must_fail "a legacy key without the tenant" "migration.legacyRoles" "${V[@]}" --set migration.legacyRoles.orders=x
 must_fail "one old role name for two tenants" "to APIs of tenants" "${V[@]}" --set migration.legacyRoles.team-b\\.payments=api-orders-consumer
 must_fail "an old role name that starts another" "do not start with each other" "${V[@]}" --set migration.legacyRoles.team-a\\.payments=api-orders-consumer-v2
+# Story G.9: an old gateway is a principal, <trust domain>/ns/<namespace>/sa/<account>,
+# of the mesh's trust domain, keyed by <namespace>/<service>; never a pattern.
+must_fail "an old gateway key without the namespace" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"orders":["cluster.local/ns/team-a-dev/sa/orders-gateway-istio"]}'
+must_fail "an old gateway with a wildcard" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":["cluster.local/ns/team-a-dev/sa/*"]}'
+must_fail "an old gateway's account, not its principal" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":["orders-gateway-istio"]}'
+must_fail "old gateways as one string" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":"cluster.local/ns/team-a-dev/sa/orders-gateway-istio"}'
+must_fail "an old gateway twice" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":["cluster.local/ns/team-a-dev/sa/a-istio","cluster.local/ns/team-a-dev/sa/a-istio"]}'
+must_fail "an old gateway of another trust domain" "which is not in the trust domain cluster.local (istio.trustDomain)" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":["other.local/ns/team-a-dev/sa/orders-gateway-istio"]}'
 must_fail "an extra host name twice" "extraHostnames" "${V[@]}" --set-json 'gateway.extraHostnames={"team-a":["a.example.org","a.example.org"]}'
 must_fail "automatic internal hosts with no internal domain" "but gateway.internalDomain is empty" "${V[@]}" --api-versions route.openshift.io/v1/Route --set gateway.automaticInternalHosts=true
 must_fail "automatic internal hosts that are not a boolean" "automaticInternalHosts" "${V[@]}" --set-string gateway.automaticInternalHosts=yes
@@ -2033,10 +2043,10 @@ got=$("$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "api.orders") |
 locks "$WORK/child-locked.yaml" | tr ',' '\n' | grep -x 'team-a-dev/orders=orders' > /dev/null || bl_msg="$bl_msg locked: orders not locked;"
 apis_cm "$WORK/child-locked.yaml" unlocked | grep -x "team-a-dev/orders: backendLock off is refused: the platform keeps the backend lock on for tenant team-a" > /dev/null || bl_msg="$bl_msg locked: unlocked [$(apis_cm "$WORK/child-locked.yaml" unlocked)];"
 # Mutations: each must change the render of its case.
-mut_bl() { # mut_bl <label> <sed expression> <instance> <unmutated render> [render args]
-  local label="$1" expr="$2" ti="$3" want="$4"; shift 4
-  sed "$expr" "$WORK/child.tpl" > "$WORK/mut-bl.tpl"
-  if cmp -s "$WORK/mut-bl.tpl" "$WORK/child.tpl"; then bl_msg="$bl_msg mutation $label: the pattern no longer matches;"; return; fi
+mut_bl() { # mut_bl <label> <sed expression> <instance> <unmutated render> [render args]; TPL=<file> mutates that child Template
+  local label="$1" expr="$2" ti="$3" want="$4" tpl="${TPL:-$WORK/child.tpl}"; shift 4
+  sed "$expr" "$tpl" > "$WORK/mut-bl.tpl"
+  if cmp -s "$WORK/mut-bl.tpl" "$tpl"; then bl_msg="$bl_msg mutation $label: the pattern no longer matches;"; return; fi
   render "$WORK/mut-bl.tpl" "$ti" "$WORK/mut-bl.yaml" "$@"
   ! diff -q "$WORK/mut-bl.yaml" "$want" > /dev/null || bl_msg="$bl_msg mutation $label not caught;"
 }
@@ -2051,6 +2061,52 @@ mut_bl "the ambient label unchecked" 's/{{- else if ne (toString (dig "dataplane
 OBJECTS="$WORK/objects-bypass.yaml" mut_bl "a Service's own waypoint label ignored" 's/{{- if $bypass }}/{{- if false }}/' "$ti_a" "$WORK/bl-bypass.yaml"
 OBJECTS="$WORK/objects-wpnr.yaml" mut_bl "an unbound Service not reported" 's/(ne (toString (dig "status" "" $cond)) "True")/false/' "$ti_a" "$WORK/bl-wpnr.yaml"
 mut_bl "the team's off ignored" 's/{{- if and (not $a.external) (ne (toString $a.backendLock) "off") }}/{{- if not $a.external }}/' "$WORK/bl-off.ti" "$WORK/bl-off.yaml"
+# Story G.9, AC-MIG-1: migration.oldGateways. The lock of a Service the map
+# names lets the tenant gateway pass, then each old gateway listed for it, in
+# that order. Every other object stays as it was: the lock of team-a-test's
+# Service of the same name, and nothing for team-a-dev/nolock, which no API
+# locks. The same on every shipped version (ADR-0015: the value is the
+# platform's, and {} changes no version's render).
+GA=cluster.local/ns/team-a-test/sa/mto-api-gateway-istio
+GB=cluster.local/ns/team-b-dev/sa/mto-api-gateway-istio
+OA=cluster.local/ns/team-a-dev/sa/orders-gateway-istio
+OP=cluster.local/ns/team-a-dev/sa/payments-gateway-istio
+OC=cluster.local/ns/team-b-dev/sa/catalog-gateway-istio
+bootstrap "$WORK/bootstrap-og.yaml" --api-versions "$VAP" --set-json "migration.oldGateways={\"team-a-dev/orders\":[\"$OA\",\"$OP\"],\"team-a-dev/nolock\":[\"cluster.local/ns/team-a-dev/sa/nolock-istio\"],\"team-b-dev/catalog\":[\"$OC\"]}"
+pick "$WORK/bootstrap-og.yaml" Template "$CHILD" > "$WORK/child-og.tpl"
+render "$WORK/child-og.tpl" "$ti_a" "$WORK/bl-og.yaml"
+render "$WORK/child-og.tpl" "$WORK/child/api-gateway-policy-team-b.ti" "$WORK/bl-og-b.yaml"
+og_of() { NS="$2" N="$3" "$YQ" e 'select(.kind == "AuthorizationPolicy" and .metadata.namespace == strenv(NS) and .metadata.name == strenv(N)) | .spec.rules[0].from[0].source.notPrincipals | join(",")' "$1"; }
+og_base() { # og_base <render> <namespace> <lock> -> the render, that lock with the tenant gateway only, key-sorted
+  NS="$2" N="$3" "$YQ" e '(select(.kind == "AuthorizationPolicy" and .metadata.namespace == strenv(NS) and .metadata.name == strenv(N)) | .spec.rules[0].from[0].source.notPrincipals) |= [.[0]]' "$1" | sorted_docs -
+}
+got=$(og_of "$WORK/bl-og.yaml" team-a-dev mto-api-gateway-lock-orders)
+[ "$got" = "$GA,$OA,$OP" ] || bl_msg="$bl_msg oldGateways: the lock of team-a-dev/orders lets [$got] pass, want [$GA,$OA,$OP];"
+got=$(og_of "$WORK/bl-og-b.yaml" team-b-dev mto-api-gateway-lock-catalog)
+[ "$got" = "$GB,$OC" ] || bl_msg="$bl_msg oldGateways: the lock of team-b-dev/catalog lets [$got] pass, want [$GB,$OC];"
+og_base "$base_a" team-a-dev mto-api-gateway-lock-orders > "$WORK/og-a0.yaml"
+og_base "$WORK/child/api-gateway-policy-team-b.yaml" team-b-dev mto-api-gateway-lock-catalog > "$WORK/og-b0.yaml"
+[ "$(grep -c '^kind: AuthorizationPolicy$' "$WORK/og-a0.yaml")" -gt 5 ] && [ "$(grep -c '^kind: AuthorizationPolicy$' "$WORK/og-b0.yaml")" -gt 5 ] \
+  || bl_msg="$bl_msg oldGateways: setup: the renders to compare have too few policies;"
+same <(og_base "$WORK/bl-og.yaml" team-a-dev mto-api-gateway-lock-orders) "$WORK/og-a0.yaml" \
+  || bl_msg="$bl_msg oldGateways: team-a's render changed beyond the old gateways of team-a-dev/orders;"
+same <(og_base "$WORK/bl-og-b.yaml" team-b-dev mto-api-gateway-lock-catalog) "$WORK/og-b0.yaml" \
+  || bl_msg="$bl_msg oldGateways: team-b's render changed beyond the old gateway of team-b-dev/catalog;"
+for v in "$CHILD11" "$CHILD12" "$CHILD13" "$CHILD14" "$CHILD15"; do
+  pick "$WORK/bootstrap-og.yaml" Template "$v" > "$WORK/child-og-$v.tpl"
+  render "$WORK/child-og-$v.tpl" "$ti_a" "$WORK/bl-og-$v.yaml"
+  got=$(og_of "$WORK/bl-og-$v.yaml" team-a-dev mto-api-gateway-lock-orders)
+  [ "$got" = "$GA,$OA,$OP" ] || bl_msg="$bl_msg oldGateways on $v: the lock of team-a-dev/orders lets [$got] pass;"
+done
+cat "$WORK/bl-og.yaml" "$WORK/bl-og-b.yaml" > "$WORK/bl-og-crs.yaml"
+want_crd=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io)/")))' "$WORK/bl-og-crs.yaml")
+{ (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_crd" "$CRDS" "$WORK/bl-og-crs.yaml") > "$WORK/bl-og-crd.out" 2>&1 && grep -q "^OK $want_crd " "$WORK/bl-og-crd.out"; } \
+  || bl_msg="$bl_msg the oldGateways renders fail the CRDs: $(tr '\n' ' ' < "$WORK/bl-og-crd.out" | cut -c1-300 || true);"
+TPL="$WORK/child-og.tpl" mut_bl "the old gateways left out" 's/{{ range $op := get $oldGateways $sk | default list }}, {{ $op | quote }}{{ end }}//' "$ti_a" "$WORK/bl-og.yaml"
+# The comparison above must catch old gateways on every lock of the tenant.
+sed 's|get $oldGateways $sk|get $oldGateways "team-a-dev/orders"|' "$WORK/child-og.tpl" > "$WORK/mut-og.tpl"
+render "$WORK/mut-og.tpl" "$ti_a" "$WORK/mut-og.yaml"
+! same <(og_base "$WORK/mut-og.yaml" team-a-dev mto-api-gateway-lock-orders) "$WORK/og-a0.yaml" || bl_msg="$bl_msg mutation the old gateways on every lock not caught;"
 check backendlock "$([ -z "$bl_msg" ] && echo 0 || echo 1)" "$bl_msg"
 
 # --- 27. reserved (mutation-tested) -------------------------------------------

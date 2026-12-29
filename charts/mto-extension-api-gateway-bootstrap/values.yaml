@@ -461,6 +461,14 @@ migration:
   # working (ADR-0006).
   #   team-a.orders: api-orders-consumer
   legacyRoles: {}
+  # Per backend Service, "<namespace>/<service>": the principals of the old
+  # per-API gateways that call it while they run beside the tenant gateway.
+  # Its lock lets them pass too (ADR-0007, story G.9). Each principal is
+  # <istio.trustDomain>/ns/<namespace>/sa/<service account>, never a pattern.
+  # Remove an entry when its old gateway goes (docs/migration.md, 3.h).
+  #   team-a-dev/orders:
+  #     - cluster.local/ns/team-a-dev/sa/orders-gateway-istio
+  oldGateways: {}
 
 entryPoint:
   # OpenShift only: one passthrough Route per API host, to the tenant's

@@ -61,7 +61,12 @@ backend path `/orders/v1`, Service `orders` port 80, and caller roles named
     - `migration.oldGateways`: for each backend Service of an API that
       moves, the principals of **every** old gateway that calls it today, so
       the new lock lets them all pass while they run side by side (ADR-0007).
-      One Service can be called by several old gateways.
+      One Service can be called by several old gateways. The key is
+      `<namespace>/<service>`; each principal is
+      `<istio.trustDomain>/ns/<namespace>/sa/<service account>`, as today's
+      lock names the old gateway, for example
+      `team-a-dev/orders: [cluster.local/ns/team-a-dev/sa/orders-gateway-istio]`.
+      Set it before step 3.a: the new lock comes with the `api` instance.
     - `backendLock.existingWaypoints`: each namespace that keeps today's
       waypoint (for example `api-waypoint`, or one in another namespace), so
       the extension renders no second one there (ADR-0007).
@@ -223,9 +228,13 @@ defined tier role first, or it is refused after the move.
 Today's lock is an `ALLOW` that lets only the old gateway through. While it
 exists, Istio refuses every request that no `ALLOW` matches, so it would also
 refuse the new gateway. Several old gateways can call one backend Service,
-each with its own `ALLOW`. So:
+each with its own `ALLOW`. Both locks meet a gateway's calls only where they
+pass the backend's waypoint: an Istio ingress gateway's calls skip it unless
+the Service or its namespace has the label
+`istio.io/ingress-use-waypoint=true` (M4, measured on kind; G.0 checks
+Service Mesh). So:
 
-1. Check that the new lock exists (`api.orders.orders`) and lets every
+1. Check that the new lock exists (`mto-api-gateway-lock-orders`) and lets every
    gateway that calls the Service pass (`migration.oldGateways` lists all of
    their principals for that Service).
 1. Turn off the lock of **every** old release that calls that Service, in one

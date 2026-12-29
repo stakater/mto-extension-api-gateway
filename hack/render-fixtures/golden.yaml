@@ -5113,6 +5113,7 @@ spec:
       type: object
       value:
         existingWaypoints: {}
+        oldGateways: {}
         publicPaths:
           - /metrics
           - /health
@@ -5249,6 +5250,7 @@ spec:
       type: object
       value:
         existingWaypoints: {}
+        oldGateways: {}
         publicPaths:
           - /metrics
           - /health
@@ -5385,6 +5387,7 @@ spec:
       type: object
       value:
         existingWaypoints: {}
+        oldGateways: {}
         publicPaths:
           - /metrics
           - /health
@@ -5521,6 +5524,7 @@ spec:
       type: object
       value:
         existingWaypoints: {}
+        oldGateways: {}
         publicPaths:
           - /metrics
           - /health
@@ -5657,6 +5661,7 @@ spec:
       type: object
       value:
         existingWaypoints: {}
+        oldGateways: {}
         publicPaths:
           - /metrics
           - /health
@@ -5793,6 +5798,7 @@ spec:
       type: object
       value:
         existingWaypoints: {}
+        oldGateways: {}
         publicPaths:
           - /metrics
           - /health
