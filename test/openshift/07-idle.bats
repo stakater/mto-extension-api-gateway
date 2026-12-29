@@ -71,15 +71,16 @@ calls_on_one_connection() {
     fail "$(command -v openssl) ($(openssl version)) has no s_client -verify_hostname; put OpenSSL 1.1.1 or later first in PATH"
   # A 429 is the rate limit's answer, given before the backend: it says
   # nothing about the backend connection. So 6 calls must reach the backend,
-  # or every call when there are fewer, or RL_LIMIT with the rate limit on
-  # when that is lower, and the case can't pass on 429s.
+  # or every call when there are fewer, and the case can't pass on 429s.
+  # With the rate limit on, only the first RL_LIMIT calls reach it: a lower
+  # RL_LIMIT would leave the longer pauses untested.
   rl=$(cm "$NS" "api.$API" rateLimit)
   read -r -a pauses <<< "$IDLE_PAUSES"
+  [ "${#pauses[@]}" -ge 1 ] || fail "IDLE_PAUSES is empty; want one or more pauses, so that a call comes after a pause"
   calls=$((${#pauses[@]} + 1))
   need=$((calls < 6 ? calls : 6))
-  [[ $rl == off* ]] || [ "$RL_LIMIT" -ge "$need" ] || need=$RL_LIMIT
-  [ "$need" -ge 2 ] ||
-    fail "IDLE_PAUSES [$IDLE_PAUSES] and RL_LIMIT $RL_LIMIT (rate limit: $rl) let $need calls reach the backend; want 2 or more, so that one comes after a pause"
+  [[ $rl == off* ]] || [ "$RL_LIMIT" -ge "$need" ] ||
+    fail "the rate limit is on ($rl), so only the first RL_LIMIT $RL_LIMIT calls reach the backend; want $need or more, so that the calls after the longer pauses of IDLE_PAUSES [$IDLE_PAUSES] reach it"
   # The gateway's DestinationRule for the backend Service, for its own pods.
   dr=$("$OC" get destinationrules.networking.istio.io -n "$NS" -l api-gateway.stakater.com/managed=true -o json |
     jq -c --arg s "$NS/$svc" '[.items[] | select(.metadata.annotations["api-gateway.stakater.com/service"] == $s)][0] // {}

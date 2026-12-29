@@ -109,9 +109,10 @@ It reads the Envoy configuration with `oc exec` and `pilot-agent request`,
 which changes nothing. Then it makes one TLS connection through the router,
 calls the API on it once, and calls again after each pause of
 `IDLE_PAUSES`. Each call must get `200`, or `429` from the rate limit, and
-at least 6 must get `200`: all calls when there are fewer, or `RL_LIMIT`
-calls when the rate limit is on and `RL_LIMIT` is lower. With the rate
-limit on, the case first waits for a new rate limit window.
+at least 6 must get `200`, or all calls when there are fewer. With the
+rate limit on, only the first `RL_LIMIT` calls reach the backend: the case
+fails at once when `RL_LIMIT` is lower than that, and otherwise first waits
+for a new rate limit window.
 
 ## In CI
 
