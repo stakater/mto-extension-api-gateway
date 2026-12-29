@@ -32,9 +32,10 @@ setup_suite() {
   # the pauses in seconds between the calls on one connection.
   export BACKEND_IDLE_TIMEOUT="${BACKEND_IDLE_TIMEOUT:-4s}" IDLE_PAUSES="${IDLE_PAUSES:-4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7}"
   # The external backend case (08-external.bats): the API's name, fixed so a
-  # realm can give a caller its role, and that caller. EXTERNAL_HOST= (empty):
-  # the case makes its own host, outside the mesh, behind an edge Route.
-  export EXT_API="${EXT_API:-partner}" EXT_CALLER="${EXT_CALLER:-$CALLER}"
+  # realm can give a caller its role, and that caller (EXT_CALLER_SET: yes
+  # when the user set it). EXTERNAL_HOST= (empty): the case makes its own
+  # host, outside the mesh, behind an edge Route.
+  export EXT_API="${EXT_API:-partner}" EXT_CALLER_SET="${EXT_CALLER:+yes}" EXT_CALLER="${EXT_CALLER:-$CALLER}"
   export EXTERNAL_HOST="${EXTERNAL_HOST:-}" EXTERNAL_PORT="${EXTERNAL_PORT:-443}" EXTERNAL_CA_FILE="${EXTERNAL_CA_FILE:-}"
   export ROUTER="${ROUTER:-port-forward}" ROUTER_SERVICE="${ROUTER_SERVICE:-openshift-ingress/router-internal-default}"
   # The curl pod of the backend lock case: approved, by digest (docs/test-images.md).

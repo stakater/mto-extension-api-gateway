@@ -155,16 +155,16 @@ holds_role() {
 }
 
 # role_token [what]: sets tok to a token of EXT_CALLER. When the token does
-# not hold the API's role, the case skips if EXT_CALLER is CALLER, the
-# default, as the tutorial's realm has no such caller; what comes first in
-# the reason. If EXT_CALLER names another caller, the case fails, so a
-# realm change can't turn it into a skip.
+# not hold the API's role, the case skips if the user did not set
+# EXT_CALLER (it is then CALLER), as the tutorial's realm has no such
+# caller; what comes first in the reason. If the user set EXT_CALLER, also
+# to CALLER, the case fails, so a realm change can't turn it into a skip.
 role_token() {
   local why
   tok=$(token "$EXT_CALLER")
   holds_role "$tok" && return 0
   why="the token of $EXT_CALLER holds no role for api.$TENANT.$EXT_API (it holds $(claims "$tok" | jq -c .allowed_apis))"
-  [ "$EXT_CALLER" = "$CALLER" ] || fail "$why; EXT_CALLER names it, so its realm must give it that role" || return 1
+  [ -z "$EXT_CALLER_SET" ] || fail "$why; EXT_CALLER names it, so its realm must give it that role" || return 1
   skip "${1:+$1: }$why; give a caller of the realm that role and set EXT_CALLER"
 }
 

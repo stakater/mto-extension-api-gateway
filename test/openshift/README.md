@@ -88,7 +88,7 @@ Each setting has the tutorial's value as its default. The settings after
 | `INTERNAL_DOMAIN` | the apps domain | The chart's `gateway.internalDomain` |
 | `BACKEND_IDLE_TIMEOUT` | `4s` | The chart's `gateway.backendIdleTimeout` |
 | `IDLE_PAUSES` | `4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7` | The pauses, in seconds, between the calls of the idle case |
-| `EXT_API`, `EXT_CALLER` | `partner`, `CALLER` | The external backend case's API, and a caller whose token holds `api.<tenant>.<EXT_API>`. The tutorial's realm has no such caller: with the default, the cases that need one skip. With another caller, a token without the role fails them |
+| `EXT_API`, `EXT_CALLER` | `partner`, `CALLER` | The external backend case's API, and a caller whose token holds `api.<tenant>.<EXT_API>`. The tutorial's realm has no such caller: with `EXT_CALLER` not set, the cases that need one skip. With `EXT_CALLER` set, also to `CALLER`, a token without the role fails them |
 | `EXTERNAL_HOST`, `EXTERNAL_PORT`, `EXTERNAL_CA_FILE` | empty, `443`, empty | A real host outside the cluster for the external backend case, the port it serves TLS on, and a file with the CA of its certificate. The host must echo a request at `/anything` as httpbin does. Empty `EXTERNAL_HOST`: the case makes its own host |
 
 No file of this repository names a cluster, its domain or its address. The
@@ -109,7 +109,7 @@ can't run is skipped with the reason.
 | `05-ratelimit.bats` | 7 | AC-RL-1 |
 | `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
 | `07-idle.bats` | none | AC-OPS-10 (story G.41), on version `1.5.0` or later; skipped on an older version |
-| `08-external.bats` | none | AC-EXT-1 (in part, story G.16), AC-LIFE-2 (in part); the cases that need a caller with the API's role skip without one, when `EXT_CALLER` is `CALLER`; `tls: MUTUAL` is skipped |
+| `08-external.bats` | none | AC-EXT-1 (in part, story G.16), AC-LIFE-2 (in part); the cases that need a caller with the API's role skip without one, when `EXT_CALLER` is not set; `tls: MUTUAL` is skipped |
 
 Some cases skip on a platform set up in another way than the tutorial,
 each with the reason: AC-AUTH-4 when the gateway request turns
