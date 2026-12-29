@@ -5,6 +5,7 @@ Offline: the approved list is a fixture, in the shape of stakater/hardened-image
 
 import contextlib
 import datetime
+import http.client
 import io
 import json
 import os
@@ -278,8 +279,15 @@ def http_error(code):
     return urllib.error.HTTPError(URL, code, "Backend.max_conn reached" if code == 503 else "error", {}, None)
 
 
+class CutShort(io.BytesIO):
+    """A body the peer closes part way: read() raises IncompleteRead, as http.client does."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"images": [', 4096)
+
+
 class Server:
-    """A fake urlopen: it gives each request the next answer, an error to raise or the body."""
+    """A fake urlopen: it gives each request the next answer, an error to raise, the body or a body to answer with."""
 
     def __init__(self, *answers):
         self.answers, self.requests, self.waits = list(answers), 0, []
@@ -289,7 +297,7 @@ class Server:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return io.BytesIO(answer.encode("utf-8"))
+        return io.BytesIO(answer.encode("utf-8")) if isinstance(answer, str) else answer
 
     def fetch(self):
         return ci.fetch(URL, urlopen=self.urlopen, sleep=self.waits.append)
@@ -308,6 +316,18 @@ class Fetch(unittest.TestCase):
                         ConnectionResetError(104, "Connection reset by peer"), LIST)
         self.assertEqual(server.fetch(), LIST)
         self.assertEqual(server.requests, 4)
+
+    def test_a_body_cut_short_is_tried_again(self):
+        server = Server(CutShort(), LIST)
+        self.assertEqual(server.fetch(), LIST)
+        self.assertEqual(server.requests, 2)
+
+    def test_a_body_cut_short_on_every_try_is_a_list_error(self):
+        server = Server(*[CutShort() for _ in range(4)])
+        with self.assertRaises(ci.ListError) as cm:
+            server.fetch()
+        self.assertEqual((server.requests, server.waits), (4, [2, 4, 8]))
+        self.assertIn(URL, str(cm.exception))
 
     def test_a_404_fails_at_once(self):
         server = Server(http_error(404), LIST)
