@@ -82,4 +82,4 @@ Found after the first lab runs: in 2 of 4 runs, one call got `503` (not
 key change did not cause it. It is a race between the gateway's kept
 connection and the lab backend's 5 s idle timeout, and it comes with no key
 change (`docs/validation/drop-4.md`, The keep-alive race). The fix is story
-G.31, in the backlog. Until then, this row can fail.
+G.41 (template version `1.5.0`). On team-y's `1.0.0`, this row can fail.

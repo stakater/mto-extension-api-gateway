@@ -9,7 +9,7 @@ Tenant team-y asked for its gateway (team-y-gw) and published two APIs (team-y-a
 mesh, as the router) to the gateway's Service over HTTPS, with the API's host as SNI and Host. Each denial is paired
 with an allow. Results: hack/lab/.state/results-<istio>-drop1.md.
 """
-import base64, json, os, re, subprocess, sys, threading, time
+import base64, calendar, json, os, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -19,6 +19,14 @@ GW = "https://mto-api-gateway-istio.team-y-gw.svc.cluster.local"
 HOST = "orders.team-y.apis.example.com"
 GW_NS, API_NS = "team-y-gw", "team-y-api"
 TI = "templateinstances.templates.v2.stakater.com"
+# The images the checks run (story DX.5): approved or exempt in docs/test-images.md, which hack/check_images.py checks.
+# go-httpbin echoes the request at /anything; the Python image runs lib/client.py and lib/ext_server.py, and has no
+# shell and no sleep, so its pods wait in Python (WAIT). Pods that admission refuses, and dry runs, name IDLE_IMAGE:
+# they never start, and a pod that a check does create only has to exist.
+ECHO_IMAGE = "ghcr.io/mccutchen/go-httpbin:2.15.0@sha256:24528cf5229d0b70065ac27e6c9e4d96f5452a84a3ce4433e56573c18d96827a"
+PYTHON_IMAGE = "registry.access.redhat.com/hi/python:3.12@sha256:8d57908dc9803b7de941083cbad2383f897edead5e301d5918395ffd3fba9b19"
+IDLE_IMAGE = "registry.access.redhat.com/ubi9/ubi-micro:9.9-1794478307@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"
+WAIT = ["python3", "-c", "import threading; threading.Event().wait()"]
 
 
 def req(path, token="", host=HOST, headers=()):
@@ -248,7 +256,9 @@ def check_second_request():
         delete(TI, API_NS, "extra")
 
 
-TO_SA = "system:serviceaccount:template-operator-v2-system:template-operator-v2-controller-manager"
+# The lab's Template Operator (lab.sh chart-test sets it): the one the Multi-Tenant Operator ships, or the one built
+# from TO_SRC, the default.
+TO_SA = os.environ.get("TO_SA") or "system:serviceaccount:template-operator-v2-system:template-operator-v2-controller-manager"
 
 
 def admission_as(user, manifest):
@@ -617,6 +627,209 @@ def check_settings():
     c.expect("ADR-0012", "mapping removed: the filter stops removing x-client (the ADR's consequence)", h, "passed")
 
 
+def roles_of(value):
+    """x-roles as the backend gets it: Envoy writes a list claim as base64 JSON."""
+    try:
+        return json.loads(base64.b64decode(value or ""))
+    except ValueError:
+        return value
+
+
+def check_caller_headers():
+    """G.34 AC-AUTH-4 AC-KNOB-3: a team turns the caller headers off (callerHeaders, version 1.4.0); a claim header stays."""
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    mine = f"cid-{c.RUN}"
+    forged = ["x-sub:forged", "x_sub:forged2", "x-roles:admin", "x_roles:admin2", "x-client:forged3"]
+    ra_headers = lambda: sorted(set(c.kc("get", "requestauthentication", "mto-api-gateway-jwt", "-n", GW_NS, "-o",  # noqa: E731
+                                         "jsonpath={.spec.jwtRules[*].outputClaimToHeaders[*].header}", check=False).split()))
+
+    def call():  # a valid token that also sends forged copies: the status, and what the backend got
+        r = req("/orders/v2/headers", orders_token(client_id=mine), headers=forged)
+        h = r.get("headers") or {}
+        return (r["status"], c.hv(h, "x-sub"), h.get("x_sub"), roles_of(c.hv(h, "x-roles")), h.get("x_roles"), c.hv(h, "x-client"))
+
+    def seen(got):
+        return (f"status {got[0]}; the backend got x-sub={got[1]}, x_sub={got[2]}, x-roles={got[3]}, x_roles={got[4]}, "
+                f"x-client={got[5]}; sent: {', '.join(forged)}")
+    try:
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "claimHeaders": "client_id=x-client", "callerHeaders": "off"})
+        c.expect("G.34", "team-y on 1.4.0: its policy renders from api-gateway-policy-v1-4-0",
+                 until(child_ref, "api-gateway-policy-v1-4-0", timeout=180), "api-gateway-policy-v1-4-0")
+        # The lab's chart has telemetry.defaultAccessLog envoy, so the status also lists the platform's default log.
+        want = "claimHeaders: client_id=x-client\naccessLog: envoy (platform default)\ncallerHeaders: off"
+        c.expect("G.34", "the status lists claimHeaders, the default accessLog and callerHeaders: off",
+                 until(lambda: cm(GW_NS, "mto-api-gateway-apis", "settings"), want, timeout=180), want)
+        c.expect("G.34", "callerHeaders off: the RequestAuthentication sets only the claim header x-client",
+                 until(ra_headers, ["x-client"]), ["x-client"])
+        want = (200, None, None, None, None, mine)
+        got = until(call, want)
+        c.expect("AC-AUTH-4", "callerHeaders off: 200, and the backend gets no x-sub, x_sub, x-roles or x_roles, forged or "
+                 "from the token; x-client is the token's client_id", got, want, seen(got))
+        # The names stay reserved: a claim header can't take x-sub, also with the headers off.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "claimHeaders": "client_id=x-sub", "callerHeaders": "off"})
+        why = until(lambda: cm(GW_NS, "mto-api-gateway-apis", "refusedSettings").startswith("claimHeaders: header x-sub can't be set"), True)
+        c.expect("AC-KNOB-3", "callerHeaders off and claimHeaders client_id=x-sub: refused, x-sub stays reserved", why, True,
+                 cm(GW_NS, "mto-api-gateway-apis", "refusedSettings")[:160])
+        # The refused claimHeaders keeps its default, none: the policy maps no header, and the filter no longer removes x-client.
+        c.expect("AC-KNOB-3", "... and the RequestAuthentication maps no header",
+                 until(lambda: (exists("requestauthentication", GW_NS, "mto-api-gateway-jwt"), ra_headers()), (True, [])), (True, []))
+        # The previous step's gateway also gives no x-sub, so wait for what only this one does: the forged x-client passes.
+        want = (200, None, None, None, None, "forged3")
+        got = until(call, want)
+        c.expect("AC-KNOB-3", "... and once the gateway has it (the forged x-client passes), the backend still gets no x-sub, "
+                 "forged or from the token", got, want, seen(got))
+        # On again: both from the token, as before.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "claimHeaders": "client_id=x-client", "callerHeaders": "on"})
+        want = (200, f"shop-{c.RUN}", None, ["api.team-y.orders.silver"], None, mine)
+        got = until(call, want, timeout=120)
+        c.expect("AC-AUTH-4", "callerHeaders on: 200, and x-sub and x-roles are the token's, not the forged copies", got, want, seen(got))
+    finally:
+        c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
+                            "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))
+    back = until(lambda: (child_ref(), cm(GW_NS, "mto-api-gateway-apis", "settings")), ("api-gateway-policy-v1-0-0", ""), timeout=180)
+    c.expect("G.34", "team-y back on 1.0.0 with no settings", back, ("api-gateway-policy-v1-0-0", ""))
+    got = until(lambda: c.hv(req("/orders/v2/headers", orders_token()).get("headers") or {}, "x-sub"), f"shop-{c.RUN}")
+    c.expect("AC-AUTH-4", "... and x-sub comes from the token again", got, f"shop-{c.RUN}")
+
+
+def check_default_log():
+    """G.37 AC-KNOB-4: the platform's default access log, for a request on 1.4.0 with no accessLog; off turns it off."""
+    params = json.loads(c.kc("get", "templates.templates.v2.stakater.com", "mto-extension-api-gateway-parent", "-n", "mto-api-gateways",
+                             "-o", "json"))["spec"]["parameters"]
+    team = next(p["value"] for p in params if p["name"] == "teamSettings")  # type: object, so kubectl gives a dict
+    if not c.expect("G.37", "the release's telemetry.defaultAccessLog is envoy (hack/lab/chart/values.yaml; run lab.sh chart)",
+                    team.get("defaultLog"), "envoy"):
+        return
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    tel = lambda: c.kc("get", "telemetry.telemetry.istio.io", "mto-api-gateway-telemetry", "-n", GW_NS, "--ignore-not-found",  # noqa: E731
+                       "-o", "jsonpath={.spec.accessLogging[*].providers[*].name}", check=False).strip()
+    last = {}
+
+    def call(probe, window):  # one call with a probe in its path: the status, and whether the gateway pod logged it
+        last["code"] = status(f"/orders/v2/get?probe={probe}", orders_token())
+        # Envoy flushes the access log about once a second: read the log until the line is there or the window ends,
+        # so a line that comes is found, and "not logged" is read only after the whole window.
+        end = time.time() + window
+        while True:
+            last["line"] = next((line for line in gateway_logs().splitlines() if f"probe={probe}" in line), "")
+            if last["line"] or time.time() >= end:
+                return last["code"], bool(last["line"])
+            time.sleep(1)
+
+    def seen():
+        return f"status {last.get('code')}; log line: {last.get('line') or 'none'}"[:400]
+    try:
+        # team-y on 1.4.0 with no accessLog.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0"})
+        c.expect("G.37", "team-y on 1.4.0: its policy renders from api-gateway-policy-v1-4-0",
+                 until(child_ref, "api-gateway-policy-v1-4-0", timeout=180), "api-gateway-policy-v1-4-0")
+        want = "accessLog: envoy (platform default)"
+        c.expect("AC-KNOB-4", "no accessLog on 1.4.0: the status says accessLog: envoy (platform default)",
+                 until(lambda: cm(GW_NS, "mto-api-gateway-apis", "settings"), want, timeout=180), want)
+        c.expect("AC-KNOB-4", "Telemetry mto-api-gateway-telemetry sends the access log to envoy", until(tel, "envoy"), "envoy")
+        got = until(lambda: call(f"{c.RUN}dl{time.time_ns()}", 10), (200, True))
+        c.expect("AC-KNOB-4", "the platform's default: a call is a line in the gateway pod's log", got, (200, True), seen())
+        # accessLog off: no Telemetry, nothing logged.
+        instance(GW_NS, "api-gateway", "api-gateway", {"version": "1.4.0", "accessLog": "off"})
+        gone = until(lambda: (exists("telemetry.telemetry.istio.io", GW_NS, "mto-api-gateway-telemetry"),
+                              cm(GW_NS, "mto-api-gateway-apis", "settings")), (False, ""))
+        c.expect("AC-KNOB-4", "accessLog off: the Telemetry goes and the status lists no access log", gone, (False, ""))
+        # The proxy drops the log within seconds: wait for a call that is not logged, then make one more.
+        until(lambda: call(f"{c.RUN}off{time.time_ns()}", 3), (200, False))
+        time.sleep(5)
+        got = call(f"{c.RUN}off{time.time_ns()}", 3)
+        c.expect("AC-KNOB-4", "accessLog off: a call is not in the gateway pod's log", got, (200, False), seen())
+    finally:
+        c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
+                            "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))
+    back = until(lambda: (child_ref(), exists("telemetry.telemetry.istio.io", GW_NS, "mto-api-gateway-telemetry")),
+                 ("api-gateway-policy-v1-0-0", False), timeout=180)
+    c.expect("G.37", "team-y back on 1.0.0: no default log, no Telemetry", back, ("api-gateway-policy-v1-0-0", False))
+
+
+ORDERS_CLUSTER = f"outbound|80||orders.{API_NS}.svc.cluster.local"
+
+
+def orders_idle():
+    """Each gateway pod's idle timeout for orders, from its config_dump: "" for none (Envoy's default, 1 hour), "none"
+    for no cluster, "ERR" for no answer."""
+    out = []
+    for pod in gw_pods():
+        dump = c.kc("exec", "-n", GW_NS, pod, "-c", "istio-proxy", "--", "pilot-agent", "request", "GET",
+                    "config_dump?resource=dynamic_active_clusters", check=False)
+        try:
+            configs = json.loads(dump[dump.index("{"):])["configs"]
+        except (ValueError, KeyError):
+            out.append("ERR")
+            continue
+        cl = next((x["cluster"] for x in configs if x.get("cluster", {}).get("name") == ORDERS_CLUSTER), None)
+        opts = (cl or {}).get("typed_extension_protocol_options", {}).get("envoy.extensions.upstreams.http.v3.HttpProtocolOptions", {})
+        out.append(opts.get("common_http_protocol_options", {}).get("idle_timeout", "") if cl else "none")
+    return out
+
+
+def gateway_conns(t0, pods):
+    """How long, in ms, each connection from these gateway pods to orders lasted, from ztunnel's log: the connections
+    that ended since t0. ztunnel carries them (HBONE), so it sees when they close."""
+    out = []
+    for pod in c.kc("get", "pod", "-n", "istio-system", "-l", "app=ztunnel", "-o", "jsonpath={.items[*].metadata.name}").split():
+        log = c.kc("logs", "-n", "istio-system", pod, f"--since={int(time.time() - t0) + 60}s", check=False)
+        for line in log.splitlines():
+            m = re.search(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z\s+info\s+access\s+connection complete.*'
+                          r'src\.workload="([^"]*)".*dst\.service="orders\.' + API_NS + r'\.svc\.[^"]*".*duration="(\d+)ms"', line)
+            if not m or m.group(2) not in pods:
+                continue
+            stamp, _, frac = m.group(1).partition(".")
+            end = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S")) + float("0." + (frac or "0"))
+            if end >= t0:
+                out.append(int(m.group(3)))
+    return sorted(out)
+
+
+def check_idle():
+    """G.41 AC-OPS-10: on 1.4.0 the backend closes the gateway's idle connections to orders; on 1.5.0 the gateway closes
+    them after gateway.backendIdleTimeout (4 s), first, and a caller that pauses 5 s between calls gets only 200."""
+    probe = {"apiVersion": "templates.v2.stakater.com/v2alpha1", "kind": "TemplateInstance", "metadata": {"name": "probe", "namespace": API_NS},
+             "spec": {"templateRef": {"name": "api-gateway", "namespace": "mto-api-gateways"}, "parameters": [{"name": "version", "value": "1.5.0"}]}}
+    refused, err = admission_error(probe)
+    if not c.expect("AC-OPS-10", "admission allows a gateway request on 1.5.0: the release ships it", refused, False, err[-140:] or "accepted"):
+        return
+    saved = json.loads(c.kc("get", TI, "api-gateway", "-n", GW_NS, "-o", "json"))
+    try:
+        for version, idle in (("1.4.0", ""), ("1.5.0", "4s")):
+            child = "api-gateway-policy-v" + version.replace(".", "-")
+            instance(GW_NS, "api-gateway", "api-gateway", {"version": version})
+            if not c.expect("G.41", f"team-y on {version}: its policy renders from {child}", until(child_ref, child, timeout=180), child):
+                break  # and still wait below for team-y to be back on 1.0.0
+            c.expect("AC-OPS-10", f"... every gateway pod's cluster for orders has the idle timeout [{idle or 'none: Envoy default, 1 h'}]",
+                     until(lambda: sorted(set(orders_idle())), [idle], timeout=180), [idle])
+            # drop 4's keep-alive probe: one kept connection to the gateway, and a pause of about 5 s after each answer,
+            # the backend's idle timeout (go-httpbin: 5 s). The keep client also waits after its last call.
+            pods, t0 = gw_pods(), time.time()
+            out = c.client(c.OUTSIDER, "keep", GW + "/orders/v2/get", HOST, orders_token(), "12", "4.99-5.005")
+            time.sleep(3)  # the last connection ends 4 s (1.5.0) or 5 s (1.4.0) after the last answer
+            try:
+                counts = json.loads(out.splitlines()[-1])["counts"]
+            except (ValueError, IndexError, KeyError):
+                counts = {"ERR": out[-160:]}
+            conns = gateway_conns(t0, pods)
+            if version == "1.4.0":
+                c.expect("AC-OPS-10", "on 1.4.0 (the control): the backend closes each idle connection, so every one lasted 5 s or more",
+                         (len(conns) > 0, [d for d in conns if d < 5000]), (True, []), f"{len(conns)} connections, ms {conns[:12]}")
+                c.record("INFO", "AC-OPS-10", "on 1.4.0 the keep-alive probe got", json.dumps(counts))
+            else:
+                c.expect("AC-OPS-10", "on 1.5.0: the gateway closes each idle connection after 4 s, so every one lasted 4 to 5 s",
+                         (len(conns) >= 6, [d for d in conns if not 4000 <= d < 5000]), (True, []), f"{len(conns)} connections, ms {conns[:12]}")
+                c.expect("AC-OPS-10", "on 1.5.0: a caller that pauses about 5 s between calls gets only 200", counts, {"200": 12})
+    finally:
+        c.apply(json.dumps({"apiVersion": saved["apiVersion"], "kind": saved["kind"],
+                            "metadata": {"name": "api-gateway", "namespace": GW_NS}, "spec": saved["spec"]}))
+    backend_rules = lambda: c.kc("get", "destinationrule", "-n", GW_NS, "-l", "api-gateway.stakater.com/managed=true",  # noqa: E731
+                                 "-o", "jsonpath={.items[*].metadata.name}").split()
+    back = until(lambda: (child_ref(), [n for n in backend_rules() if n.startswith("mto-api-backend-")]), ("api-gateway-policy-v1-0-0", []), timeout=180)
+    c.expect("G.41", "team-y back on 1.0.0: no DestinationRule for its backends", back, ("api-gateway-policy-v1-0-0", []))
+
+
 EXT_NS = "team-a-outside"  # not in the mesh (the Multi-Tenant Operator refuses a namespace without a tenant)
 EXT_HOSTS = ["ext.lab.test", "mtls.lab.test", "plain.lab.test", "noca.lab.test"]
 OPENSSL_CNF = """[req]
@@ -671,7 +884,7 @@ def ext_backend():
                  f"--serviceaccount={GW_NS}:mto-api-gateway-istio", "--dry-run=client", "-o", "yaml"))
     c.apply(json.dumps({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "echo", "namespace": EXT_NS},
                         "spec": {"selector": {"matchLabels": {"app": "echo"}}, "template": {"metadata": {"labels": {"app": "echo"}}, "spec": {
-                            "containers": [{"name": "echo", "image": "python:3.12.7-alpine", "command": ["python3", "/app/ext_server.py", "/certs"],
+                            "containers": [{"name": "echo", "image": PYTHON_IMAGE, "command": ["python3", "/app/ext_server.py", "/certs"],
                                             "volumeMounts": [{"name": "app", "mountPath": "/app"}, {"name": "certs", "mountPath": "/certs"}]}],
                             "volumes": [{"name": "app", "configMap": {"name": "ext-server"}}, {"name": "certs", "secret": {"secretName": "ext-certs"}}]}}}}))
     c.apply(json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "echo", "namespace": EXT_NS},
@@ -878,7 +1091,7 @@ def check_ratelimit():
             {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "mto-api-gateway-istio", "namespace": IMPOSTOR[0]}},
             {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": IMPOSTOR[1], "namespace": IMPOSTOR[0]},
              "spec": {"serviceAccountName": "mto-api-gateway-istio",
-                      "containers": [{"name": "c", "image": "python:3.12.7-alpine", "command": ["sleep", "infinity"]}]}}]}
+                      "containers": [{"name": "c", "image": PYTHON_IMAGE, "command": WAIT}]}}]}
         try:
             platform_apply(json.dumps(impostor))  # G.8 refuses it to the tenant; here it was made before
             c.kc("wait", "--for=condition=Ready", "pod", IMPOSTOR[1], "-n", IMPOSTOR[0], "--timeout=120s")
@@ -999,9 +1212,11 @@ def check_routes():
     instance made holds back the API whose host and path it shares; a missing Service; an ExternalName backend; the
     PodMonitor."""
     apis_cm = lambda key: cm(GW_NS, "mto-api-gateway-apis", key)  # noqa: E731
-    ready = c.kc("get", TI, "api-gateway-policy-team-y", "-n", "mto-api-gateways", "-o",
-                 "jsonpath={.status.conditions[?(@.type=='Ready')].status}", check=False).strip()
-    c.expect("G.3", "the child, which reads the tenant's routes and Services by a namespaceSelector, is Ready", ready, "True")
+    # The check before this one installs the chart again, so the child renders again: wait for Ready, never read once.
+    ready = lambda: c.kc("get", TI, "api-gateway-policy-team-y", "-n", "mto-api-gateways", "-o",  # noqa: E731
+                         "jsonpath={.status.conditions[?(@.type=='Ready')].status}", check=False).strip()
+    c.expect("G.3", "the child, which reads the tenant's routes and Services by a namespaceSelector, is Ready",
+             until(ready, "True"), "True")
     c.expect("G.6", "the gateway's PodMonitor scrapes the metrics port",
              c.kc("get", "podmonitor", "mto-api-gateway", "-n", GW_NS, "-o", "jsonpath={.spec.podMetricsEndpoints[0].port}", check=False).strip(),
              "metrics")
@@ -1419,7 +1634,7 @@ def check_tenant_admission():
     obj = lambda api, kind, name, spec, ns=GW_NS, meta=None: {"apiVersion": api, "kind": kind, "spec": spec,
                                                              "metadata": dict({"name": name, "namespace": ns}, **(meta or {}))}
     gw_ref = [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "mto-api-gateway"}]
-    pod = lambda name, sa=None, labels=None, ns=GW_NS: obj("v1", "Pod", name, dict({"containers": [{"name": "c", "image": "busybox"}]},
+    pod = lambda name, sa=None, labels=None, ns=GW_NS: obj("v1", "Pod", name, dict({"containers": [{"name": "c", "image": IDLE_IMAGE}]},
                                                                                    **({"serviceAccountName": sa} if sa else {})), ns,
                                                             {"labels": labels} if labels else None)
     route = {"parentRefs": [{"name": "mto-api-gateway", "namespace": GW_NS}], "rules": [{"backendRefs": [{"name": "orders", "port": 80}]}]}
@@ -1437,7 +1652,7 @@ def check_tenant_admission():
         ("a Telemetry that targets the Gateway", obj("telemetry.istio.io/v1", "Telemetry", "own", {"targetRefs": gw_ref, "accessLogging": [{"disabled": True}]}), True, "it targets a Gateway"),
         ("a Telemetry that targets the gateway's Service (a waypoint may serve it)", obj("telemetry.istio.io/v1", "Telemetry", "gw-svc", {"targetRefs": [{"group": "", "kind": "Service", "name": "mto-api-gateway-istio"}], "accessLogging": [{"disabled": True}]}), True, "it targets a Service mto-api-*"),
         ("a pod as the gateway's service account", pod("impostor", "mto-api-gateway-istio"), True, "is the API gateway's"),
-        ("a Deployment as the waypoint's service account", obj("apps/v1", "Deployment", "impostor", {"selector": {"matchLabels": {"app": "i"}}, "template": {"metadata": {"labels": {"app": "i"}}, "spec": {"serviceAccountName": "mto-api-gateway-waypoint", "containers": [{"name": "c", "image": "busybox"}]}}}, API_NS), True, "is the API gateway's"),
+        ("a Deployment as the waypoint's service account", obj("apps/v1", "Deployment", "impostor", {"selector": {"matchLabels": {"app": "i"}}, "template": {"metadata": {"labels": {"app": "i"}}, "spec": {"serviceAccountName": "mto-api-gateway-waypoint", "containers": [{"name": "c", "image": IDLE_IMAGE}]}}}, API_NS), True, "is the API gateway's"),
         ("a pod labelled istio.io/dataplane-mode=none", pod("outside", labels={"istio.io/dataplane-mode": "none"}, ns=API_NS), True, "istio.io/dataplane-mode=none"),
         ("a Service labelled istio.io/use-waypoint=none", obj("v1", "Service", "skip", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS, {"labels": {"istio.io/use-waypoint": "none"}}), True, "istio.io/use-waypoint"),
         ("a pod labelled istio.io/use-waypoint-namespace", pod("elsewhere", labels={"istio.io/use-waypoint-namespace": "x"}, ns=API_NS), True, "istio.io/use-waypoint"),
@@ -1447,7 +1662,7 @@ def check_tenant_admission():
         ("a Service labelled istio.io/ingress-use-waypoint=false (an Istio ingress gateway would skip the waypoint)",
          obj("v1", "Service", "skip3", {"ports": [{"port": 80}], "selector": {"app": "orders"}}, API_NS,
              {"labels": {"istio.io/ingress-use-waypoint": "false"}}), True, "only to true"),
-        ("a pod annotated istio.io/reroute-virtual-interfaces", obj("v1", "Pod", "reroute", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS,
+        ("a pod annotated istio.io/reroute-virtual-interfaces", obj("v1", "Pod", "reroute", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, API_NS,
                                                                     {"annotations": {"istio.io/reroute-virtual-interfaces": "eth0"}}),
          True, "istio.io/reroute-virtual-interfaces"),
         ("a token Secret for the gateway's service account", {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token", "metadata": {"name": "gw-token", "namespace": GW_NS, "annotations": {"kubernetes.io/service-account.name": "mto-api-gateway-istio"}}}, True, "may not get a token"),
@@ -1468,15 +1683,15 @@ def check_tenant_admission():
          obj("networking.k8s.io/v1", "Ingress", "own", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS),
          True, "may not use the class istio"),
         ("an Ingress with no class", obj("networking.k8s.io/v1", "Ingress", "own", {"rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}, API_NS), False, ""),
-        ("a pod with ambient.istio.io/bypass-inbound-capture", obj("v1", "Pod", "bypass", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS, {"annotations": {"ambient.istio.io/bypass-inbound-capture": "true"}}), True, "bypass-inbound-capture"),
+        ("a pod with ambient.istio.io/bypass-inbound-capture", obj("v1", "Pod", "bypass", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, API_NS, {"annotations": {"ambient.istio.io/bypass-inbound-capture": "true"}}), True, "bypass-inbound-capture"),
         ("an allow-nothing policy for the gateway namespace", obj("security.istio.io/v1", "AuthorizationPolicy", "allow-nothing", {}), False, ""),
         ("a pod with the gateway's name label (it would join the gateway's Service)", pod("joiner", labels={"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}), True, "selects its pods by it"),
         ("a ProxyConfig for the whole gateway namespace", obj("networking.istio.io/v1beta1", "ProxyConfig", "own", {"concurrency": 1}), True, "a ProxyConfig may not apply to the API gateway"),
-        ("a pod with sidecar.istio.io/status", obj("v1", "Pod", "nosidecar", {"containers": [{"name": "c", "image": "busybox"}]}, API_NS, {"annotations": {"sidecar.istio.io/status": "{}"}}), True, "sidecar.istio.io/status"),
-        ("a Deployment whose pods get a sidecar (sidecar.istio.io/inject=true)", obj("apps/v1", "Deployment", "sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}, API_NS), True, "sidecar.istio.io/inject=true"),
+        ("a pod with sidecar.istio.io/status", obj("v1", "Pod", "nosidecar", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, API_NS, {"annotations": {"sidecar.istio.io/status": "{}"}}), True, "sidecar.istio.io/status"),
+        ("a Deployment whose pods get a sidecar (sidecar.istio.io/inject=true)", obj("apps/v1", "Deployment", "sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}, API_NS), True, "sidecar.istio.io/inject=true"),
         ("the gateway's Service, made by hand", obj("v1", "Service", "mto-api-gateway-istio", {"selector": {"app": "mine"}, "ports": [{"port": 443}]}, API_NS), True, "may not create the Service"),
         ("a Deployment named mto-api-* (istiod would not take it over, so a waypoint of that name would never start)",
-         obj("apps/v1", "Deployment", "mto-api-squat", {"selector": {"matchLabels": {"app": "squat"}}, "template": {"metadata": {"labels": {"app": "squat"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}, API_NS),
+         obj("apps/v1", "Deployment", "mto-api-squat", {"selector": {"matchLabels": {"app": "squat"}}, "template": {"metadata": {"labels": {"app": "squat"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}, API_NS),
          True, "may not create the Deployment")]
     for what, m, want, msg in cases:
         if m["kind"] in ("ListenerSet", "TrafficExtension") and not c.kc("get", "crd", ("listenersets.gateway.networking.k8s.io" if m["kind"] == "ListenerSet" else "trafficextensions.extensions.istio.io"), "--ignore-not-found", "-o", "name", check=False).strip():
@@ -1495,7 +1710,7 @@ def check_tenant_admission():
     # Into the gateway's pods: exec, port-forward, a debug container; a token for its service account.
     got, err = as_alice("exec", "-n", GW_NS, gw_pod, "--", "pilot-agent", "version")
     c.expect("AC-ISO-6", "alice execs into a gateway pod: refused", (got, "may not exec" in err), ("refused", True), err[-160:])
-    got, err = as_alice("debug", "-n", GW_NS, gw_pod, "--image=busybox", "--", "true")
+    got, err = as_alice("debug", "-n", GW_NS, gw_pod, f"--image={IDLE_IMAGE}", "--", "true")
     c.expect("AC-ISO-6", "alice adds a debug container to a gateway pod: refused", (got, "add a debug container" in err), ("refused", True), err[-160:])
     pf = subprocess.Popen(["kubectl", "port-forward", "-n", GW_NS, gw_pod, "15998:15000", "--as", ALICE], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     time.sleep(4)
@@ -1514,7 +1729,7 @@ def check_tenant_admission():
     p = subprocess.run(["kubectl", "exec", "-n", GW_NS, gw_pod, "--", "pilot-agent", "version"], capture_output=True, text=True, timeout=120)
     c.expect("G.8", "a platform admin, who may change admission bindings, execs into a gateway pod: accepted", p.returncode, 0, p.stderr[-160:] or "accepted")
     # The gateway's own Deployment and pods: a rolling restart passes, an edit doesn't.
-    got, err = as_alice("set", "image", "deploy/mto-api-gateway-istio", "-n", GW_NS, "istio-proxy=busybox", "--dry-run=server")
+    got, err = as_alice("set", "image", "deploy/mto-api-gateway-istio", "-n", GW_NS, f"istio-proxy={IDLE_IMAGE}", "--dry-run=server")
     c.expect("AC-ISO-6", "alice changes the gateway Deployment's image: refused", (got, "change the pod template" in err), ("refused", True), err[-160:])
     got, err = as_alice("patch", "service", "mto-api-gateway-istio", "-n", GW_NS, "--type=merge", "-p", '{"spec":{"selector":{"app":"mine"}}}', "--dry-run=server")
     c.expect("AC-ISO-6", "alice points the gateway's Service at other pods: refused", (got, "or change its spec" in err), ("refused", True), err[-160:])
@@ -1552,18 +1767,23 @@ MANAGED_KINDS = ("gateway,httproute,authorizationpolicy,requestauthentication,pe
 VLABEL = "api-gateway.stakater.com/version"
 
 
-def tenant_objects(namespaces=(GW_NS, API_NS), drop_label=None):
-    """The objects Template Operator made for the extension in the tenant's namespaces: "kind/ns/name" -> [labels,
-    spec or data]; its own bookkeeping labels left out. The mesh's objects (the gateway's and the waypoint's Service)
-    carry the extension's label too, but are the mesh's: other checks restart them."""
-    out = {}
+def tenant_items(namespaces=(GW_NS, API_NS)):
+    """The objects Template Operator made for the extension in the tenant's namespaces, as "kind/ns/name", object.
+    The mesh's objects (the gateway's and the waypoint's Service) carry the extension's label too, but are the mesh's:
+    other checks restart them."""
     for ns in namespaces:
         for i in json.loads(c.kc("get", MANAGED_KINDS, "-n", ns, "-l", "api-gateway.stakater.com/managed=true", "-o", "json"))["items"]:
-            if not any(k.startswith("templates.v2.stakater.com/") for k in i["metadata"].get("labels", {})):
-                continue
-            labels = {k: v for k, v in i["metadata"].get("labels", {}).items()
-                      if not k.startswith("templates.v2.stakater.com/") and k != drop_label}
-            out[f'{i["kind"]}/{ns}/{i["metadata"]["name"]}'] = [labels, i.get("spec", i.get("data"))]
+            if any(k.startswith("templates.v2.stakater.com/") for k in i["metadata"].get("labels", {})):
+                yield f'{i["kind"]}/{ns}/{i["metadata"]["name"]}', i
+
+
+def tenant_objects(namespaces=(GW_NS, API_NS), drop_label=None):
+    """tenant_items as "kind/ns/name" -> [labels, spec or data]; Template Operator's bookkeeping labels left out."""
+    out = {}
+    for key, i in tenant_items(namespaces):
+        labels = {k: v for k, v in i["metadata"].get("labels", {}).items()
+                  if not k.startswith("templates.v2.stakater.com/") and k != drop_label}
+        out[key] = [labels, i.get("spec", i.get("data"))]
     return out
 
 
@@ -1582,12 +1802,23 @@ def snapshot():
         json.dump(tenant_objects(), f)
 
 
+# The gateway's idle timeout for orders, as version 1.5.0 has it (story G.41), for the callers below. team-y is on
+# 1.0.0 or 1.1.0 there: those keep an idle connection for 1 hour, go-httpbin closes it after 5 s, and a call that comes
+# at that moment gets 503 with no move and no restart. Not mto-api-* and no managed label: admission, Template Operator
+# and tenant_objects() leave it alone.
+LAB_IDLE = {"apiVersion": "networking.istio.io/v1", "kind": "DestinationRule", "metadata": {"name": "lab-backend-idle", "namespace": GW_NS},
+            "spec": {"host": f"orders.{API_NS}.svc.cluster.local", "exportTo": ["."],
+                     "trafficPolicy": {"connectionPool": {"http": {"idleTimeout": "4s"}}}}}
+
+
 class Steady:
-    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6)."""
+    """A caller of orders about once a second, in a thread, through every change (AC-OPS-5, AC-OPS-6), with the gateway
+    closing an idle connection to orders first (LAB_IDLE)."""
     def __init__(self):
         self.codes, self.halt, self.token = [], threading.Event(), orders_token()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.t0 = self.t1 = 0.0
+        self.idle = []
 
     def run(self):
         while not self.halt.is_set():
@@ -1599,6 +1830,12 @@ class Steady:
             time.sleep(max(0.0, 1.0 - (time.time() - t0)))
 
     def __enter__(self):
+        c.apply(json.dumps(LAB_IDLE))
+        try:
+            self.idle = until(lambda: sorted(set(orders_idle())), ["4s"], timeout=120)
+        except Exception:  # with raises before the block, so __exit__ never runs: remove the rule here
+            self.drop_rule()
+            raise
         self.t0 = time.time()
         self.thread.start()
         return self
@@ -1607,6 +1844,11 @@ class Steady:
         self.halt.set()
         self.thread.join(timeout=60)
         self.t1 = time.time()
+        self.drop_rule()
+
+    @staticmethod
+    def drop_rule():
+        c.kc("delete", "destinationrule", LAB_IDLE["metadata"]["name"], "-n", GW_NS, "--ignore-not-found")
 
     def summary(self):
         """Every answer but 200 fails, a refused or reset connection too; a bare "ERR" (kubectl exec failed) is the
@@ -1618,7 +1860,14 @@ class Steady:
             failed.append(f"only {len(self.codes)} calls in {elapsed:.0f} s")
         if noise > len(self.codes) / 10:
             failed.append(f"{noise} of {len(self.codes)} calls lost to the lab (kubectl exec)")
+        if self.idle != ["4s"]:
+            failed.append(f"the gateway pods' idle timeouts for orders were {self.idle}, not 4s, when the caller started")
         return failed, f"{len(self.codes)} calls in {elapsed:.0f} s, {self.codes.count(200)} x 200, {noise} lab errors (kubectl exec), others {failed[:5]}"
+
+
+def gw_pods():
+    return sorted(c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway",
+                       "-o", "jsonpath={.items[*].metadata.name}").split())
 
 
 def set_version(v):
@@ -1668,8 +1917,6 @@ def check_versions():
         # A refusal counts only with the policy's message: any other kubectl error is not admission's answer.
         c.expect("AC-OPS-5", f"a gateway request with version {v}: {'refused' if want else 'accepted'} at admission",
                  (refused, "needs the parameter version" in err), (want, want), err[-140:] or "accepted")
-    gw_pods = lambda: sorted(c.kc("get", "pod", "-n", GW_NS, "-l", "gateway.networking.k8s.io/gateway-name=mto-api-gateway",
-                                  "-o", "jsonpath={.items[*].metadata.name}").split())
     pods_before = gw_pods()
     with Steady() as client:
         set_version("1.1.0")
@@ -1724,6 +1971,105 @@ def check_versions():
                  p.returncode, 0, p.stderr.strip()[-160:])
     finally:
         delete(TI, API_NS, "pipe")
+
+
+FROM_REF = os.path.join(HERE, "..", ".state", "from", "ref")  # lab.sh chart-from: "<ref> <commit>" of the release installed now
+
+
+def helm_rollback(revision):
+    return subprocess.run(["helm", "rollback", "mto-api-gateway", str(revision), "-n", "mto-api-gateways", "--wait",
+                           "--timeout", "10m"], capture_output=True, text=True)
+
+
+def helm_revision():
+    return json.loads(subprocess.run(["helm", "status", "mto-api-gateway", "-n", "mto-api-gateways", "-o", "json"],
+                                     capture_output=True, text=True, check=True).stdout)["version"]
+
+
+def tenant_uids():
+    """The uid of each of team-y's objects (tenant_items) and of every TemplateInstance in the platform namespace: the
+    parent and the tenants' children. A new uid means the object was deleted and made again."""
+    out = {key: i["metadata"]["uid"] for key, i in tenant_items()}
+    for i in json.loads(c.kc("get", TI, "-n", "mto-api-gateways", "-o", "json"))["items"]:
+        out[f'TemplateInstance/mto-api-gateways/{i["metadata"]["name"]}'] = i["metadata"]["uid"]
+    return out
+
+
+def not_rendered():
+    """The extension's TemplateInstances (the parent, the children, team-y's requests) that Template Operator has not
+    rendered from their Template as it is now. Rendered means: phase Ready, observedGeneration equal to the instance's
+    generation, and resolvedTemplateRef naming its Template at the Template's generation. Template Operator writes them
+    in one status update, after it applied the objects and deleted the orphans. A missing field counts as not
+    rendered, so a wait on this never passes on missing data."""
+    gens = {t["metadata"]["name"]: t["metadata"]["generation"] for t in
+            json.loads(c.kc("get", "templates.templates.v2.stakater.com", "-n", "mto-api-gateways", "-o", "json"))["items"]}
+    out = []
+    for ns in ("mto-api-gateways", GW_NS, API_NS):
+        for i in json.loads(c.kc("get", TI, "-n", ns, "-o", "json"))["items"]:
+            ref = i["spec"]["templateRef"]
+            if ref.get("namespace") != "mto-api-gateways":
+                continue
+            st = i.get("status") or {}
+            got = (st.get("phase"), st.get("observedGeneration"), (st.get("resolvedTemplateRef") or {}).get("name"),
+                   (st.get("resolvedTemplateRef") or {}).get("generation"))
+            if None in got or got != ("Ready", i["metadata"]["generation"], ref["name"], gens.get(ref["name"])):
+                out.append(f'{ns}/{i["metadata"]["name"]}: phase {got[0]}, generation {got[1]} of {i["metadata"]["generation"]}, '
+                           f'template {got[2]} at {got[3]} of {gens.get(ref["name"])}')
+    return out
+
+
+def unsettled():
+    """team-y's gateway and waypoint Deployments that don't yet run the replicas they should, every one ready: their
+    autoscaler's minimum (Istio makes the autoscaler from the infrastructure ConfigMap), or else the Deployment's."""
+    out = []
+    for ns, name in ((GW_NS, "mto-api-gateway-istio"), (API_NS, "mto-api-gateway-waypoint")):
+        d = json.loads(c.kc("get", "deploy", name, "-n", ns, "-o", "json"))
+        hpa = c.kc("get", "hpa", name, "-n", ns, "--ignore-not-found", "-o", "jsonpath={.spec.minReplicas}").strip()
+        want = int(hpa) if hpa else d["spec"]["replicas"]
+        got = (d["status"].get("readyReplicas", 0), d["status"].get("replicas", 0))
+        if got != (want, want):
+            out.append(f"{ns}/{name}: {got[0]} ready of {got[1]}, want {want}")
+    return out
+
+
+def check_upgrade():
+    """G.10, AC-OPS-9: from the release installed now (in make live-upgrade, the chart of FROM), an upgrade to this
+    tree's chart and a helm rollback, each under a caller of orders: no object of team-y changes or is replaced, its
+    gateway pods stay, the caller sees no 5xx and no 403."""
+    rev = helm_revision()
+    origin = open(FROM_REF).read().strip() if os.path.exists(FROM_REF) else "not lab.sh chart-from"
+    c.record("INFO", "G.10", f"the release installed now: revision {rev}, {origin}")
+    c.expect("AC-OPS-9", "before the upgrade: Template Operator has rendered every request", until(not_rendered, [], timeout=180), [])
+    # Right after an install the gateway and the waypoint run one pod each, and their autoscalers add the others: a pod
+    # that joins while the caller runs would be measured as the upgrade's. So the caller starts once both have settled.
+    c.expect("AC-OPS-9", "... team-y's gateway and waypoint run their minimum replicas, every one ready",
+             until(unsettled, [], timeout=300), [])
+    c.expect("AC-OPS-9", "... and orders serves: 200 five times in a row",
+             until(lambda: [status("/orders/v2/get", orders_token()) for _ in range(5)], [200] * 5, timeout=120), [200] * 5)
+    before, uids, pods = tenant_objects(), tenant_uids(), gw_pods()
+    # Never compare nothing with nothing: an empty list on both sides would pass every row below.
+    c.expect("AC-OPS-9", "... team-y has objects to compare, and a gateway pod", (len(before) > 5, bool(pods)), (True, True),
+             f"{len(before)} objects, pods {pods}")
+    for row, step, run in (("AC-OPS-4 AC-OPS-9", "the upgrade to this tree's chart", helm_upgrade),
+                           ("AC-OPS-9", f"the rollback to revision {rev}", lambda: helm_rollback(rev))):
+        with Steady() as caller:
+            p = run()
+            done = c.expect(row, f"{step}: helm passes", p.returncode, 0, p.stderr.strip()[-200:] if p.returncode else "passed")
+            if done:
+                c.expect(row, "... Template Operator renders every request from the Templates now installed",
+                         until(not_rendered, [], timeout=300), [])
+                c.expect(row, "... none of team-y's objects changed, is new or is gone", diff_objects(before, tenant_objects()), [])
+                now = tenant_uids()
+                c.expect(row, "... none was replaced: each keeps its uid", sorted(k for k in uids if now.get(k) != uids[k]), [])
+                # A pod gone means a restart; a new one may be the autoscaler reaching its minimum after the install.
+                now_pods = gw_pods()
+                c.expect(row, "... every gateway pod of team-y from before still runs: none restarted",
+                         sorted(set(pods) - set(now_pods)), [], f"before {pods}, now {now_pods}")
+            time.sleep(5)
+        failed, note = caller.summary()
+        c.expect(row, f"... a caller of orders through {step}: no 5xx and no 403", failed, [], note)
+        if not done:
+            return
 
 
 def check_lifecycle_g7():
@@ -1819,7 +2165,7 @@ ENTRY_VALUES = """gateway:
 BILLING = {"apiVersion": "v1", "kind": "List", "items": [
     {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "billing", "namespace": ZNS},
      "spec": {"selector": {"matchLabels": {"app": "billing"}}, "template": {"metadata": {"labels": {"app": "billing"}}, "spec": {"containers": [
-         {"name": "httpbin", "image": "ghcr.io/mccutchen/go-httpbin:2.15.0", "ports": [{"containerPort": 8080}],
+         {"name": "httpbin", "image": ECHO_IMAGE, "ports": [{"containerPort": 8080}],
           "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}},
           "readinessProbe": {"httpGet": {"path": "/status/200", "port": 8080}, "periodSeconds": 5}}]}}}},
     {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "billing", "namespace": ZNS},
@@ -2119,7 +2465,7 @@ SCOPE_BINDINGS = {"apiVersion": "v1", "kind": "List", "items": [
 LEGACY = {"apiVersion": "v1", "kind": "List", "items": [
     {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
      "spec": {"selector": {"matchLabels": {"app": "legacy-orders"}}, "template": {"metadata": {"labels": {"app": "legacy-orders"}},
-              "spec": {"containers": [{"name": "httpbin", "image": "ghcr.io/mccutchen/go-httpbin:2.15.0", "ports": [{"containerPort": 8080}]}]}}}},
+              "spec": {"containers": [{"name": "httpbin", "image": ECHO_IMAGE, "ports": [{"containerPort": 8080}]}]}}}},
     {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "legacy-orders", "namespace": SCOPE_NS},
      "spec": {"selector": {"app": "legacy-orders"}, "ports": [{"port": 80, "targetPort": 8080}]}},
     {"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
@@ -2186,8 +2532,8 @@ def scope_objects(ns):
         ("a VirtualService bound to that Istio Gateway", o("networking.istio.io/v1", "VirtualService", "own-vs", {"hosts": ["*"], "gateways": ["own-istio-gw"], "http": [{"route": [{"destination": {"host": "orders"}}]}]}), "tenant-kinds"),
         ("an ALLOW for the whole namespace", o("security.istio.io/v1", "AuthorizationPolicy", "own-allow-all", {"rules": [{}]}), "tenant-policies"),
         ("a RequestAuthentication for the whole namespace", o("security.istio.io/v1", "RequestAuthentication", "own-jwt", {"jwtRules": [{"issuer": "https://idp.example"}]}), "tenant-policies"),
-        ("a Deployment whose pods get a sidecar", o("apps/v1", "Deployment", "own-sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
-        ("a pod outside the ambient mesh", o("v1", "Pod", "own-batch", {"containers": [{"name": "c", "image": "busybox"}]}, {"labels": {"istio.io/dataplane-mode": "none"}}), "tenant-workloads"),
+        ("a Deployment whose pods get a sidecar", o("apps/v1", "Deployment", "own-sidecar", {"selector": {"matchLabels": {"app": "s"}}, "template": {"metadata": {"labels": {"app": "s", "sidecar.istio.io/inject": "true"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}), "tenant-workloads"),
+        ("a pod outside the ambient mesh", o("v1", "Pod", "own-batch", {"containers": [{"name": "c", "image": IDLE_IMAGE}]}, {"labels": {"istio.io/dataplane-mode": "none"}}), "tenant-workloads"),
         ("a Service labelled istio.io/use-waypoint", o("v1", "Service", "own-svc", {"ports": [{"port": 80}], "selector": {"app": "s"}}, {"labels": {"istio.io/use-waypoint": "own-waypoint"}}), "tenant-workloads"),
         ("an Ingress of the class istio", o("networking.k8s.io/v1", "Ingress", "own-ingress", {"ingressClassName": "istio", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {"service": {"name": "orders", "port": {"number": 80}}}}]}}]}), "tenant-kinds"),
     ]
@@ -2198,7 +2544,7 @@ def scope_reach(ns):
     o = lambda *a, **k: scope_obj(ns, *a, **k)
     return [
         ("a Deployment that runs as the gateway's service account mto-api-gateway-istio",
-         o("apps/v1", "Deployment", "proxy", {"selector": {"matchLabels": {"app": "proxy"}}, "template": {"metadata": {"labels": {"app": "proxy"}}, "spec": {"serviceAccountName": "mto-api-gateway-istio", "containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+         o("apps/v1", "Deployment", "proxy", {"selector": {"matchLabels": {"app": "proxy"}}, "template": {"metadata": {"labels": {"app": "proxy"}}, "spec": {"serviceAccountName": "mto-api-gateway-istio", "containers": [{"name": "c", "image": IDLE_IMAGE}]}}}), "tenant-workloads"),
         ("a Service named mto-api-gateway-istio", o("v1", "Service", "mto-api-gateway-istio", {"ports": [{"port": 443}], "selector": {"app": "proxy"}}), "tenant-workloads"),
         ("an Istio Gateway that selects the API gateway's pods (gateway-name mto-api-gateway)",
          o("networking.istio.io/v1", "Gateway", "grab", {"selector": {"gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}, "servers": [{"port": {"number": 8081, "name": "http", "protocol": "HTTP"}, "hosts": ["*"]}]}), "other-tenants"),
@@ -2207,7 +2553,7 @@ def scope_reach(ns):
         ("a Deployment whose pods carry the label gateway-name mto-api-gateway (made in advance, they would join the "
          "tenant's own gateway once it is listed)",
          o("apps/v1", "Deployment", "early", {"replicas": 0, "selector": {"matchLabels": {"app": "early"}}, "template": {"metadata": {"labels": {
-             "app": "early", "gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}}, "spec": {"containers": [{"name": "c", "image": "busybox"}]}}}), "tenant-workloads"),
+             "app": "early", "gateway.networking.k8s.io/gateway-name": "mto-api-gateway"}}, "spec": {"containers": [{"name": "c", "image": IDLE_IMAGE}]}}}), "tenant-workloads"),
         ("an HTTPRoute whose parent is team-y's gateway Service (istiod would make a VirtualService for the mesh from it)",
          o("gateway.networking.k8s.io/v1", "HTTPRoute", "grab", {"parentRefs": [{"group": "", "kind": "Service", "name": "mto-api-gateway-istio", "namespace": GW_NS, "port": 443}],
                                                                "rules": [{"backendRefs": [{"name": "legacy-orders", "port": 80}]}]}), "other-tenants"),
@@ -2470,9 +2816,10 @@ def check_scope():
 
 CHECKS = [check_rendered, check_tokens, check_headers, check_rule, check_paths, check_operations, check_api_issuers,
           check_edges, check_api_refusals, check_second_request, check_admission, check_no_adoption, check_lifecycle,
-          check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings, check_external, check_ratelimit, check_routes,
+          check_strict, check_tenant_rights, check_namespace_allow, check_tenant_admission, check_injection, check_settings,
+          check_caller_headers, check_default_log, check_idle, check_external, check_ratelimit, check_routes,
           check_backend_lock, check_waypoints, check_waypoint_ready, check_lifecycle_g7, check_versions, check_gateway_lifecycle]
-EXTRA = [check_scale, check_entry, check_keys, check_scope]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants)
+EXTRA = [check_scale, check_entry, check_keys, check_scope, check_upgrade]  # run only when named in --only (entry and scope: the Route CRD from hack/lab/router/setup.sh; keys: hack/lab/keycloak/keycloak.yaml; scope also changes the release's tenants; upgrade: lab.sh upgrade-test, after lab.sh chart-from)
 
 
 def main():

@@ -29,8 +29,9 @@ check, header strip filter, one ALLOW per API, optional passthrough Routes),
 and renders the root-namespace token floor and default deny and the request
 admission policies. The drops are in `docs/roadmap.md`. It passes
 `make verify` and the kind lab (`hack/lab/lab.sh chart-test`).
-**G.0, the OpenShift spike, is not done**: `docs/test-cluster.md` and
-`hack/test-cluster/smoke-test.sh` try drop 1 on an OpenShift test cluster.
+**G.0, the OpenShift spike, is not done**: `docs/test-cluster.md` tries
+drop 1 on an OpenShift test cluster, and `test/openshift/` (`make openshift`,
+story G.38) runs the public tutorial's flow there as bats tests.
 Nothing is released.
 
 `make verify` gates every PR: markdownlint, relative links, the method checks

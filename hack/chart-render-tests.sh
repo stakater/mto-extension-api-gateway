@@ -23,7 +23,7 @@
 #                    child Template per version and the root policies; every gotemplate
 #                    the chain carries equals its files/, byte for byte.
 #   2. params      — every parameter a gotemplate reads is declared; a team sets
-#                    only version and the four team settings on api-gateway and
+#                    only version and the five team settings on api-gateway and
 #                    only the API's own settings on api; the child takes only
 #                    the tenant's data.
 #   3. sync        — the parent syncs revert or strict; the three team-facing or
@@ -174,6 +174,32 @@
 #                    mto-api-gateway-auto-hosts that reads it
 #                    (autohosts-admission-cases.yaml); 1.3.0 with the switch
 #                    off is 1.2.0 but the version. Mutation-tested.
+#  34. callerheaders — story G.34, ADR-0012: a team's callerHeaders "off"
+#                    (1.4.0) takes the caller and roles headers out of the
+#                    RequestAuthentication (and its outputClaimToHeaders key
+#                    when no claim header is left); the header filter still
+#                    removes the caller's copies of both, the rules, the rate
+#                    limit and every other object stay as with the headers
+#                    on; the status says it; off on 1.3.0 is refused and the
+#                    headers stay, and the 1.3.0 child given off still sets
+#                    them; 1.4.0 without the setting is 1.3.0 but the
+#                    version. Mutation-tested.
+#  35. defaultlog   — story G.37, ADR-0012: with telemetry.defaultAccessLog,
+#                    a tenant on 1.4.0 with no accessLog gets that provider
+#                    in its Telemetry, and its status says "(platform
+#                    default)"; off is none; a provider of the list is the
+#                    team's; below 1.4.0, and with no default, nothing
+#                    changes. That Telemetry also sets the trace sampling
+#                    when the platform has tracing, and has the access log
+#                    only when it has none. Mutation-tested.
+#  36. idle         — story G.41, AC-OPS-10: a tenant on 1.5.0 gets one
+#                    DestinationRule per in-cluster backend Service of its
+#                    APIs, in the gateway's namespace, for the gateway only,
+#                    with gateway.backendIdleTimeout as its idle timeout,
+#                    and its external backends' rules get the same; the
+#                    value empty is 1.4.0 but the version; below 1.5.0 the
+#                    value changes nothing; the schema refuses 0s and values
+#                    that are not whole seconds. Mutation-tested.
 #
 # Regenerate the golden after an INTENTIONAL change: make golden
 set -euo pipefail
@@ -196,6 +222,8 @@ CHILD=api-gateway-policy-v1-0-0
 CHILD11=api-gateway-policy-v1-1-0  # ADR-0015: one child Template per shipped version
 CHILD12=api-gateway-policy-v1-2-0
 CHILD13=api-gateway-policy-v1-3-0
+CHILD14=api-gateway-policy-v1-4-0
+CHILD15=api-gateway-policy-v1-5-0
 CHECK_TPL="$BOOTSTRAP/files/api-check.tpl"
 SETTINGS_TPL="$BOOTSTRAP/files/settings-check.tpl"
 PARENT_TPL="$BOOTSTRAP/files/parent-gotemplate.tpl"
@@ -270,6 +298,17 @@ fixture_ti() { # fixture_ti <namespace> <name> <template> -> a TemplateInstance 
     | select(.metadata.namespace == strenv(TNS) and .metadata.name == strenv(TN) and .spec.templateRef.name == strenv(TR))
     | .apiVersion = "templates.v2.stakater.com/v2alpha1" | .kind = "TemplateInstance"' "$PARAMS"
 }
+gw_set() { # gw_set <params file> <namespace>/<name> <param>=<value>...: in place, that gateway request's parameters set ("<param>=" removes one)
+  local f="$1" id="$2"; shift 2
+  "$YQ" e -o=json "$f" | jq --arg id "$id" '
+    ($ARGS.positional | map(capture("^(?<name>[^=]+)=(?<value>.*)$"))) as $set
+    | def mine: .spec.templateRef.name == "api-gateway" and .metadata.namespace + "/" + .metadata.name == $id;
+      if any(.parameters.templateInstances[]; mine) then . else error("no gateway request " + $id) end
+    | .parameters.templateInstances |= map(if mine
+        then .spec.parameters = ([.spec.parameters[] | select(.name as $n | any($set[]; .name == $n) | not)] + [$set[] | select(.value != "")])
+        else . end)' --args "$@" > "$f.json" || { echo "FAIL setup: gw_set $f $id"; exit 1; }
+  "$YQ" e -P '.' "$f.json" > "$f"
+}
 "$YQ" e '.parameters.tenantNamespaces' "$PARAMS" > "$WORK/namespaces.yaml"
 render() { # render <Template file> <TemplateInstance file> <out> [-resolved file]
   local t="$1" i="$2" out="$3"; shift 3
@@ -322,6 +361,10 @@ pick "$WORK/bootstrap.yaml" Template "$CHILD12" > "$WORK/child-v12.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD12" > "$WORK/child-routes-v12.tpl"
 pick "$WORK/bootstrap.yaml" Template "$CHILD13" > "$WORK/child-v13.tpl"
 pick "$WORK/bootstrap-routes.yaml" Template "$CHILD13" > "$WORK/child-routes-v13.tpl"
+pick "$WORK/bootstrap.yaml" Template "$CHILD14" > "$WORK/child-v14.tpl"
+pick "$WORK/bootstrap-routes.yaml" Template "$CHILD14" > "$WORK/child-routes-v14.tpl"
+pick "$WORK/bootstrap.yaml" Template "$CHILD15" > "$WORK/child-v15.tpl"
+pick "$WORK/bootstrap-routes.yaml" Template "$CHILD15" > "$WORK/child-routes-v15.tpl"
 
 # render_tenants <dir> <params> <parent> <parent-certs>: every tenant object of
 # the fixture, as Template Operator renders it: each team and api request, then
@@ -369,6 +412,8 @@ render_tenants() {
       "$CHILD11") sfx="-v11" ;;
       "$CHILD12") sfx="-v12" ;;
       "$CHILD13") sfx="-v13" ;;
+      "$CHILD14") sfx="-v14" ;;
+      "$CHILD15") sfx="-v15" ;;
       *) echo "FAIL setup: child $c is on no known version"; exit 1 ;;
     esac
     render "$WORK/child$sfx.tpl" "$d/child/$c.ti" "$d/child/$c.yaml"
@@ -385,7 +430,7 @@ children=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name' "$WORK
 # --- 1. structure -------------------------------------------------------------
 
 boot_kinds=$(per_doc 'select(.kind == "Template" or .kind == "TemplateInstance" or .kind == "AuthorizationPolicy") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
-want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$CHILD13,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
+want_kinds="AuthorizationPolicy/mto-api-gateway-default-deny,AuthorizationPolicy/mto-api-gateway-token-floor,AuthorizationPolicy/ratelimit,Template/$CHILD,Template/$CHILD11,Template/$CHILD12,Template/$CHILD13,Template/$CHILD14,Template/$CHILD15,Template/$RELEASE-parent,TemplateInstance/$RELEASE-parent"
 "$YQ" e '.spec.gotemplate' "$WORK/parent.yaml.tpl" > "$WORK/embedded-parent.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "teamGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-team.tpl"
 "$YQ" e '.spec.parameters[] | select(.name == "apiGotemplate") | .value' "$WORK/parent.yaml.tpl" > "$WORK/embedded-api.tpl"
@@ -430,8 +475,8 @@ o_team=$(open_params "$WORK/team.tpl")
 o_api=$(open_params "$WORK/api.tpl")
 o_child=$(open_params "$WORK/child.tpl")
 [ "$o_parent" = "templateInstances,tenantNamespaces,tenants" ] || params_msg="$params_msg parent open [$o_parent];"
-[ "$o_team" = "accessLog,claimHeaders,correlationId,traceHeaders,version" ] \
-  || params_msg="$params_msg api-gateway open [$o_team] (want version and the four team settings);"
+[ "$o_team" = "accessLog,callerHeaders,claimHeaders,correlationId,traceHeaders,version" ] \
+  || params_msg="$params_msg api-gateway open [$o_team] (want version and the five team settings);"
 [ "$o_api" = "backendLock,externalHost,host,internalHost,issuers,operations,path,port,rateLimit,rewrite,service,tls,tlsSecret,tlsSni" ] \
   || params_msg="$params_msg api open [$o_api];"
 [ "$o_child" = "apis,gatewayNamespace,issuerNames,issuers,lockOnly,meshLabels,namespaces,outsideMesh,refused,refusedSettings,routes,services,settings,tenant" ] || params_msg="$params_msg child open [$o_child];"
@@ -570,7 +615,7 @@ while read -r ns name want; do
 done < "$FIXTURES/team-instances.txt"
 total_gw=$(count 'select(.kind == "Gateway")' "$WORK/team.yaml")
 [ "$total_gw" = "$n_ok" ] && [ "$n_ok" -gt 0 ] || { req_ok=1; req_msg="$req_msg gateways=$total_gw want $n_ok;"; }
-grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
+grep -q 'the version is not one this release ships (1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0)' "$WORK/team/n1234.c.yaml" || { req_ok=1; req_msg="$req_msg n1234/c not refused for its version;"; }
 # No tenant gets a load balancer (M13): the annotation is on the Gateway itself.
 not_cip=$(per_doc 'select(.kind == "Gateway" and .metadata.annotations["networking.istio.io/service-type"] != "ClusterIP") | .metadata.namespace' "$WORK/team.yaml" "$WORK/team-certs.yaml" | csv)
 [ -z "$not_cip" ] || { req_ok=1; req_msg="$req_msg gateways without service-type ClusterIP: [$not_cip];"; }
@@ -852,6 +897,8 @@ must_fail "the correlation header in headers.removed" "the correlation header" "
 must_fail "a sampling rate over 100" "samplingPercentage" "${V[@]}" --set telemetry.tracing.samplingPercentage=101
 must_fail "a cluster domain in capitals" "api.clusterDomain" "${V[@]}" --set api.clusterDomain=Cluster.Local
 must_fail "an access log provider with a space" "accessLogProviders" "${V[@]}" --set-json 'telemetry.accessLogProviders=["a b"]'
+must_fail "a default access log not in the list" "telemetry.defaultAccessLog otel is not in telemetry.accessLogProviders" "${V[@]}" --set telemetry.defaultAccessLog=otel
+must_fail "a default access log with no providers" "telemetry.defaultAccessLog envoy is not in telemetry.accessLogProviders" "${V[@]}" --set-json 'telemetry.accessLogProviders=[]' --set telemetry.defaultAccessLog=envoy
 must_fail "the rate limit without Redis" "rateLimit.redis.address is empty" "${V[@]}" --set rateLimit.redis.address=
 must_fail "Sentinel without an address" "rateLimit.redis.type is sentinel" "${V[@]}" --set rateLimit.redis.type=sentinel
 must_fail "a tier named twice" "names silver twice" "${V[@]}" --set-json 'rateLimit.tiers=[{"name":"silver","requestsPerUnit":2,"unit":"second"},{"name":"silver","requestsPerUnit":1,"unit":"second"}]'
@@ -1177,7 +1224,7 @@ fi
 adm=$(per_doc 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding") | .kind + "/" + .metadata.name' "$WORK/bootstrap.yaml" | csv)
 adm_none=$(count 'select(.kind == "ValidatingAdmissionPolicy" or .kind == "ValidatingAdmissionPolicyBinding")' "$WORK/bootstrap-novap.yaml")
 deny=$(per_doc 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec.policyName + "=" + (.spec.validationActions | join(";"))' "$WORK/bootstrap.yaml" | csv)
-pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0","1.3.0"\]' || true)
+pinned=$("$YQ" e 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "mto-api-gateway-requests") | .spec.validations[].expression' "$WORK/bootstrap.yaml" | grep -c '\["1.0.0","1.1.0","1.2.0","1.3.0","1.4.0","1.5.0"\]' || true)
 pols="no-adoption not-root rendered-only request-finalizer requests reserved-names tenant-exec tenant-kinds tenant-policies tenant-routes tenant-tokens tenant-workloads"
 want_adm=$(for k in ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding; do for p in $pols; do echo "$k/mto-api-gateway-$p"; done; done | csv)
 want_deny=$(for p in $pols; do echo "mto-api-gateway-$p=Deny"; done | csv)
@@ -1192,7 +1239,7 @@ ro_kinds=$(vap mto-api-gateway-rendered-only '.spec.matchConstraints.resourceRul
 sc=$(vap mto-api-gateway-requests '.spec.matchConditions[] | select(.name == "spec-changes") | .expression')
 adm_msg=""
 [ "$adm" = "$want_adm" ] && [ "$adm_none" = 0 ] && [ "$deny" = "$want_deny" ] || adm_msg="with the capability [$adm]; without it $adm_none objects; actions [$deny];"
-[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\",\"1.3.0\"] (every shipped version, versions.allowed empty);"
+[ "$pinned" -ge 1 ] || adm_msg="$adm_msg no expression pins [\"1.0.0\",\"1.1.0\",\"1.2.0\",\"1.3.0\",\"1.4.0\",\"1.5.0\"] (every shipped version, versions.allowed empty);"
 [ "$(printf '%s\n' "$to_sa" | grep -c .)" = 1 ] || adm_msg="$adm_msg Template Operator bound as [$to_sa], want one;"
 [ "$ro" = "CREATE false request.userInfo.username == '$to_sa'" ] || adm_msg="$adm_msg rendered-only [$ro];"
 [ "$nr" = "istio-system" ] || adm_msg="$adm_msg not-root namespace [$nr];"
@@ -1297,7 +1344,7 @@ settings_cases() { # settings_cases <settings-check.tpl> <out>
     | .metadata = {"name": "settings-cases", "namespace": "'"$NS"'"}
     | .spec.parameters = [{"name": "platform"}, {"name": "cases"}]
     | .spec.gotemplate = load_str(strenv(SC)) + load_str(strenv(DR))' > "$WORK/settings-cases.tpl"
-  PLATFORM=$("$YQ" ea -o=json -I=0 '. as $v ireduce ({}; . * $v) | {"refused": .headers.refusedTargets, "reserved": [.auth.headers.caller, .auth.headers.roles], "correlation": .correlationId.header, "providers": .platform.providers, "tracing": .platform.tracing}' \
+  PLATFORM=$("$YQ" ea -o=json -I=0 '. as $v ireduce ({}; . * $v) | {"refused": .headers.refusedTargets, "reserved": [.auth.headers.caller, .auth.headers.roles], "correlation": .correlationId.header, "providers": .platform.providers, "tracing": .platform.tracing, "version": .platform.version, "defaultLog": .platform.defaultLog}' \
       "$BOOTSTRAP/values.yaml" "$FIXTURES/settings-cases.yaml") \
   CASES=$("$YQ" e -o=json -I=0 '.cases' "$FIXTURES/settings-cases.yaml") \
   "$YQ" e -n '.apiVersion = "templates.v2.stakater.com/v2alpha1" | .kind = "TemplateInstance"
@@ -2042,7 +2089,7 @@ for f in "$WORK"/{team,team-certs}/team-b-dev.api-gateway.yaml "$WORK"/api/team-
 done
 [ "$nb" -ge 8 ] || ver_msg="$ver_msg only $nb team-b renders;"
 got=$(per_doc 'select(.kind == "ConfigMap" and .data.versionsAllowed) | .metadata.namespace + "=" + .data.versionsAllowed' "$WORK"/v11/{team,team-certs,api,child,child-routes}.yaml | sort -u | csv)
-[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0,1.3.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
+[ "$got" = "team-b-dev=1.0.0,1.1.0,1.2.0,1.3.0,1.4.0,1.5.0" ] || ver_msg="$ver_msg the statuses that list the allowed versions [$got];"
 # Every tenant on 1.1.0: every object carries the label, but the statuses of
 # the two requests that name no tenant's gateway; and so do the kinds the
 # fixture renders only for some tenants (certificates, Routes, Telemetry).
@@ -2089,7 +2136,7 @@ pick "$WORK/parent-rev.yaml" Template api-gateway > "$WORK/team-rev.tpl"
 got=$(for r in team-b-dev.api-gateway team-a-test.edge; do render "$WORK/team-rev.tpl" "$WORK/team/$r.ti" "$WORK/rev-$r.yaml"; "$YQ" e 'select(.kind == "Gateway") | .metadata.namespace + "=" + (.metadata.labels["istio.io/rev"] // "none")' "$WORK/rev-$r.yaml"; done | csv)
 [ "$got" = "team-b-dev=canary,team-a-test=stable" ] || ver_msg="$ver_msg mesh revisions [$got];"
 # Without versions.allowed every shipped version is allowed; a narrowed list keeps every child Template.
-[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 4 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
+[ "$(count 'select(.kind == "Template" and (.metadata.name | test("^api-gateway-policy-v")))' "$WORK/bootstrap-narrow.yaml")" = 6 ] || ver_msg="$ver_msg a narrowed list drops a child Template;"
 # Mutations: a version gate that also opens on 1.0.0 must change team-a's
 # child; an owner election on the allowed list (not the shipped one) must drop
 # team-a's child when the list is narrowed.
@@ -2118,7 +2165,7 @@ got=$(per_doc 'select(.metadata.name == "mto-api-gateway-preflight") | .kind + "
 want="ClusterRole pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,ClusterRoleBinding pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded,Job pre-install,pre-upgrade,pre-rollback 0 before-hook-creation,hook-succeeded,ServiceAccount pre-install,pre-upgrade,pre-rollback -10 before-hook-creation,hook-succeeded"
 [ "$got" = "$want" ] || pf_msg="$pf_msg hooks [$got];"
 allowed_env() { "$YQ" e 'select(.kind == "Job" and .metadata.name == "mto-api-gateway-preflight") | .spec.template.spec.containers[0].env[] | select(.name == "ALLOWED") | .value' "$1"; }
-[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0 1.3.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
+[ "$(allowed_env "$WORK/bootstrap.yaml")" = "1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0" ] || pf_msg="$pf_msg default ALLOWED [$(allowed_env "$WORK/bootstrap.yaml")];"
 [ "$(allowed_env "$WORK/bootstrap-narrow.yaml")" = "1.1.0" ] || pf_msg="$pf_msg narrowed ALLOWED [$(allowed_env "$WORK/bootstrap-narrow.yaml")];"
 bootstrap "$WORK/bootstrap-nopf.yaml" --api-versions "$VAP" --set preflight.enabled=false
 [ "$(count 'select(.metadata.name == "mto-api-gateway-preflight")' "$WORK/bootstrap-nopf.yaml")" = 0 ] || pf_msg="$pf_msg renders with preflight.enabled=false;"
@@ -3317,6 +3364,417 @@ for m in "s/h in variables.autoHosts)/false)/" \
 done
 unset NAMESPACES
 check autohosts "$([ -z "$au_msg" ] && echo 0 || echo 1)" "$au_msg"
+
+# --- 34. callerheaders (story G.34, ADR-0012; mutation-tested) ----------------
+
+# A team's setting callerHeaders "off" (template version 1.4.0) turns off the
+# two headers the gateway sets from the token (auth.headers.caller and
+# .roles): the RequestAuthentication has no outputClaimToHeaders entry for
+# them, and no such key when no claim header is left. The rest stays: the
+# header filter still removes the caller's copies of both names, in both
+# spellings; a claim header still can't map to them (settings-cases.yaml);
+# the API rule still requires the caller claim; the rate limit reads the
+# roles from the token. So with the setting off, every object of the child
+# but the RequestAuthentication and the status line is as with it on. On
+# 1.3.0, off is refused and the headers stay. And 1.4.0 with no setting (and
+# no telemetry.defaultAccessLog) renders as 1.3.0, but the version.
+# team-a (claim headers) and team-b (none valid) are on 1.4.0 with off, team
+# on 1.3.0 with off, 1234 on 1.0.0.
+ch_msg=""
+if [ ! -s "$WORK/child-v14.tpl" ]; then
+  ch_msg=" no child Template $CHILD14: the release does not ship 1.4.0;"
+else
+  cp "$PARAMS" "$WORK/params-ch.yaml"; cp "$PARAMS" "$WORK/params-ch-on.yaml"
+  gw_set "$WORK/params-ch.yaml" team-a-test/edge version=1.4.0 callerHeaders=off
+  gw_set "$WORK/params-ch.yaml" team-b-dev/api-gateway version=1.4.0 callerHeaders=off
+  gw_set "$WORK/params-ch.yaml" team-core/gw version=1.3.0 callerHeaders=off
+  gw_set "$WORK/params-ch-on.yaml" team-a-test/edge version=1.4.0 callerHeaders=on
+  gw_set "$WORK/params-ch-on.yaml" team-b-dev/api-gateway version=1.4.0
+  gw_set "$WORK/params-ch-on.yaml" team-core/gw version=1.3.0
+  for v in ch ch-on; do
+    PARAMS="$WORK/params-$v.yaml" render_parent "$WORK/bootstrap.yaml" "$WORK/parent-$v.yaml"
+    PARAMS="$WORK/params-$v.yaml" render_parent "$WORK/bootstrap-certs.yaml" "$WORK/parent-$v-certs.yaml"
+    render_tenants "$WORK/$v" "$WORK/params-$v.yaml" "$WORK/parent-$v.yaml" "$WORK/parent-$v-certs.yaml"
+  done
+  OBJECTS="$WORK/objects.yaml"
+  C="$WORK/ch/child"; CO="$WORK/ch-on/child"
+  got=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + .spec.templateRef.name' "$WORK/parent-ch.yaml" | csv)
+  [ "$got" = "api-gateway-policy-1234=$CHILD,api-gateway-policy-team-a=$CHILD14,api-gateway-policy-team-b=$CHILD14,api-gateway-policy-team=$CHILD13" ] || ch_msg="$ch_msg children [$got];"
+  # The parent gives each child callerHeaders false only for a request on
+  # 1.4.0 with off.
+  got=$(per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + (.spec.parameters[] | select(.name == "settings") | .value | from_json | .callerHeaders | tostring)' "$WORK/parent-ch.yaml" | csv)
+  [ "$got" = "api-gateway-policy-1234=true,api-gateway-policy-team-a=false,api-gateway-policy-team-b=false,api-gateway-policy-team=true" ] || ch_msg="$ch_msg callerHeaders the parent gives [$got];"
+  # The token headers, per child: whether its rules have the key
+  # outputClaimToHeaders, and the headers in it.
+  ch_ra() { per_doc 'select(.kind == "RequestAuthentication") | .spec.jwtRules[] | (has("outputClaimToHeaders") | tostring) + "=" + ((.outputClaimToHeaders // []) | map(.header) | join(" "))' "$1" | sort -u | csv; }
+  for want in "$C/api-gateway-policy-team-a.yaml|true=x-client x-subject" \
+              "$C/api-gateway-policy-team-b.yaml|false=" \
+              "$C/api-gateway-policy-team.yaml|true=x-sub x-roles" \
+              "$C/api-gateway-policy-1234.yaml|true=x-sub x-roles" \
+              "$CO/api-gateway-policy-team-a.yaml|true=x-sub x-roles x-client x-subject" \
+              "$CO/api-gateway-policy-team-b.yaml|true=x-sub x-roles"; do
+    f="${want%%|*}"
+    [ "$(ch_ra "$f")" = "${want#*|}" ] || ch_msg="$ch_msg ${f#"$WORK/"}: token headers [$(ch_ra "$f")], want [${want#*|}];"
+  done
+  # The child obeys callerHeaders false only from 1.4.0: team-a's instance
+  # (off) through the 1.3.0 child still sets both headers.
+  OBJECTS="$WORK/ch/objects.yaml" render "$WORK/child-v13.tpl" "$C/api-gateway-policy-team-a.ti" "$WORK/ch-v13-off.yaml"
+  got=$(ch_ra "$WORK/ch-v13-off.yaml")
+  [ "$got" = "true=x-sub x-roles x-client x-subject" ] || ch_msg="$ch_msg callerHeaders false through the 1.3.0 child: token headers [$got], want [true=x-sub x-roles x-client x-subject];"
+  # The header filter still removes the caller's copies of both names.
+  got=$(strip_of "$C/api-gateway-policy-team-a.yaml"); want="x-sub,x_sub,x-roles,x_roles,x-client,x_client,x-subject,x_subject,x-old-client,x_old_client"
+  [ "$got" = "$want" ] || ch_msg="$ch_msg team-a strip with the headers off [$got] want [$want];"
+  got=$(strip_of "$C/api-gateway-policy-team-b.yaml"); want="x-sub,x_sub,x-roles,x_roles,x-team-b,x_team_b,x-old-client,x_old_client"
+  [ "$got" = "$want" ] || ch_msg="$ch_msg team-b strip with the headers off [$got] want [$want];"
+  # Every other object as with the headers on: the filter, the API rules
+  # (the caller claim required), the rate limit, the Telemetry, the status
+  # but its settings line.
+  ch_rest() { "$YQ" e '(select(.kind == "RequestAuthentication") | .spec.jwtRules[]) |= del(.outputClaimToHeaders) | (select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .data) |= del(.settings)' "$1" > "$2"; }
+  for t in team-a team-b; do
+    ch_rest "$C/api-gateway-policy-$t.yaml" "$WORK/ch-rest-off.yaml"
+    ch_rest "$CO/api-gateway-policy-$t.yaml" "$WORK/ch-rest-on.yaml"
+    [ "$(count 'select(.kind != null)' "$WORK/ch-rest-off.yaml")" -ge 5 ] || ch_msg="$ch_msg $t: the child has too few objects;"
+    same "$WORK/ch-rest-off.yaml" "$WORK/ch-rest-on.yaml" || ch_msg="$ch_msg $t: the headers off change more than the token headers and the status: $(diff "$WORK/ch-rest-on.yaml" "$WORK/ch-rest-off.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+  done
+  bad=$(rule_violations "$C/api-gateway-policy-team-a.yaml" "$C/api-gateway-policy-team-b.yaml" | csv)
+  [ -z "$bad" ] || ch_msg="$ch_msg API rules not closed with the headers off [$bad];"
+  rl=$("$YQ" e 'select(.kind == "EnvoyFilter" and .metadata.name == "mto-api-gateway-ratelimit")' "$C/api-gateway-policy-team-a.yaml")
+  { grep -q 'envoy.filters.http.jwt_authn' <<< "$rl" && ! grep -q 'x-roles\|x_roles' <<< "$rl"; } || ch_msg="$ch_msg team-a's rate limit does not read the roles from the token alone;"
+  # The status.
+  st_of() { K="$2" "$YQ" e 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .data[strenv(K)]' "$1"; } # st_of <child render> <key>
+  [ "$(st_of "$C/api-gateway-policy-team-b.yaml" settings)" = "callerHeaders: off" ] || ch_msg="$ch_msg team-b settings [$(st_of "$C/api-gateway-policy-team-b.yaml" settings)];"
+  [ "$(st_of "$C/api-gateway-policy-team-a.yaml" settings | tail -1)" = "callerHeaders: off" ] || ch_msg="$ch_msg team-a settings [$(st_of "$C/api-gateway-policy-team-a.yaml" settings | csv)];"
+  ! grep -q callerHeaders <<< "$(st_of "$CO/api-gateway-policy-team-a.yaml" settings)" || ch_msg="$ch_msg team-a with the headers on lists callerHeaders;"
+  got=$(st_of "$C/api-gateway-policy-team.yaml" refusedSettings)
+  [ "$got" = "callerHeaders: off needs version 1.4.0 or later of the gateway; it uses 1.3.0, so the gateway still sets the caller and roles headers" ] || ch_msg="$ch_msg team on 1.3.0: refusedSettings [$got];"
+  # Every object validates against the CRDs, the RequestAuthentication with
+  # no outputClaimToHeaders too.
+  cat "$C/api-gateway-policy-team-a.yaml" "$C/api-gateway-policy-team-b.yaml" > "$WORK/ch-crs.yaml"
+  want_n=$(count 'select(.apiVersion != null and (.apiVersion | test("^(gateway\.networking\.k8s\.io|cert-manager\.io|security\.istio\.io|networking\.istio\.io|telemetry\.istio\.io|route\.openshift\.io)/")))' "$WORK/ch-crs.yaml")
+  (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min "$want_n" "$CRDS" "$WORK/ch-crs.yaml") > "$WORK/ch-crd.out" 2>&1 && grep -q "^OK $want_n " "$WORK/ch-crd.out" \
+    || ch_msg="$ch_msg CRD validation: $(grep -v '^OK' "$WORK/ch-crd.out" | head -2 | tr '\n' ' ' || true)"
+  # 1.4.0 with no setting: team-b of the entry fixture (check 31) renders
+  # every object as on 1.3.0 (check 33), but the version.
+  "$YQ" e '(.parameters.templateInstances[] | select(.metadata.namespace == "team-b-dev" and .metadata.name == "api-gateway") | .spec.parameters[] | select(.name == "version") | .value) = "1.4.0"' "$WORK/params-entry.yaml" > "$WORK/params-entry14.yaml"
+  PARAMS="$WORK/params-entry14.yaml" render_parent "$WORK/bootstrap-entry.yaml" "$WORK/parent-entry14.yaml"
+  PARAMS="$WORK/params-entry14.yaml" render_parent "$WORK/bootstrap-entry-certs.yaml" "$WORK/parent-entry14-certs.yaml"
+  API_LIST="$FIXTURES/entry-api-instances.txt" render_tenants "$WORK/entry14" "$WORK/params-entry14.yaml" "$WORK/parent-entry14.yaml" "$WORK/parent-entry14-certs.yaml"
+  OBJECTS="$WORK/objects.yaml"
+  got=$("$YQ" e 'select(.kind == "TemplateInstance" and .metadata.name == "api-gateway-policy-team-b") | .spec.templateRef.name' "$WORK/parent-entry14.yaml")
+  [ "$got" = "$CHILD14" ] || ch_msg="$ch_msg team-b's child on 1.4.0 is on [$got];"
+  n14=$(count "select(.metadata.labels[\"$VLABEL\"] == \"1.4.0\")" "$WORK"/entry14/{team,team-certs,api,child,child-routes}.yaml)
+  [ "$n14" -ge 20 ] || ch_msg="$ch_msg only $n14 objects carry $VLABEL=1.4.0;"
+  "$YQ" e "(select(.metadata.labels[\"$VLABEL\"] == \"1.4.0\") | .metadata.labels[\"$VLABEL\"]) = \"1.3.0\" | (select(.kind == \"ConfigMap\" and .data.version == \"1.4.0\") | .data.version) = \"1.3.0\"" "$WORK"/entry14/{team,team-certs,api,child,child-routes}.yaml > "$WORK/entry14/as13.yaml"
+  cat "$WORK"/entry13/{team,team-certs,api,child,child-routes}.yaml > "$WORK/entry13/all.yaml"
+  sorted_docs "$WORK/entry14/as13.yaml" > "$WORK/entry14/as13.sorted.yaml"
+  sorted_docs "$WORK/entry13/all.yaml" > "$WORK/entry13/all.sorted.yaml"
+  same "$WORK/entry14/as13.sorted.yaml" "$WORK/entry13/all.sorted.yaml" || ch_msg="$ch_msg 1.4.0 with no setting differs from 1.3.0 by more than the version: $(diff "$WORK/entry13/all.sorted.yaml" "$WORK/entry14/as13.sorted.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+  # Mutations of the child Template (1.4.0): the headers always set, the
+  # filter that drops the two names with the headers off, the key kept with
+  # no entry, no status line. Each must change what this check reads of
+  # team-a's or team-b's child. Unchanged, it renders both as before.
+  ch_obs() { ch_ra "$1"; strip_of "$1"; st_of "$1" settings; }
+  for t in team-a team-b; do
+    OBJECTS="$WORK/ch/objects.yaml" render "$WORK/child-v14.tpl" "$C/api-gateway-policy-$t.ti" "$WORK/ch-again-$t.yaml"
+    same "$WORK/ch-again-$t.yaml" "$C/api-gateway-policy-$t.yaml" || ch_msg="$ch_msg the 1.4.0 child renders $t differently with no mutation;"
+  done
+  for m in 's/{{- if $callerHeaders }}{{ $tokenHeaders = /{{- if true }}{{ $tokenHeaders = /' \
+           's/{{- $strip := list $p.headers.caller $p.headers.roles }}/{{- $strip := list }}{{ if $callerHeaders }}{{ $strip = list $p.headers.caller $p.headers.roles }}{{ end }}/' \
+           's/{{- if $tokenHeaders }}/{{- if true }}/' \
+           '/append $settingLines "callerHeaders: off"/d'; do
+    sed "$m" "$WORK/child-v14.tpl" > "$WORK/mut-ch.tpl"
+    if cmp -s "$WORK/mut-ch.tpl" "$WORK/child-v14.tpl"; then ch_msg="$ch_msg mutation [$m]: the pattern no longer matches;"; continue; fi
+    got=""
+    for t in team-a team-b; do
+      OBJECTS="$WORK/ch/objects.yaml" render "$WORK/mut-ch.tpl" "$C/api-gateway-policy-$t.ti" "$WORK/mut-ch-$t.yaml"
+      [ "$(ch_obs "$WORK/mut-ch-$t.yaml")" = "$(ch_obs "$C/api-gateway-policy-$t.yaml")" ] || got=changed
+    done
+    [ "$got" = changed ] || ch_msg="$ch_msg mutation [$m] not caught;"
+  done
+  # Mutations of the settings check: the version gate opened on 1.3.0, any
+  # value but on taken as off. Each must fail a case of settings-cases.yaml.
+  for m in 's/semverCompare ">=1.4.0"/semverCompare ">=1.3.0"/' \
+           's/{{- if eq $raw "off" -}}/{{- if ne $raw "on" -}}/'; do
+    sed "$m" "$SETTINGS_TPL" > "$WORK/settings-ch-mut.tpl"
+    if cmp -s "$WORK/settings-ch-mut.tpl" "$SETTINGS_TPL"; then ch_msg="$ch_msg settings mutation [$m]: the pattern no longer matches;"; continue; fi
+    settings_cases "$WORK/settings-ch-mut.tpl" "$WORK/settings-ch-mut.yaml"
+    n_mut=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-ch-mut.yaml" | wc -l | tr -d ' ')
+    [ "$n_mut" -lt "$n_want" ] || ch_msg="$ch_msg settings mutation [$m] passes every case (not caught);"
+  done
+  # A parent that gives the settings check another version than the
+  # owner's must change what the parent gives the children.
+  ch_parent_obs() { per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + (.spec.parameters[] | select(.name == "settings" or .name == "refusedSettings") | .value)' "$1"; }
+  sed 's/"version" (get $ownerVersion $t) "defaultLog"/"version" "1.4.0" "defaultLog"/' "$WORK/parent-ch.yaml.tpl" > "$WORK/mut-ch-parent.yaml.tpl"
+  if cmp -s "$WORK/mut-ch-parent.yaml.tpl" "$WORK/parent-ch.yaml.tpl"; then ch_msg="$ch_msg parent mutation version: the pattern no longer matches;"
+  else
+    render "$WORK/mut-ch-parent.yaml.tpl" "$WORK/parent-ch.yaml.ti" "$WORK/mut-ch-parent.yaml" -resolved "$WORK/params-ch.yaml"
+    [ "$(ch_parent_obs "$WORK/mut-ch-parent.yaml")" != "$(ch_parent_obs "$WORK/parent-ch.yaml")" ] || ch_msg="$ch_msg parent mutation version not caught;"
+  fi
+fi
+check callerheaders "$([ -z "$ch_msg" ] && echo 0 || echo 1)" "$ch_msg"
+
+# --- 35. defaultlog (story G.37, ADR-0012; mutation-tested) -------------------
+
+# With telemetry.defaultAccessLog (a provider of accessLogProviders), a tenant
+# whose owner request is on 1.4.0 and sets no accessLog gets that provider:
+# its Telemetry names it, and the status says "(platform default)". off is
+# none: no Telemetry when nothing else needs one. A provider of the list is
+# the team's own choice. Below 1.4.0 nothing changes, and with no default
+# nothing changes. A refused accessLog gets the default (settings-cases.yaml).
+# The install fails when the value is not in the list (check 13). team-a
+# (1.4.0) names json-default, team-b (1.4.0) off, team (1.4.0) nothing, 1234
+# (1.3.0) nothing.
+dl_msg=""
+if [ ! -s "$WORK/child-v14.tpl" ]; then
+  dl_msg=" no child Template $CHILD14: the release does not ship 1.4.0;"
+else
+  bootstrap "$WORK/bootstrap-dl.yaml" --api-versions "$VAP" --set telemetry.defaultAccessLog=envoy
+  bootstrap "$WORK/bootstrap-dl-certs.yaml" --api-versions "$VAP" --set telemetry.defaultAccessLog=envoy --set gateway.tls.certManager.issuerRef.name=platform-ca
+  cp "$PARAMS" "$WORK/params-dl.yaml"
+  gw_set "$WORK/params-dl.yaml" team-a-test/edge version=1.4.0
+  gw_set "$WORK/params-dl.yaml" team-b-dev/api-gateway version=1.4.0 accessLog=off
+  gw_set "$WORK/params-dl.yaml" team-core/gw version=1.4.0
+  gw_set "$WORK/params-dl.yaml" n1234/a version=1.3.0
+  for b in dl dl-none; do
+    boot="$WORK/bootstrap-dl.yaml"; certs="$WORK/bootstrap-dl-certs.yaml"
+    [ "$b" = dl ] || { boot="$WORK/bootstrap.yaml"; certs="$WORK/bootstrap-certs.yaml"; }
+    PARAMS="$WORK/params-dl.yaml" render_parent "$boot" "$WORK/parent-$b.yaml"
+    PARAMS="$WORK/params-dl.yaml" render_parent "$certs" "$WORK/parent-$b-certs.yaml"
+    render_tenants "$WORK/$b" "$WORK/params-dl.yaml" "$WORK/parent-$b.yaml" "$WORK/parent-$b-certs.yaml"
+  done
+  OBJECTS="$WORK/objects.yaml"
+  D="$WORK/dl/child"; DN="$WORK/dl-none/child"
+  # What the parent gives each child: the provider, and whether it is the
+  # platform's default.
+  dl_obs() { per_doc 'select(.kind == "TemplateInstance") | .metadata.name + "=" + (.spec.parameters[] | select(.name == "settings") | .value | from_json | .accessLog + "/" + (.accessLogDefault | tostring))' "$1" | csv; }
+  got=$(dl_obs "$WORK/parent-dl.yaml")
+  [ "$got" = "api-gateway-policy-1234=/false,api-gateway-policy-team-a=json-default/false,api-gateway-policy-team-b=/false,api-gateway-policy-team=envoy/true" ] || dl_msg="$dl_msg the parent gives [$got];"
+  got=$(dl_obs "$WORK/parent-dl-none.yaml")
+  [ "$got" = "api-gateway-policy-1234=/false,api-gateway-policy-team-a=json-default/false,api-gateway-policy-team-b=/false,api-gateway-policy-team=/false" ] || dl_msg="$dl_msg with no default, the parent gives [$got];"
+  # The Telemetry of each gateway namespace, with its access log providers.
+  dl_tel() { per_doc 'select(.kind == "Telemetry") | .metadata.namespace + "=" + ([(.spec.accessLogging // [])[] | .providers[] | .name] | join(" "))' "$1" | csv; }
+  got=$(dl_tel "$WORK/dl/child.yaml")
+  [ "$got" = "team-a-test=json-default,team-core=envoy" ] || dl_msg="$dl_msg Telemetry [$got];"
+  got=$(dl_tel "$WORK/dl-none/child.yaml")
+  [ "$got" = "team-a-test=json-default" ] || dl_msg="$dl_msg Telemetry with no default [$got];"
+  # One Telemetry for the access log and the tracing, as today's per-API
+  # charts: with the platform's tracing on (the fixture), team's default-log
+  # Telemetry also sets the sampling rate; with tracing off, it has the
+  # access log only. With no default, team has no Telemetry (above).
+  bootstrap "$WORK/bootstrap-dl-nt.yaml" --api-versions "$VAP" --set telemetry.defaultAccessLog=envoy --set telemetry.tracing.enabled=false
+  PARAMS="$WORK/params-dl.yaml" render_parent "$WORK/bootstrap-dl-nt.yaml" "$WORK/parent-dl-nt.yaml"
+  pick "$WORK/parent-dl-nt.yaml" TemplateInstance api-gateway-policy-team > "$WORK/dl-nt-team.ti"
+  pick "$WORK/bootstrap-dl-nt.yaml" Template "$CHILD14" > "$WORK/child-v14-nt.tpl" # the child Template holds the tracing value
+  OBJECTS="$WORK/dl/objects.yaml" render "$WORK/child-v14-nt.tpl" "$WORK/dl-nt-team.ti" "$WORK/dl-nt-team.yaml"
+  dl_spec() { per_doc 'select(.kind == "Telemetry") | .spec | del(.selector) | to_json(0)' "$1"; }
+  log='"accessLogging":[{"providers":[{"name":"envoy"}]}]'
+  for want in "$D/api-gateway-policy-team.yaml|{$log,\"tracing\":[{\"randomSamplingPercentage\":50}]}" \
+              "$WORK/dl-nt-team.yaml|{$log}"; do
+    f="${want%%|*}"
+    [ "$(dl_spec "$f")" = "${want#*|}" ] || dl_msg="$dl_msg ${f#"$WORK/"}: Telemetry [$(dl_spec "$f")], want [${want#*|}];"
+  done
+  # Mutations of the child: no sampling for the platform's default log, and
+  # sampling with tracing off. Each must change team's Telemetry.
+  mut_dl() { # mut_dl <sed expression> <child Template> <instance> <unmutated render>
+    sed "$1" "$2" > "$WORK/mut-dl-tr.tpl"
+    if cmp -s "$WORK/mut-dl-tr.tpl" "$2"; then dl_msg="$dl_msg mutation [$1]: the pattern no longer matches;"; return; fi
+    OBJECTS="$WORK/dl/objects.yaml" render "$WORK/mut-dl-tr.tpl" "$3" "$WORK/mut-dl-tr.yaml"
+    [ "$(dl_spec "$WORK/mut-dl-tr.yaml")" != "$(dl_spec "$4")" ] || dl_msg="$dl_msg mutation [$1] not caught;"
+  }
+  mut_dl 's/{{- if $tracing }}/{{- if and $tracing (not $accessLogDefault) }}/' "$WORK/child-v14.tpl" "$D/api-gateway-policy-team.ti" "$D/api-gateway-policy-team.yaml"
+  mut_dl 's/{{- if $tracing }}/{{- if true }}/' "$WORK/child-v14-nt.tpl" "$WORK/dl-nt-team.ti" "$WORK/dl-nt-team.yaml"
+  # The status: the access log line of each tenant.
+  dl_line() { per_doc 'select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .metadata.namespace + "=" + ((.data.settings | split("\n") | map(select(test("^accessLog: ")))) | join(";"))' "$1" | csv; }
+  got=$(dl_line "$WORK/dl/child.yaml")
+  [ "$got" = "n1234=,team-a-test=accessLog: json-default,team-b-dev=,team-core=accessLog: envoy (platform default)" ] || dl_msg="$dl_msg status lines [$got];"
+  # The default changes only team's child, and there only its Telemetry and
+  # its status line; 1234 on 1.3.0, team-b with off and team-a with its own
+  # provider render as with no default.
+  for t in 1234 team-a team-b; do
+    same "$D/api-gateway-policy-$t.yaml" "$DN/api-gateway-policy-$t.yaml" || dl_msg="$dl_msg $t's child changes with the default: $(diff "$DN/api-gateway-policy-$t.yaml" "$D/api-gateway-policy-$t.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+  done
+  dl_rest() { "$YQ" e 'select(.kind != "Telemetry") | (select(.kind == "ConfigMap" and .metadata.name == "mto-api-gateway-apis") | .data) |= del(.settings)' "$1" > "$2"; }
+  dl_rest "$D/api-gateway-policy-team.yaml" "$WORK/dl-rest.yaml"
+  dl_rest "$DN/api-gateway-policy-team.yaml" "$WORK/dl-rest-none.yaml"
+  [ "$(count 'select(.kind != null)' "$WORK/dl-rest.yaml")" -ge 5 ] || dl_msg="$dl_msg team's child has too few objects;"
+  same "$WORK/dl-rest.yaml" "$WORK/dl-rest-none.yaml" || dl_msg="$dl_msg the default changes more of team's child than its Telemetry and status;"
+  for f in "$WORK"/dl/{team,team-certs,api}/*.yaml; do
+    same "$f" "$WORK/dl-none/${f#"$WORK/dl/"}" || dl_msg="$dl_msg ${f#"$WORK/"} changes with the default;"
+  done
+  # The Telemetry validates against the CRDs.
+  "$YQ" e 'select(.kind == "Telemetry")' "$D/api-gateway-policy-team.yaml" > "$WORK/dl-crs.yaml"
+  (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min 1 "$CRDS" "$WORK/dl-crs.yaml") > "$WORK/dl-crd.out" 2>&1 && grep -q "^OK 1 " "$WORK/dl-crd.out" \
+    || dl_msg="$dl_msg CRD validation: $(grep -v '^OK' "$WORK/dl-crd.out" | head -2 | tr '\n' ' ' || true)"
+  # Mutations of the parent (with its settings check): the version gate
+  # opened on 1.3.0, off taken as no value, the default not given to the
+  # check. Each must change what the parent gives the children.
+  for m in 's/semverCompare ">=1.4.0"/semverCompare ">=1.3.0"/' \
+           's/{{- $off := and (eq $raw "off") (not (hasKey $refused "accessLog")) -}}/{{- $off := false -}}/' \
+           's/"defaultLog" $.parameters.teamSettings.defaultLog/"defaultLog" ""/'; do
+    sed "$m" "$WORK/parent-dl.yaml.tpl" > "$WORK/mut-dl.yaml.tpl"
+    if cmp -s "$WORK/mut-dl.yaml.tpl" "$WORK/parent-dl.yaml.tpl"; then dl_msg="$dl_msg mutation [$m]: the pattern no longer matches;"; continue; fi
+    render "$WORK/mut-dl.yaml.tpl" "$WORK/parent-dl.yaml.ti" "$WORK/mut-dl.yaml" -resolved "$WORK/params-dl.yaml"
+    [ "$(dl_obs "$WORK/mut-dl.yaml")" != "$(dl_obs "$WORK/parent-dl.yaml")" ] || dl_msg="$dl_msg mutation [$m] not caught;"
+  done
+  # A refused accessLog that gets none, not the default: a case fails.
+  sed 's/(not $log) (not $off)/(not $log) (not $raw)/' "$SETTINGS_TPL" > "$WORK/settings-dl-mut.tpl"
+  if cmp -s "$WORK/settings-dl-mut.tpl" "$SETTINGS_TPL"; then dl_msg="$dl_msg settings mutation refused: the pattern no longer matches;"
+  else
+    settings_cases "$WORK/settings-dl-mut.tpl" "$WORK/settings-dl-mut.yaml"
+    n_mut=$(per_doc 'select(.kind == "ConfigMap" and .data.result == "PASS") | .metadata.name' "$WORK/settings-dl-mut.yaml" | wc -l | tr -d ' ')
+    [ "$n_mut" -lt "$n_want" ] || dl_msg="$dl_msg a refused accessLog with no default passes every case (mutation not caught);"
+  fi
+  # A status line that does not say "(platform default)".
+  sed 's/(ternary " (platform default)" "" $accessLogDefault)/""/' "$WORK/child-v14.tpl" > "$WORK/mut-dl-child.tpl"
+  if cmp -s "$WORK/mut-dl-child.tpl" "$WORK/child-v14.tpl"; then dl_msg="$dl_msg mutation status: the pattern no longer matches;"
+  else
+    OBJECTS="$WORK/dl/objects.yaml" render "$WORK/mut-dl-child.tpl" "$D/api-gateway-policy-team.ti" "$WORK/mut-dl-child.yaml"
+    OBJECTS="$WORK/objects.yaml"
+    [ "$(dl_line "$WORK/mut-dl-child.yaml")" != "$(dl_line "$D/api-gateway-policy-team.yaml")" ] || dl_msg="$dl_msg mutation status not caught;"
+  fi
+fi
+check defaultlog "$([ -z "$dl_msg" ] && echo 0 || echo 1)" "$dl_msg"
+
+# --- 36. idle (story G.41, AC-OPS-10; mutation-tested) -----------------------
+
+# Template version 1.5.0: the tenant gateway closes an idle connection to a
+# backend before the backend does, so a call never meets the backend's close
+# (a 503). team-a's child has one DestinationRule per in-cluster backend
+# Service of its APIs (APIs on one Service share one), in the gateway's
+# namespace, for the gateway only (exportTo "."), with
+# gateway.backendIdleTimeout as its idle timeout, named after the Service.
+# Each external backend's DestinationRule gets the same idle timeout, and
+# keeps its TLS. With the value empty, 1.5.0 renders as 1.4.0 but the
+# version. Below 1.5.0 the value changes nothing (and check 29 keeps 1.0.0).
+# The install fails on a value that is not whole seconds, and on 0s, which
+# Envoy reads as no timeout. team-a (APIs in the cluster and one outside) and
+# team-b (both) on 1.5.0, team (outside only) on 1.4.0, 1234 on 1.0.0.
+id_msg=""
+if [ ! -s "$WORK/child-v15.tpl" ]; then
+  id_msg=" no child Template $CHILD15: the release does not ship 1.5.0;"
+else
+  cp "$PARAMS" "$WORK/params-id.yaml"
+  gw_set "$WORK/params-id.yaml" team-a-test/edge version=1.5.0
+  gw_set "$WORK/params-id.yaml" team-b-dev/api-gateway version=1.5.0
+  gw_set "$WORK/params-id.yaml" team-core/gw version=1.4.0
+  cp "$WORK/params-id.yaml" "$WORK/params-id14.yaml"
+  gw_set "$WORK/params-id14.yaml" team-a-test/edge version=1.4.0
+  gw_set "$WORK/params-id14.yaml" team-b-dev/api-gateway version=1.4.0
+  for b in id id14; do
+    p="$WORK/params-$b.yaml"
+    PARAMS="$p" render_parent "$WORK/bootstrap.yaml" "$WORK/parent-$b.yaml"
+    PARAMS="$p" render_parent "$WORK/bootstrap-certs.yaml" "$WORK/parent-$b-certs.yaml"
+    render_tenants "$WORK/$b" "$p" "$WORK/parent-$b.yaml" "$WORK/parent-$b-certs.yaml"
+  done
+  OBJECTS="$WORK/objects.yaml"
+  D="$WORK/id/child"; D14="$WORK/id14/child"
+  # Each DestinationRule: namespace, what it is for (the Service, or the
+  # external API), host, exportTo, the pods it selects, idle timeout.
+  id_drs() { per_doc 'select(.kind == "DestinationRule") | .metadata.namespace + " " + (.metadata.annotations["api-gateway.stakater.com/service"] // ("api " + .metadata.annotations["api-gateway.stakater.com/api"])) + " " + .spec.host + " " + ((.spec.exportTo // []) | join(",")) + " " + ((.spec.workloadSelector.matchLabels // {}) | to_entries | map(.key + "=" + .value) | join(",") | sub("^$"; "-")) + " " + (.spec.trafficPolicy.connectionPool.http.idleTimeout // "-")' "$@"; }
+  got=$(id_drs "$WORK/id/child.yaml" | csv)
+  want="team-a-test api team-a-dev/partner partner.example.net . - 4s"
+  want="$want,team-a-test team-a-dev/e e.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-dev/orders orders.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-dev/rl rl.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-dev/x x.team-a-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-a-test team-a-test/payments payments.team-a-test.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-b-dev api team-b-dev/mtls mtls.example.net . - 4s"
+  want="$want,team-b-dev api team-b-dev/plain plain.example.net . - 4s"
+  want="$want,team-b-dev team-b-dev/catalog catalog.team-b-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-b-dev team-b-dev/rl rl.team-b-dev.svc.cluster.local . gateway.networking.k8s.io/gateway-name=mto-api-gateway 4s"
+  want="$want,team-core api team-core/corea shared.example.net . - -"
+  want="$want,team-core api team-core/coreb shared.example.net . - -"
+  [ "$got" = "$want" ] || id_msg="$id_msg DestinationRules [$got], want [$want];"
+  # No Service rule below 1.5.0: team-a and team-b on 1.4.0 have in-cluster
+  # backends too.
+  [ "$(count 'select(.kind == "DestinationRule" and (.metadata.name | test("^mto-api-backend-")))' "$WORK/id14/child.yaml")" = 0 ] || id_msg="$id_msg a Service rule on 1.4.0;"
+  # A Service's rule is named mto-api-backend-<the first 10 of sha256 of
+  # <namespace>/<name>>, so a name never changes with the APIs on it, and
+  # carries the extension's and the tenant's labels and the version.
+  while read -r name svc tenant version managed; do
+    [ "$name" = "mto-api-backend-$(printf '%s' "$svc" | shasum -a 256 | cut -c1-10)" ] || id_msg="$id_msg rule $name for $svc: not named after the Service;"
+    [ "$version" = 1.5.0 ] && [ "$managed" = true ] && [ "$tenant" != - ] \
+      || id_msg="$id_msg rule $name: labels tenant $tenant, version $version, managed $managed;"
+  done < <(per_doc "select(.kind == \"DestinationRule\" and .metadata.annotations[\"api-gateway.stakater.com/service\"] != null) | .metadata.name + \" \" + .metadata.annotations[\"api-gateway.stakater.com/service\"] + \" \" + (.metadata.labels[\"$LABEL\"] // \"-\") + \" \" + (.metadata.labels[\"$VLABEL\"] // \"-\") + \" \" + (.metadata.labels[\"api-gateway.stakater.com/managed\"] // \"-\")" "$WORK/id/child.yaml")
+  [ "$(count 'select(.kind == "DestinationRule" and .metadata.annotations["api-gateway.stakater.com/service"] != null)' "$WORK/id/child.yaml")" = 7 ] || id_msg="$id_msg not 7 Service rules;"
+  # Without the new rules and the idle timeout, and with the version 1.4.0,
+  # each 1.5.0 render is the 1.4.0 render: nothing else changes.
+  id_strip() { # id_strip <out> <file...>
+    "$YQ" e "select((.metadata.name // \"\") | test(\"^mto-api-backend-\") | not)
+      | del(.spec.trafficPolicy.connectionPool)
+      | (select(.metadata.labels[\"$VLABEL\"] == \"1.5.0\") | .metadata.labels[\"$VLABEL\"]) = \"1.4.0\"
+      | (select(.kind == \"ConfigMap\" and .data.version == \"1.5.0\") | .data.version) = \"1.4.0\"" "${@:2}" > "$1.tmp"
+    sorted_docs "$1.tmp" > "$1"
+  }
+  for t in team-a team-b; do
+    id_strip "$WORK/id-$t.yaml" "$D/api-gateway-policy-$t.yaml"
+    id_strip "$WORK/id14-$t.yaml" "$D14/api-gateway-policy-$t.yaml"
+    [ "$(count 'select(.kind != null)' "$WORK/id14-$t.yaml")" -ge 5 ] || id_msg="$id_msg $t's 1.4.0 child has too few objects;"
+    same "$WORK/id-$t.yaml" "$WORK/id14-$t.yaml" || id_msg="$id_msg $t's child on 1.5.0 differs from 1.4.0 by more than the idle timeout: $(diff "$WORK/id14-$t.yaml" "$WORK/id-$t.yaml" | grep '^[<>]' | head -2 | tr '\n' ' ' || true);"
+  done
+  for f in "$WORK"/id/{team,team-certs,api,child-routes}/*.yaml; do
+    rel=${f#"$WORK/id/"}
+    id_strip "$WORK/id-r.yaml" "$f"; id_strip "$WORK/id14-r.yaml" "$WORK/id14/$rel"
+    same "$WORK/id-r.yaml" "$WORK/id14-r.yaml" || id_msg="$id_msg $rel differs from 1.4.0 by more than the version;"
+  done
+  # The external rules keep their TLS: only the connection pool is new.
+  [ "$(per_doc 'select(.kind == "DestinationRule" and .metadata.name == "api.mtls.external") | .spec.trafficPolicy | del(.connectionPool) | to_json(0)' "$D/api-gateway-policy-team-b.yaml")" \
+    = "$(per_doc 'select(.kind == "DestinationRule" and .metadata.name == "api.mtls.external") | .spec.trafficPolicy | to_json(0)' "$D14/api-gateway-policy-team-b.yaml")" ] \
+    || id_msg="$id_msg api.mtls.external lost its TLS on 1.5.0;"
+  # Another value is that value; the value empty is no rule and no timeout:
+  # 1.5.0 then renders as 1.4.0 but the version. The child Template holds the
+  # value, so team-a's child is rendered from each bootstrap's Template.
+  bootstrap "$WORK/bootstrap-id7.yaml" --api-versions "$VAP" --set gateway.backendIdleTimeout=7s
+  bootstrap "$WORK/bootstrap-idoff.yaml" --api-versions "$VAP" --set gateway.backendIdleTimeout=
+  for v in id7 idoff; do
+    pick "$WORK/bootstrap-$v.yaml" Template "$CHILD15" > "$WORK/child-v15-$v.tpl"
+    pick "$WORK/bootstrap-$v.yaml" Template "$CHILD14" > "$WORK/child-v14-$v.tpl"
+    OBJECTS="$WORK/id/objects.yaml" render "$WORK/child-v15-$v.tpl" "$D/api-gateway-policy-team-a.ti" "$WORK/$v-team-a.yaml"
+    OBJECTS="$WORK/id/objects.yaml" render "$WORK/child-v14-$v.tpl" "$D/api-gateway-policy-team.ti" "$WORK/$v-team.yaml"
+  done
+  got=$(id_drs "$WORK/id7-team-a.yaml" | awk '{print $NF}' | sort -u | csv)
+  [ "$got" = "7s" ] || id_msg="$id_msg with 7s, team-a's idle timeouts [$got];"
+  [ "$(count 'select(.kind == "DestinationRule")' "$WORK/id7-team-a.yaml")" = 6 ] || id_msg="$id_msg with 7s, not 6 rules for team-a;"
+  got=$(id_drs "$WORK/idoff-team-a.yaml" | csv)
+  [ "$got" = "team-a-test api team-a-dev/partner partner.example.net . - -" ] || id_msg="$id_msg with the value empty, team-a's rules [$got];"
+  id_strip "$WORK/idoff-team-a-s.yaml" "$WORK/idoff-team-a.yaml"
+  same "$WORK/idoff-team-a-s.yaml" "$WORK/id14-team-a.yaml" || id_msg="$id_msg with the value empty, 1.5.0 differs from 1.4.0 by more than the version;"
+  # Below 1.5.0 the value changes nothing: team's 1.4.0 child is the same
+  # with 7s, with none and with the default.
+  for v in id7 idoff; do
+    same "$WORK/$v-team.yaml" "$D/api-gateway-policy-team.yaml" || id_msg="$id_msg team's 1.4.0 child changes with the value ($v);"
+  done
+  # The rules validate against the CRDs.
+  "$YQ" e 'select(.kind == "DestinationRule")' "$WORK/id/child.yaml" > "$WORK/id-crs.yaml"
+  (cd "$REPO_ROOT" && "$GO" run ./hack/crd-validate -min 12 "$CRDS" "$WORK/id-crs.yaml") > "$WORK/id-crd.out" 2>&1 && grep -q "^OK 12 " "$WORK/id-crd.out" \
+    || id_msg="$id_msg CRD validation: $(grep -v '^OK' "$WORK/id-crd.out" | head -2 | tr '\n' ' ' || true)"
+  # Values the schema refuses.
+  for v in 0s 4 4ms 1.5s 1m; do
+    if "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" --api-versions "$VAP" --api-versions "$PODMON" --set-string gateway.backendIdleTimeout="$v" > /dev/null 2> "$WORK/id-schema.err"; then
+      id_msg="$id_msg gateway.backendIdleTimeout=$v renders;"
+    elif ! grep -q "backendIdleTimeout" "$WORK/id-schema.err"; then
+      id_msg="$id_msg gateway.backendIdleTimeout=$v fails for another reason: $(grep -v '^$' "$WORK/id-schema.err" | tail -1 || true);"
+    fi
+  done
+  # Mutations of the child, each caught: the version gate opened on 1.4.0
+  # (team's 1.4.0 child changes), a constant timeout (the 7s render), the
+  # rule for every proxy (exportTo), the host in the gateway's namespace, the
+  # external rule without the timeout.
+  mut_id() { # mut_id <sed expression> <child Template> <instance> <unmutated render>
+    sed "$1" "$2" > "$WORK/mut-id.tpl"
+    if cmp -s "$WORK/mut-id.tpl" "$2"; then id_msg="$id_msg mutation [$1]: the pattern no longer matches;"; return; fi
+    OBJECTS="$WORK/id/objects.yaml" render "$WORK/mut-id.tpl" "$3" "$WORK/mut-id.yaml"
+    [ "$(id_drs "$WORK/mut-id.yaml")" != "$(id_drs "$4")" ] || id_msg="$id_msg mutation [$1] not caught;"
+  }
+  mut_id 's/semverCompare ">=1.5.0"/semverCompare ">=1.4.0"/' "$WORK/child-v14.tpl" "$D/api-gateway-policy-team.ti" "$D/api-gateway-policy-team.yaml"
+  mut_id 's/idleTimeout: {{ $idle | quote }}/idleTimeout: "4s"/' "$WORK/child-v15-id7.tpl" "$D/api-gateway-policy-team-a.ti" "$WORK/id7-team-a.yaml"
+  mut_id '/mto-api-backend-%s/,/exportTo:/s/exportTo: \["."\]/exportTo: ["*"]/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
+  mut_id 's/\$b.service \$b.namespace/$b.service $gwNs/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
+  mut_id '/mto-api-backend-%s/,/idleTimeout/s/gateway-name: mto-api-gateway$/gateway-name: other/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
+  mut_id '/api.%s.external/,/idleTimeout/s/{{- if \$idle }}/{{- if false }}/' "$WORK/child-v15.tpl" "$D/api-gateway-policy-team-a.ti" "$D/api-gateway-policy-team-a.yaml"
+  OBJECTS="$WORK/objects.yaml"
+fi
+check idle "$([ -z "$id_msg" ] && echo 0 || echo 1)" "$id_msg"
 
 echo
 if [ "$fails" -gt 0 ]; then

@@ -4,15 +4,17 @@
        files/api-check.tpl. It renders, in the gateway's namespace:
          - RequestAuthentication mto-api-gateway-jwt: one rule per issuer the
            tenant or one of its APIs uses; the token only from Authorization;
-           the caller and roles headers, and the team's claim headers
-           (ADR-0012), set from the token;
+           the caller and roles headers (unless the team's callerHeaders is
+           off, from 1.4.0), and the team's claim headers (ADR-0012), set
+           from the token;
          - EnvoyFilter mto-api-gateway-strip-headers: the caller's copies of
            those headers, and of headers.removed, removed before the token
            check, so a claim missing from a token never leaves a forged copy;
          - with the team's correlationId on, EnvoyFilter
            mto-api-gateway-correlation-id: the platform's correlation header
            from the request id, when the caller sent none;
-         - with the team's accessLog or traceHeaders, Telemetry
+         - with an access log (the team's accessLog, or from 1.4.0 the
+           platform's default) or the team's traceHeaders, Telemetry
            mto-api-gateway-telemetry: the access log provider, and, when the
            platform has tracing, its sampling rate and trace tags for the
            correlation header, every claim header and the trace headers;
@@ -29,6 +31,10 @@
            caller claim required, the API's issuers only;
          - per API with a backend outside the cluster (ADR-0014), the
            ServiceEntry and DestinationRule api.<api>.external;
+         - from 1.5.0, with gateway.backendIdleTimeout (story G.41), one
+           DestinationRule mto-api-backend-<hash> per backend Service of the
+           APIs, for the gateway only, that closes an idle connection to the
+           backend after that time; api.<api>.external gets the same;
          - with passthroughRoutes, one OpenShift passthrough Route per API host;
          - with monitoring.podMonitor, the PodMonitor mto-api-gateway: the
            gateway pods' metrics (story G.6);
@@ -55,6 +61,18 @@
        listener with a host name serves get a passthrough Route. Before 1.2.0
        an API has its one host. */ -}}
 {{- $v12 := and $v11 (semverCompare ">=1.2.0" $version) }}
+{{- /* Version 1.4.0 and later (story G.34): a team may turn the caller and
+       roles headers off. Before 1.4.0 the gateway always sets them, whatever
+       the settings say. */ -}}
+{{- $v14 := and $v12 (semverCompare ">=1.4.0" $version) }}
+{{- /* Version 1.5.0 and later (story G.41): the gateway closes an idle
+       connection to a backend after the platform's backends.idleTimeout,
+       before the backend closes it. Before 1.5.0 the gateway keeps it for
+       Istio's default of 1 hour, and a call that comes as the backend closes
+       it gets 503. Empty: as 1.4.0. */ -}}
+{{- $v15 := and $v14 (semverCompare ">=1.5.0" $version) }}
+{{- $idle := "" }}
+{{- if $v15 }}{{ $idle = toString (dig "idleTimeout" "" $p.backends) }}{{ end }}
 {{- $label := $p.tenantLabelKey }}
 {{- $allowedClaim := $p.claims.allowedApis }}
 {{- $callerClaim := $p.claims.caller }}
@@ -343,7 +361,14 @@
 {{- $traceHeaders := dig "traceHeaders" list $settings }}
 {{- $correlation := eq (toString (dig "correlationId" false $settings)) "true" }}
 {{- $accessLog := toString (dig "accessLog" "" $settings) }}
+{{- $accessLogDefault := eq (toString (dig "accessLogDefault" false $settings)) "true" }}
+{{- $callerHeaders := or (not $v14) (ne (toString (dig "callerHeaders" true $settings)) "false") }}
 {{- $tracing := eq (toString $p.tracing.enabled) "true" }}
+{{- /* The headers set from the token: the caller and roles headers, unless
+       the team turned them off (story G.34), then the team's claim headers. */ -}}
+{{- $tokenHeaders := list }}
+{{- if $callerHeaders }}{{ $tokenHeaders = list (dict "header" $p.headers.caller "claim" $callerClaim) (dict "header" $p.headers.roles "claim" $allowedClaim) }}{{ end }}
+{{- $tokenHeaders = concat $tokenHeaders $claimHeaders }}
 {{- /* Every header the strip filter removes from callers: the gateway's own,
        every header the team's claimHeaders names (also a refused value's),
        and headers.removed. */ -}}
@@ -384,15 +409,13 @@ spec:
       fromHeaders:
         - name: Authorization
           prefix: "Bearer "
+      {{- if $tokenHeaders }}
       outputClaimToHeaders:
-        - header: {{ $p.headers.caller | quote }}
-          claim: {{ $callerClaim | quote }}
-        - header: {{ $p.headers.roles | quote }}
-          claim: {{ $allowedClaim | quote }}
-        {{- range $c := $claimHeaders }}
+        {{- range $c := $tokenHeaders }}
         - header: {{ $c.header | quote }}
           claim: {{ $c.claim | quote }}
         {{- end }}
+      {{- end }}
     {{- end }}
 ---
 apiVersion: networking.istio.io/v1alpha3
@@ -737,6 +760,52 @@ spec:
       credentialName: {{ $a.tlsSecret | quote }}
       {{- end }}
       {{- end }}
+    {{- if $idle }}
+    connectionPool:
+      http:
+        idleTimeout: {{ $idle | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- /* From 1.5.0: one rule per backend Service in the cluster, which the APIs
+       on it share, named after the Service. Only for the gateway's pods: only
+       this namespace (exportTo "."), and there only the pods the
+       workloadSelector names, so a waypoint or a backend in this namespace
+       keeps the team's own rule. For the gateway's calls, it replaces a rule
+       the team has for the Service (Istio takes the rule in the caller's
+       namespace first, and one that selects the caller before one that does
+       not); the team guide says so. */ -}}
+{{- if $idle }}
+{{- $backends := dict }}
+{{- range $a := $apis }}
+{{- if and $a.service (not $a.external) }}
+{{- $_ := set $backends (printf "%s/%s" $a.namespace $a.service) (dict "namespace" $a.namespace "service" $a.service) }}
+{{- end }}
+{{- end }}
+{{- range $sk := keys $backends | sortAlpha }}
+{{- $b := get $backends $sk }}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ printf "mto-api-backend-%s" (sha256sum $sk | trunc 10) | quote }}
+  namespace: {{ $gwNs | quote }}
+  labels:
+    api-gateway.stakater.com/managed: "true"
+    api-gateway.stakater.com/version: {{ $version | quote }}
+    {{ $label }}: {{ $tenant | quote }}
+  annotations:
+    api-gateway.stakater.com/service: {{ $sk | quote }}
+spec:
+  host: {{ printf "%s.%s.svc.%s" $b.service $b.namespace $p.backends.clusterDomain | quote }}
+  exportTo: ["."]
+  workloadSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: mto-api-gateway
+  trafficPolicy:
+    connectionPool:
+      http:
+        idleTimeout: {{ $idle | quote }}
 {{- end }}
 {{- end }}
 {{- if eq (toString $p.passthroughRoutes) "true" }}
@@ -798,8 +867,9 @@ spec:
 {{- $settingLines = append $settingLines (printf "claimHeaders: %s" (join ", " $pairs)) }}
 {{- end }}
 {{- if $correlation }}{{ $settingLines = append $settingLines (printf "correlationId: on, header %s" $p.correlationHeader) }}{{ end }}
-{{- if $accessLog }}{{ $settingLines = append $settingLines (printf "accessLog: %s" $accessLog) }}{{ end }}
+{{- if $accessLog }}{{ $settingLines = append $settingLines (printf "accessLog: %s%s" $accessLog (ternary " (platform default)" "" $accessLogDefault)) }}{{ end }}
 {{- if $traceHeaders }}{{ $settingLines = append $settingLines (printf "traceHeaders: %s" (join ", " $traceHeaders)) }}{{ end }}
+{{- if not $callerHeaders }}{{ $settingLines = append $settingLines "callerHeaders: off" }}{{ end }}
 {{- $refusedSettingLines := list }}
 {{- range $name, $why := $refusedSettings }}
 {{- $refusedSettingLines = append $refusedSettingLines (printf "%s: %s" $name $why) }}

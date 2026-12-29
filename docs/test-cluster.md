@@ -2,7 +2,7 @@
 
 This guide installs drop 1 of the API gateway extension on an OpenShift test
 cluster. A pilot team then asks for its gateway, publishes one API, and calls
-it with a token. A script checks every step.
+it with a token. An acceptance suite checks every step.
 
 **Drop 1 gives a team:**
 
@@ -18,7 +18,9 @@ it with a token. A script checks every step.
 
 - the team settings on the gateway request (story G.25, charts/README.md):
   headers set from token claims (the caller's own copy is removed), a
-  correlation ID, an access log and trace headers;
+  correlation ID, an access log and trace headers (version `1.4.0` adds
+  `callerHeaders`, to turn `x-sub` and `x-roles` off, and the platform's
+  default access log, `telemetry.defaultAccessLog`);
 - backends outside the cluster (story G.16): an API sets `externalHost`
   instead of `service`, with TLS `SIMPLE`, `MUTUAL` or `DISABLE`;
 - the rate limit (story G.5), off until the platform sets
@@ -230,12 +232,11 @@ progress), in the new version `1.3.0`; `1.0.0` to `1.2.0` render as in drop
   `Ingress` for such a host, with or without a path;
 - the install fails when `gateway.internalDomain` is `gateway.baseDomain`
   or under it;
-- the smoke test fails when the router did not admit an entry `Route`, and
-  names its host and the router's reason (`HostAlreadyClaimed`); and when
-  another `Route`, in any namespace, has an entry `Route`'s host on a path
-  that the entry `Route` covers, and names it, with its namespace and path;
-  and when a `Route` that the extension did not make holds a host of
-  `mto-api-gateway-auto-hosts`, and names it, with the API that has the
+- the acceptance suite (step 5) fails when the router did not admit a
+  `Route` of the extension; and when another `Route`, in any namespace, has
+  such a `Route`'s host on a path that it covers, and names it, with its
+  namespace; and when a `Route` that the extension did not make holds a host
+  of `mto-api-gateway-auto-hosts`, and names it, with the API that has the
   host.
 
 **Not in drop 1:** the rate limit, backends outside the cluster, the tenant's
@@ -245,6 +246,12 @@ ConfigMap says so.
 
 Important when a team moves an API from its own gateway:
 
+- **Caller headers and the default access log.** Today a per-API gateway
+  sets `x-sub` and `x-roles` only when its chart forwards them, and logs to a
+  common provider when its values set nothing. A team that moves such an API
+  sets `callerHeaders: "off"` where today's chart did not forward them (version
+  `1.4.0`). The platform sets `telemetry.defaultAccessLog` to the common
+  provider.
 - **Team claim headers.** In drop 1 the gateway sets only `x-sub` and
   `x-roles` from the token. A backend that trusts a header of its own gets the
   caller's value. Keep real callers of that backend off drop 1. In drop 2 the
@@ -356,7 +363,7 @@ Also check:
 
    ```sh
    oc get templateinstances.templates.v2.stakater.com mto-extension-api-gateway-parent -n mto-api-gateways
-   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0, -v1-1-0, -v1-2-0
+   oc get templates.templates.v2.stakater.com -n mto-api-gateways   # api-gateway, api, api-gateway-policy-v1-0-0 to -v1-4-0 (one for each version)
    ```
 
 When a value is wrong, `helm` stops with a message that names it.
@@ -472,64 +479,46 @@ printf '%s' "$CLIENT_SECRET" | curl -s https://<keycloak host>/realms/<realm>/pr
   -d grant_type=client_credentials -d client_id=<client> --data-urlencode client_secret@-
 ```
 
-## 5. Run the smoke test
+## 5. Run the acceptance suite
 
-[smoke-test.sh](../hack/test-cluster/smoke-test.sh) checks the objects, then
-calls the API. On OpenShift, it also checks that the router admitted each
-entry `Route` (`mto-api-entry-*`) in the gateway's namespace; for one that it
-did not admit, it names the host and the router's reason. It also lists the
-`Route`s of all namespaces and names each other `Route` that has an entry
-`Route`'s host on a path that the entry `Route` covers (any path of an
-internal host; the prefix, or a path under it, of a shared host), with its
-namespace and path: the router can admit such a `Route` beside the entry
-`Route`, in the same namespace or when namespaces may share a host
-(`InterNamespaceAllowed`), and then sends those calls past the gateway. Run
-it as a cluster admin:
+The OpenShift suite, [test/openshift](../test/openshift/README.md) (story
+G.38), runs the flow of the public tutorial and checks each answer. Its
+cases need the tutorial's fixture: two tenants, each with its gateway, an
+API whose backend echoes the request's headers as JSON, and two callers of
+the realm, one with the API's role and one with no API role, whose client
+secrets are in a Secret. Each name is a setting, so the pilot team's names
+work too. Run it as a cluster admin:
 
 ```sh
-GW_NS=<gateway namespace> API_NS=<backend namespace> API_NAME=<api name> \
-TOKEN_URL=https://<keycloak host>/realms/<realm>/protocol/openid-connect/token \
-CLIENT_ID=<client> \
-  hack/test-cluster/smoke-test.sh
+TENANT=<tenant> NS=<gateway namespace> OWNER=<tenant owner> API=<api name> \
+OTHER_TENANT=<other tenant> OTHER_NS=<its gateway namespace> OTHER_OWNER=<its owner> \
+KEYCLOAK_URL=https://<keycloak host>/realms/<realm> \
+  make openshift
 ```
 
-The script reads `CLIENT_SECRET` from the shell (step 4).
-`ROOT_NS=<namespace>` names the Istio root namespace when it is not
-`istio-system` (the value of `istio.rootNamespace`).
-
-By default it calls the gateway through `oc port-forward`, on a random local
-port (`PF_PORT` sets it). Add `VIA=route` to call it through the router.
-Optional values; without one, the script gives a `WARN`:
-
-- `OTHER_TOKEN=<token>`: a valid token without the API's value. The script
-  checks that it gets 403.
-- `TEAM_USER=<a tenant editor>`: the script checks that this user can't
-  remove Template Operator's finalizer from the gateway request.
-- `ECHO=1`, when the backend returns the request's headers in its body (for
-  example httpbin's `/headers` or `/anything`): the script checks that a
-  caller's own claim headers never reach the backend.
-- `RL_BURST=<number>`, with the rate limit on: the script makes that many
-  calls, one after the other. At least one must get 429, and none a 5xx.
-- `LOCK_FROM=<namespace>`, a namespace in the ambient mesh, not the
-  gateway's: the script starts a short pod there that calls the backend's
-  Service directly. With the lock on, it must get 403. The pod's image needs
-  `curl` (`CURL_IMAGE`, default `registry.access.redhat.com/ubi9/ubi`).
-
-Set `CALL_PATH` to a path the backend serves: a 404 with a valid token gives
-a `WARN`. For an API with `operations`, set `CALL_METHOD` and `CALL_PATH` to
-one of them.
+It calls the API through the router: by default through `oc port-forward`
+to the router's Service, for a router whose DNS does not cover the API
+hosts; `ROUTER=dns` uses the host names as they resolve. The suite checks
+that the router admitted each `Route` of the extension, and names each
+other `Route`, in any namespace, that has such a host on a path the
+extension's `Route` covers: the router can admit it beside the extension's
+`Route` (in the same namespace, or when namespaces may share a host,
+`InterNamespaceAllowed`) and then sends those calls past the gateway. It
+also names each `Route` that the extension did not make and that holds a
+host of `mto-api-gateway-auto-hosts`.
 
 | Call | Result |
 |---|---|
-| No token | 403 |
-| A broken token | 401 |
-| A token in the query string only | 403 |
+| No token, or a token in the query string only | 403 |
+| A broken token, or a token signed with another key | 401 |
 | A valid token without `api.<tenant>.<api>` | 403 |
-| A valid token with it | the backend's answer |
-| A pod in the mesh calls the backend's Service directly (`LOCK_FROM`) | 403 |
+| A valid token with it | 200; forged `x-sub` and `x-roles` never reach the backend |
+| More calls in a minute than the caller's tier allows | 429 |
+| A pod of the other tenant, in the mesh, calls the backend's Service directly | 403 from the waypoint; the open path answers |
 
-Each line of the output is `PASS`, `WARN` or `FAIL`, with the reason. Send
-the output to the team that builds the extension.
+Each case prints `ok` or `not ok` (TAP), with the reason; a case that can't
+run says `skip` and why. The report is in `test/openshift/.report`. Send it
+to the team that builds the extension.
 
 ## 6. Known limits
 
@@ -953,9 +942,9 @@ the output to the team that builds the extension.
   for an automatic internal host. A `Route` made before the API got its
   automatic host keeps it until it is deleted; then only a cluster admin can make it
   again, and the entry `Route` takes the host (story G.36 will refuse such a
-  host). The smoke test names the entry `Route` that the router did not
-  admit, every other `Route` on that host, also one the router admits
-  beside the entry `Route` on its own path, and every `Route` that the
+  host). The acceptance suite (step 5) names the `Route` of the extension
+  that the router did not admit, every other `Route` on that host, also one
+  the router admits beside it on its own path, and every `Route` that the
   extension did not make on a host of `mto-api-gateway-auto-hosts`. A router
   `routeSelector` on the extension's label does not help there: the same
   kind of policy guards that label.

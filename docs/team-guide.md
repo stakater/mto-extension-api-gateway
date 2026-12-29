@@ -96,8 +96,9 @@ ConfigMap `mto-api-gateway-status.<request name>`, in the same namespace.
 `<name>.team-y.apis.example.com`, for any one label `<name>`. The two pods `mto-api-gateway-istio-…` are the
 gateway. The platform sets the number of pods and scales them.
 
-The request has no security setting. The token check, the API rule and the
-headers set from the token are always on, and you can't turn them off.
+The request has no security setting. The token check and the API rule are
+always on, and you can't turn them off. The headers set from the token are on
+by default. You can turn them off with `callerHeaders` (section 10).
 
 ## 2. Publish an API
 
@@ -170,8 +171,10 @@ gateway also sets two headers from the token:
 - `x-roles`: the caller's API roles, as a JSON list in base64. The last
   command in the picture decodes it.
 
-The gateway always writes these headers itself. A caller can't send its own
-`x-sub` or `x-roles` to the backend: the gateway removes them first.
+The gateway writes these headers itself. A caller can't send its own
+`x-sub` or `x-roles` to the backend: the gateway removes them first. If you
+set `callerHeaders: "off"` (section 10), the gateway sets neither header, and
+it still removes the caller's copies.
 
 ## 6. See what the gateway refuses
 
@@ -255,15 +258,16 @@ If your backend checks every caller itself, you can set
 
 ## 10. Tune your gateway
 
-The gateway request takes four optional settings. None of them changes the
+The gateway request takes five optional settings. None of them changes the
 security of the gateway.
 
 | Setting | Value | What it does |
 |---|---|---|
 | `claimHeaders` | `claim=header,…`, at most 5 | sets each header from a claim of the token |
 | `correlationId` | `on` or `off` | sets a correlation header when the caller sent none |
-| `accessLog` | a log provider the platform offers, or `off` | writes an access log line per call |
+| `accessLog` | a log provider the platform offers, or `off` | writes an access log line per call. With no value, a gateway on version `1.4.0` or later uses the platform's default access log, when the platform sets one; `off` turns it off |
 | `traceHeaders` | `header,…`, at most 5 | records these headers on traces, when the platform has tracing |
+| `callerHeaders` | `on` (default) or `off` | `off`: the gateway sets neither `x-sub` nor `x-roles` from the token. Needs version `1.4.0` or later |
 
 Add them to the gateway request and apply it again:
 
@@ -280,7 +284,68 @@ caller sends `x-client-id: admin`, and the backend still gets the value from
 the token, `shop-web`.
 
 A claim header can't replace `x-sub` or `x-roles`, or a header the platform
-keeps for itself.
+keeps for itself. This is also true with `callerHeaders: "off"`: the two
+names stay reserved.
+
+### Turn the caller headers off
+
+Some backends do not need `x-sub` and `x-roles`. Set `callerHeaders: "off"` and
+the gateway sets neither header. Your claim headers stay as they are. The
+gateway still removes any `x-sub` or `x-roles` that a caller sends, so the
+backend never gets a copy that a caller made. The token check, the API rule and
+the rate limit do not change. In the status, `settings` shows
+`callerHeaders: off`.
+
+This needs version `1.4.0` or later. On an older version the setting is
+refused, with this reason in `refusedSettings`, and the headers stay on:
+
+```text
+off needs version 1.4.0 or later of the gateway; it uses 1.3.0, so the gateway still sets the caller and roles headers
+```
+
+Any value but `on` or `off` is refused: `"<value>" is not on or off`.
+
+### The platform's default access log
+
+The platform can set a default access log. A gateway on version `1.4.0` or
+later then writes it when your request has no `accessLog`, or when your
+`accessLog` is refused. `settings` then shows
+`accessLog: envoy (platform default)`, with the name of the provider in place
+of `envoy`. Set `accessLog` to another provider of the platform's list to
+choose that one. Set `accessLog: "off"` for no access log. Below `1.4.0` the
+gateway has no default: with no `accessLog`, it writes no access log.
+
+When the platform has tracing, the default access log also gives your gateway
+the platform's trace sampling rate, as one telemetry switch does in today's
+per-API charts. `accessLog: "off"` then turns off both, unless you set
+`traceHeaders`. With no sampling rate of its own, the gateway uses the mesh's.
+
+### Version `1.4.0`
+
+Set `version: "1.4.0"` to use `callerHeaders: "off"` and the platform's default
+access log. When your request has no `callerHeaders: "off"` and the platform
+sets no `telemetry.defaultAccessLog`, `1.4.0` works as `1.3.0`. A team moves
+when it sets the version, as in ADR-0015.
+
+### Version `1.5.0`
+
+Set `version: "1.5.0"` if your backend closes idle connections after a few
+seconds. Node.js, uvicorn and Apache do this after 5 s. On older versions, the
+gateway keeps an idle connection to your backend for up to 1 hour. When a call
+comes in the same moment as your backend closes that connection, the caller
+gets `503` (`upstream connect error or disconnect/reset before headers`). This
+does not occur often, but it can occur on any day.
+
+On `1.5.0`, the gateway closes an idle connection after the platform's
+`gateway.backendIdleTimeout` (`4s` by default), before your backend does.
+Keep your backend's keep-alive timeout longer than that value. Ask your
+platform team for the value.
+
+On `1.5.0`, the gateway has its own `DestinationRule` for each backend
+Service of your APIs, in the gateway's namespace. For the gateway's calls,
+Istio uses that rule, not a `DestinationRule` that you have for your Service.
+Your rule still applies to your other callers. If your rule sets something the
+gateway's calls need, ask your platform team before you move.
 
 ## 11. When a change is refused
 

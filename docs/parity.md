@@ -72,7 +72,7 @@ part of the extension: it stays with the platform, unchanged.
 |---|---|---|
 | Allow only tokens whose `allowed_apis` matches a typed pattern | a derived, closed rule `api.<tenant>.<api>`, plus today's role names as exact values during migration (ADR-0006) | ➕ |
 | Authorization bound to the API's hosts | bound to host **and** path (ADR-0005); path tricks refused (observed) | ➕ |
-| `x-sub` from `azp`, `x-roles` from `allowed_apis` | the same, always | ✅ |
+| `x-sub` from `azp`, `x-roles` from `allowed_apis`, set or not per API (`auth.jwt.forwardClaims`) | on by default; the team's `callerHeaders: "off"` sets neither, from version `1.4.0`: one choice per tenant, not per API (docs/migration.md). The filter still removes the caller's copies, and both names stay reserved (ADR-0012) | 🔄 |
 | A team's own claim headers | `claimHeaders` parameter (ADR-0012) | ✅ |
 | Caller copies of claim headers removed before the token check | the same: the platform's header filter (ADR-0003) | ✅ |
 | Other caller headers pass through to the backend | the same | ✅ |
@@ -83,6 +83,7 @@ part of the extension: it stays with the platform, unchanged.
 |---|---|---|
 | Add the correlation header from `x-request-id` when absent | `correlationId` parameter; the header name is a platform value | ✅ |
 | Per-gateway access log provider | `accessLog` parameter, from the platform's list | ✅ |
+| A common access log provider when an API's values set nothing | `telemetry.defaultAccessLog`: the default from version `1.4.0` when the request sets no `accessLog`; `"off"` turns it off (ADR-0012) | ✅ |
 | Trace tags: the correlation header and every claim header automatically, plus extra headers | the same: automatic tags, plus the `traceHeaders` parameter (ADR-0012) | ✅ |
 | 100 % trace sampling on each gateway | `telemetry.tracing.samplingPercentage`, default 100, in each gateway's `Telemetry` (ADR-0012) | ✅ |
 | Access log formats and the tracing provider in the mesh configuration | unchanged | ➖ |

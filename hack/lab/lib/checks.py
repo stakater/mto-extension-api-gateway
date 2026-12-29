@@ -537,7 +537,9 @@ def run(checks, only, skip, title, base):
             f.write(f"| {s} | {row} | {check.replace('<', '&lt;')} | {cell} |\n")
     fails = sum(1 for r in RESULTS if r[0] == "FAIL")
     print(f"\n{len(RESULTS)} results, {fails} failed; written to {path}")
-    sys.exit(1 if fails else 0)
+    if not RESULTS:
+        print("no results: a run that checks nothing fails")
+    sys.exit(1 if fails or not RESULTS else 0)
 
 
 def main():

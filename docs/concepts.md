@@ -10,13 +10,13 @@ caller **`shop`** (an RHBK client allowed to use `orders`, tier `silver`).
 | Term | Where it lives | What it is |
 |---|---|---|
 | **Tenant** | Multi-Tenant Operator | The unit of ownership: a team and its namespaces. Every tenant namespace carries the label `stakater.com/tenant=<tenant>`. |
-| **Gateway request** | a `TemplateInstance` of the `api-gateway` Template, in a tenant namespace | How a team asks for its tenant's gateway: `api-gateway` in `team-a-dev`. Its parameters are the required `version` and four optional team settings. A tenant has one gateway: the oldest request wins, and every other request gets a status that says why. |
+| **Gateway request** | a `TemplateInstance` of the `api-gateway` Template, in a tenant namespace | How a team asks for its tenant's gateway: `api-gateway` in `team-a-dev`. Its parameters are the required `version` and five optional team settings. A tenant has one gateway: the oldest request wins, and every other request gets a status that says why. |
 | **Tenant gateway** | Gateway API `Gateway`, in the request's namespace | The tenant's one Envoy gateway, always named `mto-api-gateway`, in the request's namespace (`team-a-dev`). Service Mesh deploys its pods there (`mto-api-gateway-istio`). Only routes from the tenant's own namespaces attach to it. The team can't edit or delete it. |
 | **Platform namespace** | Kubernetes | `mto-api-gateways`: the bootstrap chart, its parent, and the `api-gateway` and `api` Templates that teams instantiate. Tenants have no access to it. |
 | **Tenant hostnames** | the tenant gateway's listener | The host names the tenant gateway serves: `*.team-a.apis.example.com` by default, plus any extra names the platform grants, plus path prefixes the platform grants on a shared host such as `front.example.com` (ADR-0009). An API can use no other host or prefix. |
 | **API** | a `TemplateInstance` of the `api` Template, in the backend's namespace | One published API: its host, path, optional rewrite or exact operations, and backend `Service` and port, or a host outside the cluster (ADR-0014). Created by the API team. It renders the API's `HTTPRoute` to the tenant gateway; the team never writes a route (ADR-0005). |
 | **API name** | the `api` instance's name | A DNS label, unique in the tenant: `orders`. It names the API in the allowed-API rule and in every object the extension renders for it. |
-| **Security baseline** | the token floor and default deny (once per cluster), and the tenant's `RequestAuthentication`, header filter and rate limit filter | The checks every request passes on the tenant gateway: a valid token from one of the API's issuers, caller headers replaced from the token, the rate limit tier. Set by the platform; a route can't weaken them (ADR-0004). |
+| **Security baseline** | the token floor and default deny (once per cluster), and the tenant's `RequestAuthentication`, header filter and rate limit filter | The checks every request passes on the tenant gateway: a valid token from one of the API's issuers, the caller's own caller headers removed, and set from the token unless the team turns them off, the rate limit tier. Set by the platform; a route can't weaken them (ADR-0004). |
 | **Allowed-API rule** | Istio `AuthorizationPolicy` `ALLOW` per API, in the gateway's namespace | The caller's token must name this API in its allowed-APIs claim: `api.team-a.orders`. Checked on the API's host and path, so several APIs can share a host. Derived from the tenant and the API name, never typed by hand. |
 | **Allowed-APIs claim** | the caller's token (RHBK) | A token claim that lists the APIs a caller may use, for example `allowed_apis: [api.team-a.orders]`. The platform names the claim. |
 | **Tier** | a role in the caller's token, one per API; platform values | `bronze`, `silver`, `gold`: the caller's request rate on one API, from its role `api.team-a.orders.silver`. The platform sets the rates; the highest role wins; no role gives the lowest. |
@@ -25,7 +25,7 @@ caller **`shop`** (an RHBK client allowed to use `orders`, tier `silver`).
 | **Template Operator** | Stakater | Renders the team's gateway request, each `api` instance, and one policy child per tenant. |
 | **Bootstrap chart** | this repo | Installed once per cluster. Publishes the `api-gateway` and `api` Templates, renders the token floor, the default deny, the rate limit service and the admission policy, and fans out one policy child per tenant. |
 | **Policy child** | a `TemplateInstance` per tenant, in the platform namespace | Renders the tenant gateway's `RequestAuthentication`, filters and telemetry, and, for every API's route, its allowed-API rule and backend lock (ADR-0013). Never created by hand. |
-| **Team settings** | four optional parameters of the gateway request | Claim headers, correlation ID, access log, trace headers; validated by the policy child (ADR-0012). |
+| **Team settings** | five optional parameters of the gateway request | Claim headers, correlation ID, access log, trace headers, caller headers; validated by the policy child (ADR-0012). |
 | **Version** | the required `version` parameter of the gateway request | The extension's semantic version (`MAJOR.MINOR.PATCH`) that the tenant's gateway and all its APIs use. The team changes it to move, test cluster first; the platform chooses which versions teams may use (ADR-0015). |
 
 Three words that are easy to confuse:
@@ -92,8 +92,9 @@ Three words that are easy to confuse:
 1. `shop` gets a token from RHBK with `allowed_apis:
    [api.team-a.orders.silver]` (access to `orders`, tier silver), and calls
    `https://orders.team-a.apis.example.com/orders/v2`.
-1. The gateway checks the token, checks the allowed-API rule, replaces any
-   `x-sub` and `x-roles` the caller sent with values from the token, counts the
+1. The gateway checks the token, checks the allowed-API rule, removes any
+   `x-sub` and `x-roles` the caller sent and sets them from the token (unless
+   the team turned them off with `callerHeaders: "off"`), counts the
    call against `silver`, rewrites the path to `/orders/v1`, and calls
    `orders` over mesh mTLS. `orders` accepts the call because it comes from the
    tenant gateway's identity.
@@ -112,6 +113,6 @@ Three words that are easy to confuse:
 | Token check, header handling | Istio policies + hand-written `EnvoyFilter`s per team | Istio policies + platform-owned, tested filters, no Lua |
 | Rate limit | `EnvoyFilter` with Lua + a rate limit service per platform | a platform-owned filter + the rate limit service from the bootstrap chart |
 | Allowed-API rule | free text in values | derived from tenant and API name |
-| What the team writes | a full values file and an Argo CD app | one `TemplateInstance` per tenant, with four optional settings; one `TemplateInstance` of `api` per API |
+| What the team writes | a full values file and an Argo CD app | one `TemplateInstance` per tenant, with five optional settings; one `TemplateInstance` of `api` per API |
 | Security switches | in the values file | none for the token check, the API rule or the headers; the rate limit and the backend lock per API, which the platform can lock per tenant |
 | Upgrade | each team, its own chart copy | the platform installs once; each team moves with one line, when it is ready |

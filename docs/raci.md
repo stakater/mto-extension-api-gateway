@@ -53,7 +53,7 @@ mesh labels come from the `Tenant`.
 | `Tenant`: namespaces and mesh labels | R, A | C | same |
 | **The gateway charts and the Template** | R, A | I | **moves to platform** (each team copied the chart today) |
 | **Request the tenant's gateway** (one `TemplateInstance`) | A | R | **new** — one request per tenant; the platform decides how the gateway runs (ADR-0002) |
-| **Tune the gateway's team settings** (claim headers, correlation ID, access log, trace headers: parameters of the request) | C | R, A | **changed** — four validated parameters instead of a values file (ADR-0012) |
+| **Tune the gateway's team settings** (claim headers, correlation ID, access log, trace headers, caller headers: parameters of the request) | C | R, A | **changed** — five validated parameters instead of a values file (ADR-0012) |
 | **The per-tenant gateway and its security baseline** (token check, allowed-API rule, header handling, rate limit, deny-by-default) | R, A | I | **moves to platform** (switches in each team's values today) |
 | **Autoscaling the gateway** (HPA, PDB) | R, A | I | moved to the platform: today each API's chart has its own autoscaler (3 to 5 pods), set by the team (ADR-0002) |
 | **Releasing and installing a new version** | R, A | I | **moves to platform** (each team, by hand, today) |
@@ -73,10 +73,12 @@ mesh labels come from the `Tenant`.
 - **Stays with the API team:** a team still **publishes, changes and
   troubleshoots its own APIs** — now with one `api` `TemplateInstance`, not a
   chart copy, and with no switch for the token check, the API rule or the
-  headers to get wrong. Self-service is unchanged; the
+  header filter to get wrong. Self-service is unchanged; the
   footguns are gone.
 - **The one-line test:** the only way a tenant exposes an API is an `api`
   `TemplateInstance`, which renders a route on its platform-owned gateway
   (ADR-0005, ADR-0008). An API can't remove the token check, the API rule or
-  the header replacement; it can turn off only its own rate limit and backend
-  lock, unless the platform locks the tenant.
+  the header filter; it can turn off only its own rate limit and backend
+  lock, unless the platform locks the tenant. From `1.4.0` the team's gateway
+  request can turn off the two caller headers (`callerHeaders: "off"`,
+  ADR-0012); the filter still removes the caller's copies.

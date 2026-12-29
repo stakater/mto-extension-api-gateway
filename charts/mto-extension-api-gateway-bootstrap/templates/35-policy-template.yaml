@@ -120,6 +120,12 @@ spec:
       type: object
       value: {{ .Values.monitoring.podMonitor | toJson }}
       disableOverride: true
+    # The gateway's idle timeout to its backends, and the cluster domain of
+    # their hosts (story G.41). Only version 1.5.0 and later read it.
+    - name: backends
+      type: object
+      value: {{ dict "idleTimeout" .Values.gateway.backendIdleTimeout "clusterDomain" .Values.api.clusterDomain | toJson }}
+      disableOverride: true
   gotemplate: |
 {{ .Files.Get "files/policy-gotemplate.tpl" | indent 4 }}
 {{- end }}

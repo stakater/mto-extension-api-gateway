@@ -41,15 +41,18 @@ fix is only done when a regression test pins the behaviour it fixed.
 | One story at a time | WIP limit (kanban) | end to end, walking skeleton first | `make method`: more than one 🔨 In progress fails |
 | Approval gate | human in the loop | 📝 Draft → 👍 Approved only by a human | `.github/CODEOWNERS` owns `docs/roadmap.md` and `docs/adr/`; branch protection requires a code owner's review |
 | PRs trace to a story | traceability | every PR cites its story code | PR workflow: `check_method.py pr-body` fails without a known code or `No story: <reason>` |
+| Every scenario has a test | traceability | each scenario in `acceptance.md` is named by a test, or has a dated row in [`test-exemptions.md`](test-exemptions.md) | `make method`: a scenario id that no render check, render case, lab check or OpenShift check names, and that has no row, fails; so does a row past its date or more than 90 days ahead, a row with an unknown story or id, and a row whose scenario a test now names. The check reads today's date, so an expired row turns CI red on its own |
 | Immutable decisions | ADRs (Nygard) | `docs/adr/`, superseded never edited | PR workflow: `check_method.py adr-diff` fails if an Accepted ADR changes beyond `Superseded by ADR-NNNN`; `make method` checks status values and the index |
 | Test first | TDD (Beck) | a failing render test (golden, schema, security-baseline check) or acceptance check before the change | `make charts` in `make verify` (on the code branch, from G.1): the render harness (golden, emission, listener, CRD validation, …) with its guards mutation-tested; review for test-first order |
 | Green before done | Definition of Done | `make verify` green, output seen | `make verify` locally; the same target in CI on every PR |
 | Docs move with the code | docs as source of truth | a change that leaves `docs/` stale is unfinished | `make lint` (markdownlint) and `make links` (every relative link resolves); review |
 | Facts before design | evidence over inference | product behaviour cited to `gateway-baseline.md` rows; unknowns marked VERIFY | review; G.0 |
-| Live validation | acceptance testing | acceptance scenarios with real tokens through a real gateway | validation report per phase |
+| Live validation | acceptance testing | acceptance scenarios with real tokens through a real gateway | validation report per phase; on OpenShift, the `openshift` workflow runs `test/openshift/` (`make openshift`) nightly and on each release tag (G.38) |
+| Upgrades prove themselves | upgrade testing | the chart of a pull request's base, upgraded to the branch's and rolled back under a caller; no tenant object changes or is replaced, then the live suite | the `upgrade` job of the `live` workflow, on each pull request (`make live-upgrade`, G.10) |
 | Adversarial review | multi-agent verification | `/code-review`: independent finders → cross-verified findings | the review flow; a code owner's approval |
 | The checks check | mutation testing | every guard in `hack/check_method.py` has a test that fails without it | `make test`, in CI |
 | Public repo hygiene | — | no customer name, host, cluster or realm in any file | review; `CLAUDE.md` rule |
+| Tests run only approved images | supply-chain hygiene | every image the lab and the tests name is on Stakater's approved list by digest, on the platform list, or has a dated row in [`test-images.md`](test-images.md) | `make method`: `check_images.py` fails on any other image, on a row past its date or more than 90 days ahead, on a row no file needs, and on a scan that finds no image; the approved list is read at the commit `hack/hardened-images.env` pins |
 | Honesty | — | "not verified" beats a confident guess | review |
 
 ### Known enforcement gaps (tracked, not hidden)
@@ -113,8 +116,9 @@ regression tests rather than personas signing off.
 
 ```sh
 make verify   # lint + links + method + test (+ charts on the code branch, from G.1): the Definition of Done gate
-make method   # roadmap, planning docs and ADR rules only
+make method   # roadmap, planning docs, ADRs, and a test or exemption per scenario
 python3 hack/check_method.py adr-diff --base origin/main   # what CI runs on a PR
+python3 hack/check_images.py   # the images the tests name (test-images.md); make method runs it too
 ```
 
 ## When a product changes
@@ -122,5 +126,6 @@ python3 hack/check_method.py adr-diff --base origin/main   # what CI runs on a P
 Service Mesh (Istio), Gateway API or Template Operator:
 
 1. Update `gateway-baseline.md` (version, changed rows, new VERIFY items).
-1. Re-run the acceptance suite on the new version (G.10).
+1. Re-run the acceptance suite on the new version (a Service Mesh minor:
+   the upgrade suite of G.40).
 1. Supersede any ADR whose context changed.

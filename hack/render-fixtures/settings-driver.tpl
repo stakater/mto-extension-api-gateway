@@ -5,14 +5,14 @@
 {{- $platform := mustFromJson .parameters.platform }}
 {{- range $i, $c := mustFromJson .parameters.cases }}
 {{- $o := dict }}
-{{- template "settingsCheck" (dict "p" $c.p "valueFrom" (dig "valueFrom" list $c) "refused" $platform.refused "reserved" $platform.reserved "correlation" $platform.correlation "providers" (dig "providers" $platform.providers $c) "tracing" (dig "tracing" $platform.tracing $c) "out" $o) }}
+{{- template "settingsCheck" (dict "p" $c.p "valueFrom" (dig "valueFrom" list $c) "refused" $platform.refused "reserved" $platform.reserved "correlation" $platform.correlation "providers" (dig "providers" $platform.providers $c) "tracing" (dig "tracing" $platform.tracing $c) "version" (dig "version" $platform.version $c) "defaultLog" (dig "defaultLog" $platform.defaultLog $c) "out" $o) }}
 {{- $bad := list }}
 {{- $want := dig "want" dict $c }}
 {{- /* stripHeaders: by default the headers of the valid claimHeaders. */}}
 {{- $named := list }}
 {{- range $c := dig "claimHeaders" list $want }}{{ $named = append $named $c.header }}{{ end }}
-{{- range $k := list "claimHeaders" "correlationId" "accessLog" "traceHeaders" "stripHeaders" }}
-{{- $default := dict "claimHeaders" list "correlationId" false "accessLog" "" "traceHeaders" list "stripHeaders" $named }}
+{{- range $k := list "claimHeaders" "correlationId" "accessLog" "accessLogDefault" "traceHeaders" "callerHeaders" "stripHeaders" }}
+{{- $default := dict "claimHeaders" list "correlationId" false "accessLog" "" "accessLogDefault" false "traceHeaders" list "callerHeaders" true "stripHeaders" $named }}
 {{- $w := index $default $k }}
 {{- if hasKey $want $k }}{{ $w = index $want $k }}{{ end }}
 {{- if ne (toJson (index $o $k)) (toJson $w) }}{{ $bad = append $bad (printf "%s is %s, want %s" $k (toJson (index $o $k)) (toJson $w)) }}{{ end }}
