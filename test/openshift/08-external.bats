@@ -127,8 +127,23 @@ ours() {
   [ -n "$("$OC" get templateinstances.templates.v2.stakater.com -n "$NS" -l "test-run=$RUN_ID" --field-selector "metadata.name=$EXT_API" -o name 2> /dev/null)" ]
 }
 
+# allow_rule: the gateway's ALLOW api.EXT_API in NS, the gateway's
+# namespace, as "<request> <action> <values of its conditions>", or
+# nothing. policy-gotemplate.tpl names the request in the annotation
+# api-gateway.stakater.com/api.
+allow_rule() {
+  "$OC" get authorizationpolicies.security.istio.io "api.$EXT_API" -n "$NS" -o json 2> /dev/null |
+    jq -r '"\(.metadata.annotations["api-gateway.stakater.com/api"]) \(.spec.action) \([.spec.rules[]?.when[]?.values[]?] | join(" "))"'
+}
+
+# has_allow: the ALLOW is this request's, and it lets in the role
+# api.<TENANT>.<EXT_API>. Without it, a 403 proves nothing: the gateway
+# answers 403 to any call that no ALLOW matches.
+has_allow() { [[ " $(allow_rule) " == " $NS/$EXT_API ALLOW"*" api.$TENANT.$EXT_API "* ]]; }
+
 need_api() {
-  ours && [ "$(cm "$NS" "api.$EXT_API" status)" = ok ] || skip "the API $NS/$EXT_API is not published (the first case failed)"
+  ours && [ "$(cm "$NS" "api.$EXT_API" status)" = ok ] && has_allow ||
+    skip "the API $NS/$EXT_API is not published, or has no ALLOW with its role (the first case failed)"
 }
 
 # holds_role <token>: the token holds the API's role, exact or followed by
@@ -138,11 +153,12 @@ holds_role() {
     '[.allowed_apis // [] | if type == "string" then . else .[] end] | any(. == $r or startswith($r + "."))' > /dev/null
 }
 
-# role_token: sets tok to a token of EXT_CALLER, or skips the case when the
-# token does not hold the API's role.
+# role_token [what]: sets tok to a token of EXT_CALLER, or skips the case
+# when the token does not hold the API's role; what comes first in the
+# reason.
 role_token() {
   tok=$(token "$EXT_CALLER")
-  holds_role "$tok" || skip "the token of $EXT_CALLER holds no role for api.$TENANT.$EXT_API (it holds $(claims "$tok" | jq -c .allowed_apis)); give a caller of the realm that role and set EXT_CALLER"
+  holds_role "$tok" || skip "${1:+$1: }the token of $EXT_CALLER holds no role for api.$TENANT.$EXT_API (it holds $(claims "$tok" | jq -c .allowed_apis)); give a caller of the realm that role and set EXT_CALLER"
 }
 
 # host_log: the log of this file's own host; go-httpbin logs each request
@@ -177,11 +193,17 @@ spec:
     - { name: tlsSecret, value: "$EXT_SECRET" }
 EOF
   record "templateinstance $NS/$EXT_API (api request, backend outside the cluster, as $OWNER)"
-  rendered "$NS" "configmap/api.$EXT_API" "httproutes.gateway.networking.k8s.io/api.$EXT_API" \
-    "authorizationpolicies.security.istio.io/api.$EXT_API" "service/mto-api-$EXT_API-external" \
-    "serviceentries.networking.istio.io/api.$EXT_API.external" "destinationrules.networking.istio.io/api.$EXT_API.external"
+  # Only this request renders these names in NS, its own namespace.
+  rendered "$NS" "configmap/api.$EXT_API" "httproutes.gateway.networking.k8s.io/api.$EXT_API" "service/mto-api-$EXT_API-external"
   wait_for 240 eval '[ "$(cm "$NS" "api.$EXT_API" status)" = ok ]' ||
     fail "api.$EXT_API: $(cm "$NS" "api.$EXT_API" status) $(cm "$NS" "api.$EXT_API" reason)"
+  # The gateway's objects in NS have the API's name only, as those of
+  # another API of the tenant with this name would. Status ok: this request
+  # keeps the name, so they are its own.
+  rendered "$NS" "authorizationpolicies.security.istio.io/api.$EXT_API" \
+    "serviceentries.networking.istio.io/api.$EXT_API.external" "destinationrules.networking.istio.io/api.$EXT_API.external"
+  wait_for 120 has_allow ||
+    fail "the ALLOW api.$EXT_API in $NS: [$(allow_rule)]; want one for $NS/$EXT_API that lets in api.$TENANT.$EXT_API"
   [ "$(cm "$NS" "api.$EXT_API" url)" = "https://$EXT_PUBLIC/v1" ] || fail "url: $(cm "$NS" "api.$EXT_API" url)"
   [ "$(cm "$NS" "api.$EXT_API" backend)" = "external $EXT_HOST:$EXTERNAL_PORT, tls SIMPLE" ] ||
     fail "backend: $(cm "$NS" "api.$EXT_API" backend)"
@@ -245,9 +267,9 @@ EOF
   fi
 }
 
-@test "AC-EXT-1: a token without the API's role gets the gateway's 403; a caller who should pass gets 200" {
+@test "AC-EXT-1: a token without the API's role gets the 403 of the API's ALLOW; a caller with the role gets 200" {
   need_api
-  local who=$CALLER tok role url
+  local who=$CALLER tok url
   url=$(cm "$NS" "api.$EXT_API" url)
   tok=$(token "$CALLER")
   if holds_role "$tok"; then
@@ -255,16 +277,13 @@ EOF
     who=$BARE_CALLER
     tok=$(token "$BARE_CALLER")
   fi
+  # need_api found the API's ALLOW with its role, so this 403 is the
+  # answer of that rule to a token without the role.
   RETRY_ON="000 503" RETRY_FOR=120 expect_code 403 "$tok" "$url/denied-$RUN_ID"
   grep -q 'RBAC: access denied' "$BATS_TEST_TMPDIR/body" || fail "the 403 for $who is not the gateway's: $(head -c 200 "$BATS_TEST_TMPDIR/body")"
-  # The allow: a caller with the role on this API. A realm without one has
-  # only CALLER on the tutorial's API, through the same router and gateway.
-  role=$(token "$EXT_CALLER")
-  if holds_role "$role"; then
-    RETRY_ON="503 429" expect_code 200 "$role" "$url/allowed-$RUN_ID"
-  else
-    expect_code 200 "$(token "$CALLER")" "$API_URL/headers"
-  fi
+  # The matching allow: a caller with the role, on this API only.
+  role_token "the 403 passed; the matching 200 needs a caller with the role"
+  RETRY_ON="503 429" expect_code 200 "$tok" "$url/allowed-$RUN_ID"
 }
 
 @test "with tls MUTUAL, the host sees the gateway's client certificate" {
@@ -275,9 +294,12 @@ EOF
   # In part: an API outside the cluster has no backend lock.
   ours || skip "the API was not made (the first case failed)"
   local left
+  # The ALLOW is there before the deletion, so its absence after it is the
+  # deletion's work.
+  has_allow || fail "before the deletion, the ALLOW api.$EXT_API in $NS: [$(allow_rule)]; want one for $NS/$EXT_API that lets in api.$TENANT.$EXT_API"
   as_owner delete templateinstances.templates.v2.stakater.com "$EXT_API" -n "$NS" --wait=false > /dev/null
   wait_for 180 eval '! ours'
-  wait_for 120 eval 'left=$("$OC" get "configmap/api.$EXT_API" "httproutes.gateway.networking.k8s.io/api.$EXT_API" "authorizationpolicies.security.istio.io/api.$EXT_API" "service/mto-api-$EXT_API-external" "serviceentries.networking.istio.io/api.$EXT_API.external" "destinationrules.networking.istio.io/api.$EXT_API.external" -n "$NS" -o name --ignore-not-found); [ -z "$left" ]' ||
+  wait_for 120 eval 'left=$("$OC" get "configmap/api.$EXT_API" "httproutes.gateway.networking.k8s.io/api.$EXT_API" "authorizationpolicies.security.istio.io/api.$EXT_API" "service/mto-api-$EXT_API-external" "serviceentries.networking.istio.io/api.$EXT_API.external" "destinationrules.networking.istio.io/api.$EXT_API.external" -n "$NS" -o name --ignore-not-found) && [ -z "$left" ]' ||
     fail "still there: $left"
   wait_for 120 eval '! "$OC" get routes.route.openshift.io -n "$NS" -o jsonpath="{.items[*].spec.host}" | grep -qF "$EXT_PUBLIC"'
   expect_code 200 "$(token "$CALLER")" "$API_URL/headers"

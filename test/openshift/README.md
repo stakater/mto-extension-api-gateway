@@ -145,6 +145,14 @@ records nothing. `tls: MUTUAL` is skipped: go-httpbin neither asks for nor
 reports a client certificate, and the case would need a second Secret and
 a Role for the gateway. The kind lab checks it.
 
+The first case also waits for the gateway's `ALLOW` for the API: rendered
+for the case's request, with the role `api.<tenant>.<EXT_API>`. The `403`
+case needs it, because the gateway answers `403` to any call that no
+`ALLOW` matches, also when the API has no rule. Without a caller with the
+role, the `403` case skips its `200` half, and calls no other API. The
+deletion case checks the `ALLOW` before it deletes the request, then
+checks that it is gone.
+
 ## In CI
 
 `.github/workflows/openshift.yaml` runs `make openshift` nightly, on a tag
