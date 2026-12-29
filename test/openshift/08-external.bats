@@ -172,6 +172,16 @@ role_token() {
 # with its path.
 host_log() { "$OC" logs -n "$EXT_NS" deployment/echo 2> /dev/null; }
 
+# gateway_log: the last 5 minutes of the log of the tenant's gateway, from
+# each of its pods. With the mesh's access log on, the gateway logs each
+# call with its path, its code, and why the connection to the backend
+# failed. A string with the shape of a token shows as <token>, in case the
+# log format names a header that holds one.
+gateway_log() {
+  "$OC" logs -n "$NS" -l gateway.networking.k8s.io/gateway-name=mto-api-gateway --all-containers --since=5m --tail=-1 2> /dev/null |
+    sed -E 's/eyJ[[:alnum:]_-]+\.[[:alnum:]_-]+\.[[:alnum:]_-]*/<token>/g'
+}
+
 @test "AC-EXT-1: the tenant's owner publishes an API with a backend outside the cluster; its status lists it as external, and the router admits its Route" {
   local what
   # The Secret holds a wrong CA first. The wrong CA case then comes before
@@ -228,21 +238,36 @@ EOF
   wait_for 120 eval '[ "$(route_admitted "$EXT_PUBLIC")" = True ]'
 }
 
-@test "AC-EXT-1: with a wrong CA in the Secret, the gateway refuses the host's certificate (503) and the call never reaches the host; with the right CA, 200" {
+@test "AC-EXT-1: with a wrong CA in the Secret, the gateway refuses the host's certificate (503, CERTIFICATE_VERIFY_FAILED in its access log) and the call never reaches the host; with the right CA, 200" {
   need_api
-  local tok url got deadline=$((SECONDS + 150))
+  local tok url got seen proof deadline=$((SECONDS + 150))
   role_token
   url=$(cm "$NS" "api.$EXT_API" url)
-  # Until the router and the gateway know the API: no answer, 403, 404, or
-  # a 503 that is not the certificate's. A 200 fails at once.
-  until got=$(http "$tok" "$url/wrong-ca-$RUN_ID") && [ "$got" = 503 ] && grep -q CERTIFICATE_VERIFY_FAILED "$BATS_TEST_TMPDIR/body"; do
+  # Until the router and the gateway know the API: no answer, 403, 404,
+  # 429, or a 503 that the gateway did not give for its connection to the
+  # host (no route, no healthy upstream). A 200 fails at once.
+  until got=$(http "$tok" "$url/wrong-ca-$RUN_ID") && [ "$got" = 503 ] && grep -q '^upstream connect error' "$BATS_TEST_TMPDIR/body"; do
     case $got in
       000 | 403 | 404 | 429 | 503) ;;
       *) fail "with a wrong CA: want 503, got $got: $(head -c 300 "$BATS_TEST_TMPDIR/body")" || return 1 ;;
     esac
-    [ "$SECONDS" -lt "$deadline" ] || fail "with a wrong CA: no 503 for the host's certificate; last $got: $(head -c 300 "$BATS_TEST_TMPDIR/body")" || return 1
+    [ "$SECONDS" -lt "$deadline" ] || fail "with a wrong CA: no 503 for the connection to the host; last $got: $(head -c 300 "$BATS_TEST_TMPDIR/body")" || return 1
     sleep 2
   done
+  # The 503's body does not say why the connection failed. The gateway's
+  # access log does, some seconds later. A line for the call without the
+  # certificate's error fails: the connection failed for another reason,
+  # as with the host down. No line at all: the access log is off, and the
+  # right CA's 200 and the host's log below are the proof.
+  if wait_for 30 eval 'gateway_log | grep -F "wrong-ca-$RUN_ID" | grep -q CERTIFICATE_VERIFY_FAILED' 2> /dev/null; then
+    proof="the gateway's access log shows CERTIFICATE_VERIFY_FAILED for the call"
+  else
+    seen=$(gateway_log | grep -F "wrong-ca-$RUN_ID" | tail -3)
+    [ -z "$seen" ] || fail "with a wrong CA: the gateway's access log shows the call, but not CERTIFICATE_VERIFY_FAILED: $seen" || return 1
+    proof="the gateway's log has no line for the call (access log off); the proof is the right CA's 200"
+    [ -n "$EXTERNAL_HOST" ] || proof="$proof and the host's log"
+  fi
+  { printf '# with a wrong CA: %s\n' "$proof" >&3; } 2> /dev/null || true
   ca_secret "$EXT_CA" | as_owner replace -f - > /dev/null
   RETRY_ON="503 429" RETRY_FOR=120 expect_code 200 "$tok" "$url/right-ca-$RUN_ID"
   # The host's log shows the call with the right CA, so it would show one
