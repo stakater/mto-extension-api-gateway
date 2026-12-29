@@ -46,6 +46,13 @@ until they and what their requests rendered are gone, and lists them in
 `cleanup.txt`. It changes no tenant, chart value or cluster-wide object
 that it did not make.
 
+The external backend case makes nothing, and fails, when its API would
+collide with an `api` request on the cluster. An API of the tenant named
+`EXT_API` keeps the name, so the case's API would be refused. An API in
+any namespace with `EXTERNAL_HOST` as its backend would stop serving: in
+a tenant, the gateway serves one TLS setting per external host, and the
+parent refuses every API that names the host while their settings differ.
+
 One case changes an object it does not own, and only when you ask:
 `MOVE_TO=<version>` moves the first tenant's gateway request to that
 version and back. Without `MOVE_TO`, the case is skipped.

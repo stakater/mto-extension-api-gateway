@@ -6,6 +6,12 @@
 
 setup_file() {
   load helpers
+  local taken
+  # Before anything is made: this file's API must not stop another API, or
+  # be refused for one.
+  taken=$(in_the_way) || fail "can't read the api requests and the namespaces of $TENANT" || return 1
+  [ -z "$taken" ] || fail "nothing made: this file's API collides with these api requests:
+$taken" || return 1
   export EXT_NS="$RUN_ID-ext" EXT_SECRET="$RUN_ID-ext-ca" EXT_CA="$BATS_FILE_TMPDIR/ext-ca.crt" EXT_HOST=$EXTERNAL_HOST
   export EXT_PUBLIC="$RUN_ID-ext.$TENANT.$BASE_DOMAIN" EXT_PUBLIC_PARAM
   EXT_PUBLIC_PARAM=$EXT_PUBLIC
@@ -23,6 +29,25 @@ setup_file() {
 }
 
 setup() { load helpers; }
+
+# in_the_way: the api requests that this file's API collides with, one
+# "<namespace>/<name>: <why>" line each. The tenant's namespaces are NS and
+# those with the Multi-Tenant Operator's label stakater.com/tenant. The
+# host is looked for in every namespace.
+in_the_way() {
+  local tenant_ns all
+  tenant_ns=$("$OC" get namespaces -l "stakater.com/tenant=$TENANT" -o name) || return 1
+  all=$("$OC" get templateinstances.templates.v2.stakater.com -A -o json) || return 1
+  jq -r --arg tpl "$PLATFORM_NS" --arg api "$EXT_API" --arg host "$EXTERNAL_HOST" --arg ns "$NS" --arg tns "$tenant_ns" '
+    ([$ns] + ($tns | split("\n") | map(ltrimstr("namespace/")))) as $tenant
+    | .items[]
+    | select(.spec.templateRef.name == "api" and .spec.templateRef.namespace == $tpl)
+    | "\(.metadata.namespace)/\(.metadata.name)" as $id
+    | (select(.metadata.name == $api and (.metadata.namespace | IN($tenant[])))
+        | "\($id): an API named \($api) in the tenant. The oldest request keeps an API name, so the API of the run would be refused. Set EXT_API to a free name"),
+      (select($host != "" and any(.spec.parameters[]?; .name == "externalHost" and .value == $host))
+        | "\($id): its backend is EXTERNAL_HOST. In a tenant, the parent refuses every API that names the host while their TLS settings differ, and the tlsSecret of the run differs, so the run would stop that API. Set EXTERNAL_HOST to a host that no API uses")' <<< "$all"
+}
 
 # echo_host: this file's own external host: go-httpbin in a namespace with
 # no mesh label, behind an edge Route with the router's default
