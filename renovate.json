@@ -1,0 +1,47 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>stakater/.github:renovate"
+  ],
+  "prHeader": "No story: a dependency update by Renovate.",
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Story DX.5: the stakater/hardened-images commit whose approved image list hack/check_images.py reads. It moves to the newest commit of hardened-images main, as in stakater-ab/catalog, so a newly approved digest can be used here.",
+      "managerFilePatterns": [
+        "/^hack/hardened-images\\.env$/"
+      ],
+      "matchStrings": [
+        "HARDENED_IMAGES_COMMIT=(?<currentDigest>[a-f0-9]{40})"
+      ],
+      "depNameTemplate": "hardened-images",
+      "packageNameTemplate": "https://github.com/stakater/hardened-images",
+      "currentValueTemplate": "main",
+      "datasourceTemplate": "git-refs"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The Go module builds only the test tools under hack/, so one PR moves all of them.",
+      "matchManagers": [
+        "gomod"
+      ],
+      "groupName": "Go test tools"
+    },
+    {
+      "description": "Story DX.5: an image in the lab or the tests must be on the approved list at the pinned hardened-images commit, so a new digest alone fails make verify. Change these images by hand, after the pin moves.",
+      "matchFileNames": [
+        "hack/lab/**",
+        "hack/test-cluster/**",
+        "test/**"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "enabled": false
+    }
+  ]
+}
