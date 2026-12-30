@@ -182,8 +182,9 @@ file instead.
   this story removes, and `make verify` would need Docker. So the lint ports
   `why_not`, about 20 lines, with the same reasons; a unit test pins each
   reason.
-- The pin moves by hand, in its own pull request, to a newer commit of
-  hardened-images `main`: this repository has no Renovate.
+- The pin moves in its own pull request, to a newer commit of
+  hardened-images `main`. At first this was done by hand. Now Renovate does it
+  (`renovate.json`, the `hardened-images` manager).
 
 ### A short GitHub error is tried again (decision)
 
