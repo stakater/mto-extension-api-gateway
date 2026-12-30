@@ -23,12 +23,28 @@ as_other() { "$OC" --as="$OTHER_OWNER" --as-group="$OTHER_OWNER_GROUP" "$@"; }
 # record <what>: one line in the list of what this run made (cleanup.txt).
 record() { printf '%s\n' "$*" >> "$BATS_RUN_TMPDIR/made.txt"; }
 
+# rendered <namespace> <kind/name>...: objects that a request of this run
+# renders under a name without the run's prefix. The cleanup waits until
+# each is gone, and lists it in cleanup.txt when it is not.
+rendered() {
+  local ns=$1 o
+  shift
+  for o in "$@"; do printf '%s %s\n' "$ns" "$o" >> "$BATS_RUN_TMPDIR/rendered.txt"; done
+}
+
 # cm <namespace> <name> <key>: a key of a ConfigMap, or nothing.
 cm() { "$OC" get configmap "$2" -n "$1" -o "jsonpath={.data.$3}" 2> /dev/null || true; }
 
 # cond <kind> <name> <namespace> <type>: the status of a condition, or nothing.
 cond() {
   "$OC" get "$1" "$2" -n "$3" -o "jsonpath={.status.conditions[?(@.type==\"$4\")].status}" 2> /dev/null || true
+}
+
+# route_admitted <host>: the router's Admitted status of the Route for a
+# host in NS, or nothing.
+route_admitted() {
+  "$OC" get routes.route.openshift.io -n "$NS" -o json |
+    jq -r --arg h "$1" '[.items[] | select(.spec.host == $h) | .status.ingress[]?.conditions[]? | select(.type == "Admitted") | .status] | join(",")'
 }
 
 # version_of <namespace> <request>: the version a gateway request names.
