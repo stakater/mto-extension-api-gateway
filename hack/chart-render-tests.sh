@@ -935,6 +935,14 @@ must_fail "an old gateway's account, not its principal" "migration.oldGateways" 
 must_fail "old gateways as one string" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":"cluster.local/ns/team-a-dev/sa/orders-gateway-istio"}'
 must_fail "an old gateway twice" "migration.oldGateways" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":["cluster.local/ns/team-a-dev/sa/a-istio","cluster.local/ns/team-a-dev/sa/a-istio"]}'
 must_fail "an old gateway of another trust domain" "which is not in the trust domain cluster.local (istio.trustDomain)" "${V[@]}" --set-json 'migration.oldGateways={"team-a-dev/orders":["other.local/ns/team-a-dev/sa/orders-gateway-istio"]}'
+# A release from before G.9 has no migration.oldGateways, and helm upgrade
+# --reuse-values keeps its values: without the key the chart renders as with
+# {} (bootstrap.yaml, the chart's default).
+if ! "$HELM" template "$RELEASE" "$BOOTSTRAP" -n "$NS" -f "$VALUES" --api-versions "$PODMON" --api-versions "$VAP" --set migration.oldGateways=null > "$WORK/bootstrap-noog.yaml" 2> "$WORK/schema.err"; then
+  schema_ok=1; schema_msg="$schema_msg no migration.oldGateways does not render: $(grep -v '^$' "$WORK/schema.err" | grep -v 'Use --debug' | tail -1 || true);"
+elif ! same "$WORK/bootstrap-noog.yaml" "$WORK/bootstrap.yaml"; then
+  schema_ok=1; schema_msg="$schema_msg no migration.oldGateways renders other than {};"
+fi
 must_fail "an extra host name twice" "extraHostnames" "${V[@]}" --set-json 'gateway.extraHostnames={"team-a":["a.example.org","a.example.org"]}'
 must_fail "automatic internal hosts with no internal domain" "but gateway.internalDomain is empty" "${V[@]}" --api-versions route.openshift.io/v1/Route --set gateway.automaticInternalHosts=true
 must_fail "automatic internal hosts that are not a boolean" "automaticInternalHosts" "${V[@]}" --set-string gateway.automaticInternalHosts=yes

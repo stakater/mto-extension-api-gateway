@@ -175,6 +175,20 @@ for AC-MIG-1:
    deleted after.
 1. The golden (`make golden`) changes: the `backendLock` parameter of each
    child Template has `oldGateways`. `golden-1.0.0.yaml` does not change.
+1. Review fixes. The schema made `migration.oldGateways` required, so
+   `helm upgrade --reuse-values` from a release before G.9 fails. The key
+   becomes optional; check 13 shows, red first, that the chart renders the
+   same without the key as with `{}`. `docs/migration.md` step 3.d warns
+   that, once the `api` instance exists, a chart before G.9 refuses the
+   old gateway even with the old `ALLOW` back, because its lock is a
+   `DENY`. Its rollback steps keep a lock: for each Service, put the old
+   `ALLOW` back first (the new lock still lets the listed old gateway
+   pass), then take the new lock off every `api` instance of the Service;
+   then roll back once, without `migration.oldGateways` in the values. In
+   `check_old_gateways`, a row whose verdict a change of the lock alters
+   waits until 18 calls in a row give it, so that every waypoint pod has
+   the change; every other row makes 18 calls once, with no retry. One
+   row failed once in CI with `403`.
 
 ## Out of scope
 

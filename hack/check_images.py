@@ -21,6 +21,7 @@ file instead of the pinned commit. Standard library only, and yq to read the lis
 import argparse
 import collections
 import datetime
+import http.client
 import json
 import os
 import re
@@ -251,8 +252,8 @@ def parse_list(text, where):
 
 
 def fetch(url, urlopen=urllib.request.urlopen, sleep=time.sleep):
-    """The text at url. An HTTP status of 500 or more, a 429 or a network error (a timeout, a reset connection) is
-    tried again after each wait of RETRY_WAITS; any other HTTP error fails at once."""
+    """The text at url. An HTTP status of 500 or more, a 429 or a network error (a timeout, a reset connection, a
+    body cut short) is tried again after each wait of RETRY_WAITS; any other HTTP error fails at once."""
     tries = len(RETRY_WAITS) + 1
     for n in range(tries):
         if n:
@@ -264,7 +265,7 @@ def fetch(url, urlopen=urllib.request.urlopen, sleep=time.sleep):
             if e.code < 500 and e.code != 429:
                 raise ListError(f"cannot fetch {url}: {e}") from e
             error = e
-        except OSError as e:  # urllib.error.URLError, TimeoutError, ConnectionResetError
+        except (OSError, http.client.HTTPException) as e:  # URLError, TimeoutError, ConnectionResetError, IncompleteRead
             error = e
     raise ListError(f"cannot fetch {url} in {tries} tries; the last: {error}") from error
 

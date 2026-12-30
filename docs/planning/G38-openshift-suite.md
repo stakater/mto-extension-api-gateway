@@ -298,6 +298,22 @@ version before `1.5.0`. On `1.5.0` or later:
 The run on the shared test cluster skips the case: its tenants are on
 `1.4.0`, and the run must not move them.
 
+### Review fixes
+
+A review of the merged follow-up found six faults, fixed with no chart
+change. The idle case checks first that `openssl s_client` knows
+`-verify_hostname` (macOS's LibreSSL does not), and reports openssl's
+error lines. It counts a status line that follows a body with no final
+newline. It wants `200` from 6 calls, or from all calls when there are
+fewer. It fails at once with no pause, or with the rate limit on and
+`RL_LIMIT` below that number: only the first `RL_LIMIT` calls reach the
+backend, so the longer pauses would not be tested. With `OTHER_TENANT=`,
+AC-OPS-5 reads no other tenant. `OTHER_NS` and `OTHER_OWNER` take their
+defaults when they are empty. A case skips only on a value that says so:
+AC-RL-1 and the idle case's rate window on `off`, and an empty version
+fails the idle case. No cluster run: each fix has a proof in the pull
+request.
+
 ### Tests
 
 - `make verify` green.

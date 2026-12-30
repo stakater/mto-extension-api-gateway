@@ -40,7 +40,7 @@ gateway_pods() {
   listed=$("$OC" get configmap mto-api-gateway-versions -n "$PLATFORM_NS" -o jsonpath='{.data}')
   [ "$(jq -r --arg t "$TENANT" '.[$t]' <<< "$listed")" = "$ORIGINAL_VERSION" ] &&
     { [ -z "$OTHER_TENANT" ] || [ "$(jq -r --arg t "$OTHER_TENANT" '.[$t]' <<< "$listed")" = "$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")" ]; } ||
-    fail "mto-api-gateway-versions lists $listed; the requests name $ORIGINAL_VERSION and $(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")"
+    fail "mto-api-gateway-versions lists $listed; $NS/$GATEWAY_REQUEST names $ORIGINAL_VERSION${OTHER_TENANT:+, $OTHER_NS/$OTHER_GATEWAY_REQUEST names $(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")}"
 }
 
 @test "AC-OPS-5: the gateway moves to another version and back with no restart; a client sees no 5xx and no 403" {
@@ -48,7 +48,7 @@ gateway_pods() {
   [ "$MOVE_TO" != "$ORIGINAL_VERSION" ] || fail "MOVE_TO is the version the request names already ($ORIGINAL_VERSION)"
   local pods other shop codes="$BATS_TEST_TMPDIR/codes" v
   pods=$(gateway_pods)
-  other=$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")
+  [ -z "$OTHER_TENANT" ] || other=$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")
   shop=$(token "$CALLER")
   # A client calls once a second through both moves. 429 is its tier's
   # limit, not a failure.
@@ -62,7 +62,7 @@ gateway_pods() {
     record "moved $NS/$GATEWAY_REQUEST to version $v (as $OWNER)"
     wait_for 240 on_version "$v" || { touch "$BATS_TEST_TMPDIR/stop"; return 1; }
     [ "$(gateway_pods)" = "$pods" ] || { touch "$BATS_TEST_TMPDIR/stop"; fail "on $v, gateway pods restarted: before [$pods], now [$(gateway_pods)]"; }
-    [ "$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")" = "$other" ] || { touch "$BATS_TEST_TMPDIR/stop"; fail "$OTHER_TENANT moved too"; }
+    [ -z "$OTHER_TENANT" ] || [ "$(version_of "$OTHER_NS" "$OTHER_GATEWAY_REQUEST")" = "$other" ] || { touch "$BATS_TEST_TMPDIR/stop"; fail "$OTHER_TENANT moved too"; }
   done
   touch "$BATS_TEST_TMPDIR/stop"
   wait
