@@ -496,6 +496,10 @@ KEYCLOAK_URL=https://<keycloak host>/realms/<realm> \
   make openshift
 ```
 
+The external backend case makes its own host outside the mesh, or calls
+your host: set `EXTERNAL_HOST`, `EXTERNAL_CA_FILE`, and `EXT_CALLER`, a
+caller whose token holds `api.<tenant>.partner` (`EXT_API`).
+
 It calls the API through the router: by default through `oc port-forward`
 to the router's Service, for a router whose DNS does not cover the API
 hosts; `ROUTER=dns` uses the host names as they resolve. The suite checks
@@ -515,6 +519,7 @@ host of `mto-api-gateway-auto-hosts`.
 | A valid token with it | 200; forged `x-sub` and `x-roles` never reach the backend |
 | More calls in a minute than the caller's tier allows | 429 |
 | A pod of the other tenant, in the mesh, calls the backend's Service directly | 403 from the waypoint; the open path answers |
+| A valid token with the role of an API whose backend is outside the cluster | 200 from the host, which sees its own name in `Host`, `x-sub` and `x-roles`, and no token; with a wrong CA in the API's `tlsSecret`, 503 |
 
 Each case prints `ok` or `not ok` (TAP), with the reason; a case that can't
 run says `skip` and why. The report is in `test/openshift/.report`. Send it

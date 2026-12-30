@@ -15,12 +15,6 @@ setup_file() {
 
 setup() { load helpers; }
 
-# The router's Route for a host: its Admitted status, or nothing.
-route_admitted() {
-  "$OC" get routes.route.openshift.io -n "$NS" -o json |
-    jq -r --arg h "$1" '[.items[] | select(.spec.host == $h) | .status.ingress[]?.conditions[]? | select(.type == "Admitted") | .status] | join(",")'
-}
-
 @test "the tenant's owner may ask for a gateway; the other tenant's owner may not" {
   # A server dry run: the tenant has its gateway already, and a second
   # request in the same tenant would risk it. No acceptance id: the

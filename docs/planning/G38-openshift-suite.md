@@ -298,6 +298,22 @@ version before `1.5.0`. On `1.5.0` or later:
 The run on the shared test cluster skips the case: its tenants are on
 `1.4.0`, and the run must not move them.
 
+### Review fixes
+
+A review of the merged follow-up found six faults, fixed with no chart
+change. The idle case checks first that `openssl s_client` knows
+`-verify_hostname` (macOS's LibreSSL does not), and reports openssl's
+error lines. It counts a status line that follows a body with no final
+newline. It wants `200` from 6 calls, or from all calls when there are
+fewer. It fails at once with no pause, or with the rate limit on and
+`RL_LIMIT` below that number: only the first `RL_LIMIT` calls reach the
+backend, so the longer pauses would not be tested. With `OTHER_TENANT=`,
+AC-OPS-5 reads no other tenant. `OTHER_NS` and `OTHER_OWNER` take their
+defaults when they are empty. A case skips only on a value that says so:
+AC-RL-1 and the idle case's rate window on `off`, and an empty version
+fails the idle case. No cluster run: each fix has a proof in the pull
+request.
+
 ### Tests
 
 - `make verify` green.
@@ -310,3 +326,75 @@ The run on the shared test cluster skips the case: its tenants are on
 - The one-tenant setup, the settings above, and the idle case on `1.5.0`
   are not run on a cluster in this change. Their first run is on a cluster
   with that setup.
+
+## Follow-up: a backend outside the cluster (AC-EXT-1, G.16)
+
+### Why
+
+A customer asked for proof that an API with a backend outside the cluster
+works through the tenant gateway on OpenShift. Only the kind lab tests it
+today (`check_external` in `hack/lab/lib/chart_checks.py`); "Out of scope"
+above left it to the lab. On OpenShift, more can go wrong: the gateway
+resolves the host with the cluster's DNS, calls it through the router, and
+reads the CA from a Secret with Service Mesh 3's own istiod.
+
+### What changes
+
+No chart change. A new file, `test/openshift/08-external.bats`.
+
+- **The external host.** By default, the file makes its own: a namespace
+  `<RUN_ID>-ext` with no mesh label, the pinned go-httpbin (`ECHO_IMAGE`,
+  the lab's image), its Service, and an edge `Route` with the router's
+  default certificate. The gateway reaches it as it reaches a host outside
+  the cluster: by DNS, through the router, over TLS. The CA in `tlsSecret`
+  comes from the cluster: the router's chain in
+  `openshift-config-managed/default-ingress-cert` and the cluster's trusted
+  roots in `trusted-ca-bundle` (a public chain ends below its root).
+  `EXTERNAL_HOST`, `EXTERNAL_PORT` (default `443`) and `EXTERNAL_CA_FILE`
+  point the file at a real outside host instead, which must echo a request
+  at `/anything` as httpbin does.
+- **The API.** The tenant's owner makes a Secret `<RUN_ID>-ext-ca` with
+  `ca.crt` in the gateway's namespace and an `api` instance `EXT_API`
+  (default `partner`, the acceptance name) with `externalHost`, `port`,
+  `tls: SIMPLE`, `tlsSecret`, the path `/v1` and the rewrite
+  `/anything/<EXT_API>`.
+- **The caller.** `EXT_CALLER` (default `CALLER`) must hold
+  `api.<tenant>.<EXT_API>`. The name is fixed, so a realm can give a caller
+  that role. The tutorial's realm has no such caller, and this change does
+  not change the realm, so the cases that need it skip with the reason.
+- `route_admitted` moves from `03-requests.bats` to `helpers.bash`.
+- `teardown_suite` also deletes the run's labelled Secrets and namespaces,
+  and `cleanup.txt` lists them.
+- **Review fixes.** Before it makes anything, the file stops when the
+  tenant has an `api` request named `EXT_API`, or when an `api` request
+  names `EXTERNAL_HOST`: the parent refuses every API of a tenant that
+  names one external host with other TLS settings. The first case waits
+  for the gateway's `ALLOW` for the request, with the role, and gives the
+  cleanup the gateway's objects only when the API is `ok`. The deletion
+  case checks that `ALLOW` before it deletes. The `403` case calls no other
+  API. A token without the role skips a case only when `EXT_CALLER` is
+  not set. AC-EXT-1 is covered in part: not the rate limit, not `MUTUAL`.
+- **Second review.** The wrong CA call gets a new path each run, and with no access log line it must get the `503` 5 more times; a token without the role fails a case when `EXT_CALLER` is set, also to `CALLER`; the cleanup waits for the API's `Route` by name.
+
+### Cases
+
+| Case | Ids | Without a caller with the role |
+|---|---|---|
+| The owner publishes the API: status `ok`, `backend` lists it as external; the `ServiceEntry` and the `DestinationRule` (`SIMPLE`, the SNI, the Secret) only for the gateway's namespace; the `ExternalName` Service; the route accepted and resolved; the router admits its `Route`; the gateway's `ALLOW` for the request names the role | AC-EXT-1 | runs |
+| `EXT_CALLER` gets `200` from the host, which saw its own name in `Host`, the rewritten path, `x-sub` and `x-roles`, and no `Authorization` | AC-EXT-1 | skips |
+| A token without the API's role (`CALLER`, else `BARE_CALLER`) gets the gateway's `403`, from the `ALLOW` that the first case found; `EXT_CALLER` gets `200` | AC-EXT-1 | the `403` runs, the `200` skips |
+| A wrong CA in the Secret: the gateway's `503` (`upstream connect error`), its access log shows `CERTIFICATE_VERIFY_FAILED` for the call (with no access log, the `503` 5 more times, and the case says so), and the host logs no request; the right CA again: `200` | AC-EXT-1 | skips |
+| `tls: MUTUAL` | none | skips: it needs an echo that asks for a client certificate (go-httpbin does not), a passthrough `Route`, a second Secret, and a Role and RoleBinding for the gateway; the kind lab checks it |
+| Deleting the API removes its route, rule, `ExternalName` Service, `ServiceEntry`, `DestinationRule` and `Route`; the tutorial's API still serves | AC-LIFE-2 (in part) | runs |
+
+The host log check runs only on the file's own host. It first finds a
+call that reached the host, so it can't pass on a log that records
+nothing.
+
+### Tests
+
+- `make verify` green.
+- One run of `08-external.bats` on the OpenShift test cluster: every case
+  passes or skips with its reason, and the cleanup lists nothing left.
+- The full case needs a realm caller with the role; its first run is on a
+  cluster where the realm has one.

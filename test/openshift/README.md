@@ -17,7 +17,10 @@ make openshift
 
 `make openshift` runs bats-core from npm at the version that the
 `Makefile` pins (`BATS_VERSION`), so it needs Node, as `make lint` does. It
-also needs `oc` or `kubectl`, `curl`, `jq` and `openssl`. It writes the TAP
+also needs `oc` or `kubectl`, `curl`, `jq` and `openssl`. The idle case
+needs OpenSSL 1.1.1 or later, whose `s_client` has `-verify_hostname`.
+macOS's own `openssl` is LibreSSL, which does not: put OpenSSL first in
+`PATH`. It writes the TAP
 output, a JUnit report, `versions.md` and `cleanup.txt` to
 `test/openshift/.report` (`OPENSHIFT_REPORT`). It exits 1 when a case fails.
 
@@ -34,13 +37,24 @@ nothing. It stops with the reason when the API is not `ok`.
 
 ## What it changes
 
-Only its own objects. Each is named with the run's prefix (`RUN_ID`,
-default `ocp-` and 6 hex digits) and labelled `test-run=<RUN_ID>`: an `api`
-request of each tenant and a curl pod. The admission cases are server dry
-runs, which make nothing. At the end, also when a case fails, the suite
-deletes them, waits until they and what their requests rendered are gone,
-and lists them in `cleanup.txt`. It changes no tenant, chart value or
-cluster-wide object.
+Only its own objects. Each is labelled `test-run=<RUN_ID>` and named
+with the run's prefix (`RUN_ID`, default `ocp-` and 6 hex digits): an
+`api` request of each tenant, a curl pod, and for the external backend
+case a namespace with its echo host and a Secret with a CA. One is not
+named with the prefix: the external backend case's `api` request,
+`EXT_API` (default `partner`), a fixed name so that a realm can give a
+caller its role. The admission cases are server dry runs, which make
+nothing. At the end, also when a case fails, the suite deletes them, waits
+until they and what their requests rendered are gone, and lists them in
+`cleanup.txt`. It changes no tenant, chart value or cluster-wide object
+that it did not make.
+
+The external backend case makes nothing, and fails, when its API would
+collide with an `api` request on the cluster. An API of the tenant named
+`EXT_API` keeps the name, so the case's API would be refused. An API in
+any namespace with `EXTERNAL_HOST` as its backend would stop serving: in
+a tenant, the gateway serves one TLS setting per external host, and the
+parent refuses every API that names the host while their settings differ.
 
 One case changes an object it does not own, and only when you ask:
 `MOVE_TO=<version>` moves the first tenant's gateway request to that
@@ -68,6 +82,7 @@ Each setting has the tutorial's value as its default. The settings after
 | `RL_LIMIT` | `10` | The caller's calls per minute (the tier `silver`) |
 | `ROUTER` | `port-forward` | `port-forward`: through `oc port-forward` to the router's Service (`ROUTER_SERVICE`, default `openshift-ingress/router-internal-default`), for a router whose DNS does not cover the API hosts. `dns`: as the host names resolve. Both pass the router and the API's `Route`. |
 | `CURL_IMAGE` | the approved `ubi9/ubi-minimal`, by digest | The curl pod's image ([test-images.md](../../docs/test-images.md)) |
+| `ECHO_IMAGE` | the lab's `go-httpbin`, by digest | The image of the external backend case's own host |
 | `MOVE_TO` | empty | A version to move the first tenant's gateway to and back |
 | `RUN_ID` | `ocp-<6 hex digits>` | The prefix of what the run makes |
 | `LEGACY_ROLE` | empty | The old role name of a migrated API: the caller's token may hold `<LEGACY_ROLE>-<tier>` in place of the API's role |
@@ -76,6 +91,8 @@ Each setting has the tutorial's value as its default. The settings after
 | `INTERNAL_DOMAIN` | the apps domain | The chart's `gateway.internalDomain` |
 | `BACKEND_IDLE_TIMEOUT` | `4s` | The chart's `gateway.backendIdleTimeout` |
 | `IDLE_PAUSES` | `4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7` | The pauses, in seconds, between the calls of the idle case |
+| `EXT_API`, `EXT_CALLER` | `partner`, `CALLER` | The external backend case's API, and a caller whose token holds `api.<tenant>.<EXT_API>`. The tutorial's realm has no such caller: with `EXT_CALLER` not set, the cases that need one skip. With `EXT_CALLER` set, also to `CALLER`, a token without the role fails them |
+| `EXTERNAL_HOST`, `EXTERNAL_PORT`, `EXTERNAL_CA_FILE` | empty, `443`, empty | A real host outside the cluster for the external backend case, the port it serves TLS on, and a file with the CA of its certificate. The host must echo a request at `/anything` as httpbin does. Empty `EXTERNAL_HOST`: the case makes its own host |
 
 No file of this repository names a cluster, its domain or its address. The
 reports leave the domain out.
@@ -95,6 +112,7 @@ can't run is skipped with the reason.
 | `05-ratelimit.bats` | 7 | AC-RL-1 |
 | `06-versions.bats` | 9 | AC-OPS-5; the move is skipped without `MOVE_TO` |
 | `07-idle.bats` | none | AC-OPS-10 (story G.41), on version `1.5.0` or later; skipped on an older version |
+| `08-external.bats` | none | AC-EXT-1 (in part, story G.16), AC-LIFE-2 (in part); the cases that need a caller with the API's role skip without one, when `EXT_CALLER` is not set; `tls: MUTUAL` is skipped |
 
 Some cases skip on a platform set up in another way than the tutorial,
 each with the reason: AC-AUTH-4 when the gateway request turns
@@ -106,8 +124,51 @@ It reads the Envoy configuration with `oc exec` and `pilot-agent request`,
 which changes nothing. Then it makes one TLS connection through the router,
 calls the API on it once, and calls again after each pause of
 `IDLE_PAUSES`. Each call must get `200`, or `429` from the rate limit, and
-at least 6 must get `200`. With the rate limit on, the case first waits for
-a new rate limit window.
+at least 6 must get `200`, or all calls when there are fewer. With the
+rate limit on, only the first `RL_LIMIT` calls reach the backend: the case
+fails at once when `RL_LIMIT` is lower than that, and otherwise first waits
+for a new rate limit window.
+
+The external backend case makes its own host outside the mesh: a
+namespace with no mesh label, go-httpbin, its Service, and an edge `Route`
+with the router's default certificate. The gateway reaches the host as a
+host outside the cluster: by DNS, through the router, over TLS. The CA in
+the API's `tlsSecret` comes from the cluster: the router's chain in
+`openshift-config-managed/default-ingress-cert`, and the cluster's trusted
+roots in `trusted-ca-bundle`, as a public chain ends below its root. The
+tenant's owner makes the Secret and an `api` request with `externalHost`,
+`port`, `tls: SIMPLE`, the path `/v1` and the rewrite `/anything/<EXT_API>`.
+
+The Secret holds a wrong CA first, so the wrong CA case comes before any
+call reaches the host: a connection that the gateway opened with the right
+CA could stay open and serve after the change. With the wrong CA, the
+gateway must answer `503` (`upstream connect error`), and the host's log
+must show no such call. The body of the `503` does not name the cause, so
+the case reads it from the access log of the gateway's pods (`oc logs`,
+the last 5 minutes): the gateway must log the call, whose path is new in
+each run of the case, with `CERTIFICATE_VERIFY_FAILED`. Lines for the call
+without it fail the case. With no line for the call, as when the mesh's
+access log is off, the same call must get the `503` 5 more times, about 2
+seconds apart. That and the rest of the case are then the proof, and the
+case says so in a TAP comment.
+Then the owner puts the right CA in the Secret, the call gets `200`, and
+the host's log shows it, so the log check can't pass on a log that
+records nothing. `tls: MUTUAL` is skipped: go-httpbin neither asks for nor
+reports a client certificate, and the case would need a second Secret and
+a Role for the gateway. The kind lab checks it.
+
+The first case also waits for the gateway's `ALLOW` for the API: rendered
+for the case's request, with the role `api.<tenant>.<EXT_API>`. The `403`
+case needs it, because the gateway answers `403` to any call that no
+`ALLOW` matches, also when the API has no rule. Without a caller with the
+role, the `403` case skips its `200` half, and calls no other API. The
+deletion case checks the `ALLOW` before it deletes the request, then
+checks that it is gone.
+
+AC-EXT-1 is covered in part. Two of its checks do not run on OpenShift:
+the rate limit on the API, and `tls: MUTUAL`. The kind lab checks
+`tls: MUTUAL`. The rate limit is checked only on APIs with a backend in
+the cluster, by AC-RL-1 here and in the kind lab.
 
 ## In CI
 

@@ -182,8 +182,9 @@ file instead.
   this story removes, and `make verify` would need Docker. So the lint ports
   `why_not`, about 20 lines, with the same reasons; a unit test pins each
   reason.
-- The pin moves by hand, in its own pull request, to a newer commit of
-  hardened-images `main`: this repository has no Renovate.
+- The pin moves in its own pull request, to a newer commit of
+  hardened-images `main`. At first this was done by hand. Now Renovate does it
+  (`renovate.json`, the `hardened-images` manager).
 
 ### A short GitHub error is tried again (decision)
 
@@ -205,6 +206,9 @@ the last error, and exits 2. It never passes without the list.
   try fails after four tries, with the URL and the `503`.
 - Out of scope: the timeout of one try (60 seconds), and the other network
   calls of `make verify` (npm, Go modules).
+- Review fix: a body cut short (`http.client.IncompleteRead`, which is not
+  an `OSError`) is a network error too. It is tried again, and after the
+  last try the lint exits 2, not 1 with a traceback. A test, red first.
 
 ### Exemptions and the platform list: `docs/test-images.md`
 

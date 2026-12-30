@@ -245,6 +245,48 @@ Service Mesh). So:
 From then on the new lock guards the backend for both gateways, with the same
 open paths; there is no moment without a lock.
 
+Once the `api` instance exists (step 3.a), and while the old gateway still
+takes calls for the API, roll the bootstrap chart forward, never back to a
+version from before `migration.oldGateways` (story G.9). That chart's lock
+is a `DENY` for every caller but the tenant gateway, and Istio applies a
+`DENY` before any `ALLOW` (M12). So the old gateway gets `403` wherever its
+calls pass the waypoint, even with the old `ALLOW` back.
+
+To roll back anyway, first compare `helm get values` of the two revisions: a
+rollback also drops every value set after the old revision. Then do steps 1
+and 2 below for each Service in `migration.oldGateways` whose old gateway
+still takes calls, and step 3 once. In this order the backend always has a
+lock, and the old gateway keeps its calls:
+
+1. Put the old `ALLOW` back: give **every** old release that calls the
+   Service its lock values from before step 3.d.2 again, in one change
+   (for a locked release, `security.allowGatewayAccessOnly: true`,
+   `security.allowDirectBackendAccess: false`). The new lock still lets the
+   old gateways pass, because `migration.oldGateways` lists them. From now on
+   the tenant gateway gets `403`, so first move back any API on this
+   Service that the tenant gateway already serves (3.g).
+1. Check that each old release's `AuthorizationPolicy` exists in the
+   namespace. Then,
+   in a separate change, take the new lock off the Service: set
+   `backendLock: "off"` on **every** `api` instance of that Service (the
+   lock is per Service), where `backendLock.lockedTenants` allows it, or
+   delete those instances.
+1. Roll the bootstrap chart back, once for all tenants. `helm rollback`
+   restores the old values. For `helm upgrade` or a GitOps sync, pass the
+   full values without `migration.oldGateways` and without
+   `--reuse-values`: the old chart's schema refuses the key, even as `{}`.
+
+Limits: after the rollback, an API already switched (3.f) can move back
+(3.g) only after steps 1 and 2 for its Service. Moving back an API with an
+automatic internal host deletes its instance, so do step 1 right before;
+its callers get `403` in between. A Service that also serves an API with
+no old gateway can't roll back past G.9 with a lock.
+
+If the chart is already back, roll it forward again with
+`migration.oldGateways`: the old gateway gets its calls back at once, with a
+lock. Then follow the steps above. Taking the new lock off first is faster,
+but the backend has no lock until the old `ALLOW` is back.
+
 ### 3.e Test through the new gateway
 
 Before the switch, call the API through the tenant gateway with real tokens,

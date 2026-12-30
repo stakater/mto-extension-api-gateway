@@ -16,7 +16,7 @@ setup_suite() {
   export TENANT="${TENANT:-team-a}" NS="${NS:-team-a-dev}" OWNER="${OWNER:-anna}"
   # OTHER_TENANT= (empty): one served tenant. The cases that need a second
   # tenant skip with the reason.
-  export OTHER_TENANT="${OTHER_TENANT-team-b}" OTHER_NS="${OTHER_NS-team-b-dev}" OTHER_OWNER="${OTHER_OWNER-ben}"
+  export OTHER_TENANT="${OTHER_TENANT-team-b}" OTHER_NS="${OTHER_NS:-team-b-dev}" OTHER_OWNER="${OTHER_OWNER:-ben}"
   [ -n "$OTHER_TENANT" ] || OTHER_NS="" OTHER_OWNER=""
   export PLATFORM_NS="${PLATFORM_NS:-mto-api-gateways}" GATEWAY_REQUEST="${GATEWAY_REQUEST:-api-gateway}"
   export OTHER_GATEWAY_REQUEST="${OTHER_GATEWAY_REQUEST:-api-gateway}"
@@ -31,13 +31,22 @@ setup_suite() {
   # The idle case (07-idle.bats): the chart's gateway.backendIdleTimeout, and
   # the pauses in seconds between the calls on one connection.
   export BACKEND_IDLE_TIMEOUT="${BACKEND_IDLE_TIMEOUT:-4s}" IDLE_PAUSES="${IDLE_PAUSES:-4.9 4.95 5 5 5.05 5.1 5.2 5.5 6 7}"
+  # The external backend case (08-external.bats): the API's name, fixed so a
+  # realm can give a caller its role, and that caller (EXT_CALLER_SET: yes
+  # when the user set it). EXTERNAL_HOST= (empty): the case makes its own
+  # host, outside the mesh, behind an edge Route.
+  export EXT_API="${EXT_API:-partner}" EXT_CALLER_SET="${EXT_CALLER:+yes}" EXT_CALLER="${EXT_CALLER:-$CALLER}"
+  export EXTERNAL_HOST="${EXTERNAL_HOST:-}" EXTERNAL_PORT="${EXTERNAL_PORT:-443}" EXTERNAL_CA_FILE="${EXTERNAL_CA_FILE:-}"
   export ROUTER="${ROUTER:-port-forward}" ROUTER_SERVICE="${ROUTER_SERVICE:-openshift-ingress/router-internal-default}"
   # The curl pod of the backend lock case: approved, by digest (docs/test-images.md).
   export CURL_IMAGE="${CURL_IMAGE:-registry.access.redhat.com/ubi9/ubi-minimal:9.9-1796160797@sha256:8f9823218c47955ba8bb32eb9840a3c0ee5c95a026f301cc96d041afa9fec411}"
+  # The external backend case's own host: the lab's go-httpbin, by digest (exempt in docs/test-images.md).
+  export ECHO_IMAGE="${ECHO_IMAGE:-ghcr.io/mccutchen/go-httpbin:2.15.0@sha256:24528cf5229d0b70065ac27e6c9e4d96f5452a84a3ce4433e56573c18d96827a}"
   export RUN_ID="${RUN_ID:-ocp-$(openssl rand -hex 3)}"
   export REPORT="${OPENSHIFT_REPORT:-$BATS_RUN_TMPDIR}"
   mkdir -p "$REPORT"
   : > "$BATS_RUN_TMPDIR/made.txt"
+  : > "$BATS_RUN_TMPDIR/rendered.txt"
 
   # The cluster's domain, read from the cluster as the tutorial does: no
   # file names it.
@@ -99,11 +108,16 @@ setup_suite() {
 }
 
 # leftovers: one line per object of this run still on the cluster: the
-# requests and pods it labelled, and what its requests rendered.
+# requests, pods, Secrets and namespaces it labelled, and what its requests
+# rendered.
 leftovers() {
-  local ns
+  local ns obj
+  "$OC" get namespaces -l "test-run=$RUN_ID" -o name 2> /dev/null
+  while read -r ns obj; do
+    "$OC" get "$obj" -n "$ns" -o name --ignore-not-found 2> /dev/null | sed "s|^|$ns |"
+  done < "$BATS_RUN_TMPDIR/rendered.txt"
   for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
-    "$OC" get templateinstances.templates.v2.stakater.com,pods -n "$ns" -l "test-run=$RUN_ID" -o name 2> /dev/null | sed "s|^|$ns |"
+    "$OC" get templateinstances.templates.v2.stakater.com,pods,secrets -n "$ns" -l "test-run=$RUN_ID" -o name 2> /dev/null | sed "s|^|$ns |"
     "$OC" get configmaps,httproutes.gateway.networking.k8s.io,authorizationpolicies.security.istio.io -n "$ns" -o name 2> /dev/null |
       grep -F "$RUN_ID" | sed "s|^|$ns |"
     "$OC" get routes.route.openshift.io -n "$ns" -o jsonpath='{range .items[*]}{.metadata.name} {.spec.host}{"\n"}{end}' 2> /dev/null |
@@ -118,8 +132,9 @@ teardown_suite() {
   [ -n "${REPORT:-}" ] && [ -n "${NS:-}" ] || return 0
   local ns left rc=0 deadline=$((SECONDS + 240))
   for ns in "$NS" ${OTHER_NS:+"$OTHER_NS"}; do
-    "$OC" delete templateinstances.templates.v2.stakater.com,pods -n "$ns" -l "test-run=$RUN_ID" --ignore-not-found --wait=false > /dev/null 2>&1 || true
+    "$OC" delete templateinstances.templates.v2.stakater.com,pods,secrets -n "$ns" -l "test-run=$RUN_ID" --ignore-not-found --wait=false > /dev/null 2>&1 || true
   done
+  "$OC" delete namespaces -l "test-run=$RUN_ID" --ignore-not-found --wait=false > /dev/null 2>&1 || true
   until left=$(leftovers) && [ -z "$left" ]; do
     [ "$SECONDS" -lt "$deadline" ] || { rc=1; break; }
     sleep 3
